@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+repo="NexoraImen/nexora-reseller-platform"
+install_dir="/opt/nexora-panel"
+script_file="${BASH_SOURCE[0]}"
+
+usage() {
+  printf 'Usage: install.sh [--domain your.public-domain.tld]\n'
+}
+
+if [[ -f "$script_file" ]]; then
+  script_dir="$(cd "$(dirname "$script_file")" && pwd)"
+  if [[ -f "$script_dir/compose.yaml" && -f "$script_dir/scripts/install-server.sh" ]]; then
+    exec bash "$script_dir/scripts/install-server.sh" "$@"
+  fi
+fi
+
+if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
+  usage
+  exit 0
+fi
+if [[ $# -gt 0 && ( $# -ne 2 || "$1" != "--domain" || -z "$2" ) ]]; then
+  usage >&2
+  printf 'Only the --domain option is supported by the release bootstrap.\n' >&2
+  exit 2
+fi
+[[ "$EUID" -eq 0 ]] || { printf 'Run this bootstrap with sudo.\n' >&2; exit 1; }
+command -v curl >/dev/null || { printf 'curl is required to download the release.\n' >&2; exit 1; }
+if ! command -v python3 >/dev/null || ! command -v tar >/dev/null; then
+  command -v apt-get >/dev/null || { printf 'Python 3 and tar are required to download a release on this operating system.\n' >&2; exit 1; }
+  apt-get update
+  apt-get install -y python3 tar
+fi
+[[ ! -e "$install_dir" ]] || { printf 'An installation directory already exists at %s. Use that checkout to manage or repair it.\n' "$install_dir" >&2; exit 1; }
+
+metadata="$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$repo/releases/latest")" || {
+  printf 'Could not read the latest release. Confirm that the repository is public or that this server has access.\n' >&2
+  exit 1
+}
+tag="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name", ""))' <<<"$metadata")"
+[[ -n "$tag" ]] || { printf 'No published release was found.\n' >&2; exit 1; }
+[[ "$tag" =~ ^[[:alnum:]._-]+$ ]] || { printf 'The latest release has an invalid tag.\n' >&2; exit 1; }
+unset metadata
+
+install -d -m 0755 /opt
+tmp_dir="$(mktemp -d -p /opt nexora-installer.XXXXXX)"
+release_dir="$tmp_dir/source"
+mkdir -m 0755 "$release_dir"
+cleanup() { rm -rf -- "$tmp_dir"; }
+trap cleanup EXIT
+printf 'Downloading release %s...\n' "$tag"
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "https://github.com/$repo/archive/refs/tags/$tag.tar.gz" | tar -xz -C "$release_dir" --strip-components=1
+[[ -f "$release_dir/compose.yaml" && -f "$release_dir/scripts/install-server.sh" ]] || {
+  printf 'The selected release archive is incomplete.\n' >&2
+  exit 1
+}
+mv -- "$release_dir" "$install_dir"
+bash "$install_dir/scripts/install-server.sh" "$@"

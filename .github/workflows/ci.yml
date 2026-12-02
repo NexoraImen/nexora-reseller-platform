@@ -62,6 +62,7 @@ jobs:
         run: |
           ruff check backend scripts
           ruff format --check backend scripts
+          bash -n install.sh scripts/install-server.sh scripts/configure-api-token.sh
           python backend/manage.py check
           python backend/manage.py makemigrations --check --dry-run
           mkdir -p docs/evidence
