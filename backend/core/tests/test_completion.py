@@ -1,0 +1,373 @@
+"""Regression checks for final review, funding and private Telegram delivery."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import patch
+
+import httpx
+import pytest
+from django.db import DatabaseError, close_old_connections, transaction
+
+from core import telegram as tg
+from core.db import tenant_context
+from core.models import Customer, PurchaseOrder, Reseller, TelegramBot, WalletJournal, WalletRechargeRequest
+from core.tests.test_phase2_wallet_and_mapping import accounts as accounts
+from core.tests.test_phase2_wallet_and_mapping import client_for
+from core.tests.test_phase3_provisioning import PLAN_CATALOG, PLAN_ID
+
+pytestmark = pytest.mark.django_db(transaction=True, databases=["default", "control", "migration"])
+
+
+def test_manual_recharge_is_scoped_idempotent_and_requires_admin_verification(accounts):
+    admin, resellers, users, _ = accounts
+    c0, c1, ac = client_for(users[0]), client_for(users[1]), client_for(admin)
+    path = "/api/v1/wallet/recharge-requests"
+    data = {"amount_toman": 180000, "reference": "receipt-test-001", "note": "manual review"}
+    created = c0.post(path, data, format="json")
+    assert created.status_code == 201
+    pk = created.json()["data"]["id"]
+    assert c0.post(path, data, format="json").status_code == 200
+    assert c0.post(path, {**data, "amount_toman": 1}, format="json").status_code == 409
+    assert c0.get("/api/v1/wallet").json()["data"]["summary"]["available"] == 0
+    assert c1.get(path).json()["data"] == []
+    with tenant_context(resellers[1].id):
+        assert not WalletRechargeRequest.objects.filter(pk=pk).exists()
+    review = f"/api/v1/admin/recharge-requests/{pk}/review"
+    decision = {"outcome": "approved", "review_note": "Bank receipt independently checked"}
+    assert c1.post(review, decision, format="json").status_code == 403
+    assert ac.post(review, {**decision, "review_note": ""}, format="json").status_code == 400
+    assert ac.post(review, decision, format="json").status_code == 200
+    assert ac.post(review, decision, format="json").status_code == 200
+    assert c0.get("/api/v1/wallet").json()["data"]["summary"]["available"] == 180000
+    assert WalletJournal.objects.using("control").filter(reference=f"recharge:{pk}").count() == 1
+    assert ac.post(review, {**decision, "outcome": "rejected"}, format="json").status_code == 409
+    with pytest.raises(DatabaseError), transaction.atomic(using="control"):
+        WalletRechargeRequest.objects.using("control").filter(pk=pk).update(amount_toman=900000)
+
+
+def test_concurrent_recharge_approvals_credit_exactly_once(accounts):
+    admin, _, users, _ = accounts
+    result = client_for(users[0]).post(
+        "/api/v1/wallet/recharge-requests",
+        {"amount_toman": 250000, "reference": "concurrent-recharge", "note": ""},
+        format="json",
+    )
+    pk = result.json()["data"]["id"]
+    barrier = Barrier(2)
+
+    def approve():
+        close_old_connections()
+        try:
+            c = client_for(admin)
+            barrier.wait(timeout=10)
+            return c.post(
+                f"/api/v1/admin/recharge-requests/{pk}/review",
+                {"outcome": "approved", "review_note": "Confirmed independently"},
+                format="json",
+            ).status_code
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(lambda _: approve(), range(2))) == [200, 200]
+    assert client_for(users[0]).get("/api/v1/wallet").json()["data"]["summary"]["available"] == 250000
+    assert WalletJournal.objects.using("control").filter(reference=f"recharge:{pk}").count() == 1
+
+
+def test_rejected_recharge_does_not_change_balance_and_input_limits(accounts):
+    admin, _, users, _ = accounts
+    c, ac = client_for(users[0]), client_for(admin)
+    path = "/api/v1/wallet/recharge-requests"
+    for amount in (0, -1, 10_000_000_001):
+        assert (
+            c.post(path, {"amount_toman": amount, "reference": "invalid-amount"}, format="json").status_code
+            == 400
+        )
+    assert (
+        c.post(
+            path, {"amount_toman": 1, "reference": "field-injection", "status": "approved"}, format="json"
+        ).status_code
+        == 400
+    )
+    row = c.post(path, {"amount_toman": 1000, "reference": "rejected-request"}, format="json").json()["data"]
+    assert (
+        ac.post(
+            f"/api/v1/admin/recharge-requests/{row['id']}/review",
+            {"outcome": "rejected", "review_note": "No confirmed receipt"},
+            format="json",
+        ).status_code
+        == 200
+    )
+    assert c.get("/api/v1/wallet").json()["data"]["summary"]["available"] == 0
+    for i in range(10):
+        assert (
+            c.post(path, {"amount_toman": 1, "reference": f"pending-{i:04}"}, format="json").status_code
+            == 201
+        )
+    assert (
+        c.post(path, {"amount_toman": 1, "reference": "pending-over-limit"}, format="json").status_code == 409
+    )
+
+
+def test_telegram_never_sends_sensitive_information_or_pairs_in_groups(accounts):
+    _, resellers, users, _ = accounts
+    secret, hashed = tg.generate_webhook_secret()
+    bot = TelegramBot.objects.using("control").create(
+        reseller=resellers[0],
+        status="active",
+        encrypted_token=tg.encrypt_token("fake-token"),
+        webhook_secret_hash=hashed,
+        owner_telegram_id=777,
+    )
+    from rest_framework.test import APIClient
+
+    client = APIClient()
+    with (
+        patch("core.bot_handlers.tg.send_message") as send,
+        patch("core.bot_handlers.cx.show_client") as upstream,
+    ):
+        for i, command in enumerate(("/wallet", "/status", "/link NX-AAAA1111")):
+            response = client.post(
+                f"/api/v1/telegram/webhook/{bot.id}",
+                {"update_id": i, "message": {"chat": {"id": -100123}, "from": {"id": 777}, "text": command}},
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret,
+            )
+            assert response.status_code == 200
+            assert response.json()["ignored"] == "private_chat_required"
+        send.assert_not_called()
+        upstream.assert_not_called()
+
+
+def test_telegram_network_errors_and_provider_descriptions_never_expose_token(caplog):
+    token = "999999:synthetic-sensitive-token"
+
+    def fail(request):
+        raise httpx.ConnectError(f"failed URL {request.url}", request=request)
+
+    transport = httpx.MockTransport(fail)
+    for invoke in (
+        lambda: tg.get_me(token, transport=transport),
+        lambda: tg.send_photo(token, 1, b"png", transport=transport),
+    ):
+        ok, _, error = invoke()
+        assert ok is False
+        assert token not in error
+    assert token not in caplog.text
+    echoed = httpx.MockTransport(
+        lambda request: httpx.Response(400, json={"ok": False, "description": token})
+    )
+    assert token not in tg.get_me(token, transport=echoed)[2]
+
+
+def test_unknown_creation_reserves_quota_and_requires_verified_mapping_for_success(accounts):
+    admin, resellers, users, customers = accounts
+    c, ac = client_for(users[0]), client_for(admin)
+    tenant = resellers[0]
+    Reseller.objects.using("control").filter(pk=tenant.id).update(max_customers=2)
+    order = PurchaseOrder.objects.using("control").create(
+        reseller=tenant,
+        actor=users[0],
+        operation="create_client",
+        status="unknown",
+        plan_id=PLAN_ID,
+        plan_title="Recovered plan",
+        amount_toman=0,
+        idempotency_key="unknown-capacity",
+        request_fingerprint="regression",
+    )
+    # One existing customer + one uncertain upstream creation consumes both slots.
+    assert c.post("/api/v1/customers", {"name": "Over capacity"}, format="json").status_code == 409
+    payload = {
+        "operation": "create_client",
+        "plan_id": PLAN_ID,
+        "customer_name": "Second pending",
+        "vpn_password": "pass99",
+        "idempotency_key": "quota-second",
+    }
+    with (
+        patch("core.services.cx.is_configured", return_value=True),
+        patch("core.services.cx.get_enabled_plans", return_value=PLAN_CATALOG),
+        patch("core.services.cx.get_balance", return_value={}),
+        patch("core.services.cx.create_client") as upstream,
+    ):
+        assert c.post("/api/v1/orders", payload, format="json").status_code == 409
+        upstream.assert_not_called()
+    path = f"/api/v1/admin/orders/{order.id}/resolve"
+    assert (
+        ac.post(path, {"outcome": "succeeded", "reason": "Checked provider"}, format="json").status_code
+        == 400
+    )
+    import uuid
+
+    cid = str(uuid.uuid4())
+    data = {"outcome": "succeeded", "reason": "Checked provider", "connectix_client_id": cid}
+    with patch("core.services.cx.show_client", return_value=None):
+        assert ac.post(path, data, format="json").status_code == 400
+    order.refresh_from_db(using="control")
+    assert order.status == "unknown"
+    with patch(
+        "core.services.cx.show_client",
+        return_value={"id": cid, "username": "recovered-user", "name": "Recovered customer"},
+    ):
+        resolved = ac.post(path, data, format="json")
+    assert resolved.status_code == 200
+    assert resolved.json()["data"]["customer_id"] is not None
+    assert Customer.objects.using("control").get(connectix_client_id=cid).reseller_id == tenant.id
+
+
+def test_revoked_permission_during_catalog_fetch_prevents_any_reservation(accounts):
+    _, resellers, users, customers = accounts
+
+    def revoke():
+        Reseller.objects.using("control").filter(pk=resellers[0].id).update(permissions=["customers.read"])
+        return {}
+
+    with (
+        patch("core.services.cx.is_configured", return_value=True),
+        patch("core.services.cx.get_enabled_plans", return_value=PLAN_CATALOG),
+        patch("core.services.cx.get_balance", side_effect=revoke),
+        patch("core.services.cx.create_client") as upstream,
+    ):
+        result = client_for(users[0]).post(
+            "/api/v1/orders",
+            {
+                "operation": "create_client",
+                "plan_id": PLAN_ID,
+                "customer_name": "Forbidden",
+                "vpn_password": "pass99",
+                "idempotency_key": "permission-revoked",
+            },
+            format="json",
+        )
+    assert result.status_code == 403
+    upstream.assert_not_called()
+    assert not PurchaseOrder.objects.using("control").filter(reseller=resellers[0]).exists()
+
+
+def test_preview_static_server_never_serves_workspace_files(tmp_path):
+    from scripts.preview import preview_application
+
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "index.html").write_text("<html><head></head></html>")
+    (tmp_path / "secret.txt").write_text("private-test-secret")
+    app = preview_application(lambda e, s: [], tmp_path / "dist")
+    for path in ("/../secret.txt", "/%2e%2e/secret.txt"):
+        response = []
+        result = app(
+            {"PATH_INFO": path, "REQUEST_METHOD": "GET"}, lambda status, headers: response.append(status)
+        )
+        assert response == ["404 Not Found"]
+        assert not result
+    response = []
+    body = app(
+        {"PATH_INFO": "/", "REQUEST_METHOD": "GET"},
+        lambda status, headers: response.append((status, dict(headers))),
+    )
+    assert response[0][0] == "200 OK"
+    assert response[0][1]["Cache-Control"] == "no-store"
+    assert b"nexora-preview" in b"".join(body)
+
+
+def test_new_order_idempotency_covers_contact_details_and_password_without_storing_plaintext(accounts):
+    import uuid
+
+    _, _, users, _ = accounts
+    c = client_for(users[0])
+    plan = {**PLAN_CATALOG[0], "sell_price": 0}
+    payload = {
+        "operation": "create_client",
+        "plan_id": PLAN_ID,
+        "customer_name": "Fingerprint",
+        "vpn_password": "pass99",
+        "phone": "09120000000",
+        "idempotency_key": "full-payload-key",
+    }
+    with (
+        patch("core.services.cx.is_configured", return_value=True),
+        patch("core.services.cx.get_enabled_plans", return_value=[plan]),
+        patch("core.services.cx.get_balance", return_value={}),
+        patch(
+            "core.services.cx.create_client",
+            return_value={
+                "outcome": "succeeded",
+                "status_code": 200,
+                "data": {"client_id": str(uuid.uuid4())},
+                "message": "ok",
+            },
+        ) as upstream,
+    ):
+        assert c.post("/api/v1/orders", payload, format="json").status_code == 201
+        assert c.post("/api/v1/orders", payload, format="json").status_code == 200
+        for changed in (
+            {"phone": "09121111111"},
+            {"vpn_password": "other99"},
+            {"email": "other@example.invalid"},
+        ):
+            assert c.post("/api/v1/orders", {**payload, **changed}, format="json").status_code == 409
+        assert upstream.call_count == 1
+    order = PurchaseOrder.objects.using("control").get(idempotency_key="full-payload-key")
+    assert len(order.request_fingerprint) == 64
+    assert "pass99" not in order.request_fingerprint
+
+
+def test_customer_read_permission_does_not_grant_financial_bot_or_subscription_access(accounts):
+    _, resellers, users, customers = accounts
+    Reseller.objects.using("control").filter(pk=resellers[0].id).update(permissions=["customers.read"])
+    c = client_for(users[0])
+    for path in (
+        "/wallet",
+        "/wallet/recharge-requests",
+        "/orders",
+        "/plans",
+        "/plans/history",
+        "/bot",
+        "/reports",
+        f"/customers/{customers[0].id}/connectix",
+    ):
+        assert c.get("/api/v1" + path).status_code == 403, path
+    for path, payload in (
+        ("/wallet/recharge-requests", {"amount_toman": 1000, "reference": "no-permission"}),
+        ("/bot/pairing-code", {}),
+        (f"/customers/{customers[0].id}/connectix/toggle-active", {"is_active": False}),
+        ("/plans/retail-pricing", {"plans": []}),
+    ):
+        response = (
+            c.put("/api/v1" + path, payload, format="json")
+            if "retail-pricing" in path
+            else c.post("/api/v1" + path, payload, format="json")
+        )
+        assert response.status_code == 403, path
+    dash = c.get("/api/v1/dashboard").json()["data"]
+    assert dash["wallet"] is None
+    assert dash["subscriptions"] is None
+    assert dash["financial_summary"] is None
+    assert dash["telegram"] is None
+    assert dash["connectix"]["reason"] == "permission_denied"
+    assert c.get("/api/v1/customers").status_code == 200
+
+
+def test_telegram_operator_cannot_bypass_revoked_wallet_and_order_grants(accounts):
+    _, resellers, _, _ = accounts
+    secret, hashed = tg.generate_webhook_secret()
+    bot = TelegramBot.objects.using("control").create(
+        reseller=resellers[0],
+        status="active",
+        encrypted_token=tg.encrypt_token("synthetic-test-token"),
+        webhook_secret_hash=hashed,
+        owner_telegram_id=777,
+    )
+    Reseller.objects.using("control").filter(pk=resellers[0].id).update(permissions=["customers.read"])
+    from rest_framework.test import APIClient
+
+    anon = APIClient()
+    with patch("core.bot_handlers.tg.send_message", return_value=(True, {}, "")) as send:
+        for uid, command in enumerate(("/wallet", "/orders", "/order1")):
+            response = anon.post(
+                f"/api/v1/telegram/webhook/{bot.id}",
+                {"update_id": uid, "message": {"chat": {"id": 777}, "from": {"id": 777}, "text": command}},
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret,
+            )
+            assert response.status_code == 200
+            assert "مجوز" in send.call_args.args[2]

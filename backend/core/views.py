@@ -1,0 +1,1030 @@
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from django.contrib.auth import login, logout
+from django.db.models import Count, Prefetch, Q, Sum
+from django.db.models.functions import TruncDate
+from django.http import JsonResponse
+from django.middleware.csrf import get_token
+from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt, csrf_protect
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from rest_framework import serializers
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.exceptions import ValidationError
+from rest_framework.generics import GenericAPIView
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from . import connectix as cx
+from . import services
+from .models import (
+    AuditLog,
+    Customer,
+    PlanPriceHistory,
+    PurchaseOrder,
+    Reseller,
+    TelegramBot,
+    TelegramUpdateLog,
+    WalletAccount,
+    WalletEntry,
+    WalletJournal,
+)
+from .policy import PERMISSIONS, PROFILES
+from .serializers import (
+    AdminPlanCheckPriceInput,
+    AdminPlanCreateInput,
+    AdminPlanRuleInput,
+    AuditOutput,
+    BotConfigInput,
+    BotStatusInput,
+    ConnectixLinkInput,
+    ConnectixUnlinkInput,
+    CustomerConnectixExtendInput,
+    CustomerConnectixToggleInput,
+    CustomerInput,
+    CustomerOutput,
+    CustomerServiceUpdateInput,
+    DashboardOutput,
+    LoginInput,
+    MeOutput,
+    OrderResolveInput,
+    PasswordInput,
+    PlanPolicyBatchInput,
+    ProvisionOrderInput,
+    PurchaseOrderOutput,
+    ResellerInput,
+    ResellerOutput,
+    ResellerRetailPriceBatchInput,
+    VersionInput,
+    WalletAdjustmentInput,
+    WalletJournalOutput,
+)
+
+
+def envelope(name, serializer):
+    return inline_serializer(name=name, fields={"data": serializer})
+
+
+RESELLER_RESPONSE = envelope("ResellerResponse", ResellerOutput())
+CUSTOMER_RESPONSE = envelope("CustomerResponse", CustomerOutput())
+
+
+@extend_schema(
+    responses=envelope(
+        "CsrfResponse", inline_serializer(name="CsrfToken", fields={"csrf_token": serializers.CharField()})
+    ),
+    auth=[],
+)
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def csrf(request):
+    return JsonResponse({"data": {"csrf_token": get_token(request)}})
+
+
+def validated(serializer_class, request, *, partial=False):
+    serializer = serializer_class(data=request.data, partial=partial)
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class Login(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get_authenticate_header(self, request):
+        return "Session"
+
+    @extend_schema(
+        request=LoginInput,
+        responses=envelope(
+            "LoginResponse",
+            inline_serializer(name="Authenticated", fields={"authenticated": serializers.BooleanField()}),
+        ),
+    )
+    def post(self, request):
+        user = services.authenticate_user(request, **validated(LoginInput, request))
+        login(request, user)
+        return Response({"data": {"authenticated": True}})
+
+
+class Logout(APIView):
+    @extend_schema(request=None, responses={204: None})
+    def post(self, request):
+        logout(request)
+        return Response(status=204)
+
+
+class Me(APIView):
+    @extend_schema(responses=envelope("MeResponse", MeOutput()))
+    def get(self, request):
+        user = request.user
+        tenant = Reseller.objects.filter(pk=user.reseller_id).first() if user.reseller_id else None
+        return Response(
+            {
+                "data": {
+                    "username": user.username,
+                    "role": "admin" if user.is_superuser else "reseller",
+                    "reseller": ResellerOutput(tenant).data if tenant else None,
+                    "permission_registry": PERMISSIONS if user.is_superuser else {},
+                    "profiles": PROFILES if user.is_superuser else {},
+                }
+            }
+        )
+
+
+class Dashboard(APIView):
+    @extend_schema(
+        responses=envelope("DashboardResponse", DashboardOutput()),
+        parameters=[OpenApiParameter("days", int, enum=[7, 30, 90], default=30)],
+    )
+    def get(self, request):
+        if request.user.is_superuser:
+            services.require_admin(request.user)
+            resellers = Reseller.objects.using("control")
+            customers = Customer.objects.using("control")
+            counts = {
+                "resellers": resellers.count(),
+                "active_resellers": resellers.filter(status=Reseller.Status.ACTIVE).count(),
+                "recent_records": ResellerOutput(resellers.order_by("-created_at", "id")[:5], many=True).data,
+                "recent_activities": AuditOutput(
+                    AuditLog.objects.using("control").order_by("-created_at", "id")[:5], many=True
+                ).data,
+            }
+        else:
+            services.require_permission(request.user, "customers.read")
+            customers = Customer.objects.filter(reseller_id=request.user.reseller_id)
+            counts = {
+                "recent_records": CustomerOutput(customers.order_by("-created_at", "id")[:5], many=True).data
+            }
+        if set(request.query_params) - {"days"} or len(request.query_params.getlist("days")) > 1:
+            raise ValidationError("پارامتر بازهٔ زمانی مجاز نیست.")
+        raw_days = request.query_params.get("days", "30")
+        if raw_days not in {"7", "30", "90"}:
+            raise ValidationError({"days": "بازهٔ زمانی باید ۷، ۳۰ یا ۹۰ روز باشد."})
+        days = int(raw_days)
+        reporting_tz = ZoneInfo("Asia/Tehran")
+        today = timezone.localdate(timezone.now(), reporting_tz)
+        first_day = today - timedelta(days=days - 1)
+        start = datetime.combine(first_day, time.min, reporting_tz)
+        end = datetime.combine(today + timedelta(days=1), time.min, reporting_tz)
+        growth = [
+            {"date": (first_day + timedelta(days=day)).isoformat(), "customers": 0} for day in range(days)
+        ]
+        series = {"customers": customers}
+        if request.user.is_superuser:
+            series["resellers"] = resellers
+            for point in growth:
+                point["resellers"] = 0
+        for key, query in series.items():
+            daily = (
+                query.filter(created_at__gte=start, created_at__lt=end)
+                .annotate(day=TruncDate("created_at", tzinfo=reporting_tz))
+                .values("day")
+                .annotate(count=Count("id"))
+            )
+            for row in daily:
+                growth[(row["day"] - first_day).days][key] = row["count"]
+        connectix_info = cx.build_dashboard_info(request.user.is_superuser)
+        if not request.user.is_superuser and connectix_info.get("available"):
+            catalog = services.get_reseller_plans_catalog(request.user.reseller_id, using="default")
+            connectix_info["enabled_plans"] = [
+                {
+                    "id": p["id"],
+                    "title": p["title"],
+                    "category_name": p["category_name"],
+                    "sell_price": p["reseller_price_toman"],
+                    "reseller_price_toman": p["reseller_price_toman"],
+                    "retail_price_toman": p["retail_price_toman"],
+                    "profit_toman": p["profit_toman"],
+                    "profit_percent": p["profit_percent"],
+                    "traffic_amount": p["traffic_amount"],
+                    "full_period_text": p["full_period_text"],
+                    "type": p["type"],
+                    "count_of_devices": p["count_of_devices"],
+                }
+                for p in catalog
+            ]
+            connectix_info["enabled_plans_count"] = len(catalog)
+        wallet_info = (
+            services.get_platform_wallet_summary(using="control")
+            if request.user.is_superuser
+            else services.get_reseller_wallet_summary(request.user.reseller_id, using="default")
+        )
+        alerts_info = None
+        if not request.user.is_superuser and wallet_info is not None:
+            tenant = Reseller.objects.filter(pk=request.user.reseller_id).first()
+            threshold = int(tenant.low_balance_threshold_toman) if tenant else 200000
+            alerts_info = {
+                "low_balance": wallet_info.get("available", 0) < threshold,
+                "low_balance_threshold_toman": threshold,
+            }
+        orders_qs = (
+            PurchaseOrder.objects.using("control")
+            if request.user.is_superuser
+            else PurchaseOrder.objects.filter(reseller_id=request.user.reseller_id)
+        )
+        succeeded_qs = orders_qs.filter(status=PurchaseOrder.Status.SUCCEEDED)
+        sales_agg = succeeded_qs.aggregate(
+            total=Sum("amount_toman"),
+            retail=Sum("retail_price_toman"),
+            profit=Sum("profit_toman"),
+        )
+        subscriptions_info = {
+            "linked_customers": customers.filter(connectix_client_id__isnull=False)
+            .exclude(status=Customer.Status.ARCHIVED)
+            .count(),
+            "succeeded_orders": succeeded_qs.count(),
+            "unknown_orders": orders_qs.filter(status=PurchaseOrder.Status.UNKNOWN).count(),
+            "total_sales_toman": int(sales_agg["total"] or 0),
+            "currency": "IRT",
+        }
+        financial_summary = {
+            "failed_orders": orders_qs.filter(status=PurchaseOrder.Status.FAILED).count(),
+            "total_retail_toman": int(sales_agg["retail"] or 0),
+            "total_profit_toman": int(sales_agg["profit"] or 0),
+            "currency": "IRT",
+        }
+        if request.user.is_superuser:
+            telegram_info = {
+                "configured": TelegramBot.objects.using("control")
+                .exclude(status=TelegramBot.Status.UNCONFIGURED)
+                .count(),
+                "active": TelegramBot.objects.using("control")
+                .filter(status=TelegramBot.Status.ACTIVE)
+                .count(),
+            }
+        else:
+            bot = TelegramBot.objects.filter(reseller_id=request.user.reseller_id).first()
+            telegram_info = {
+                "status": bot.status if bot else TelegramBot.Status.UNCONFIGURED,
+                "bot_username": bot.bot_username if bot else "",
+            }
+        if not request.user.is_superuser:
+            granted = set(request.user.reseller.permissions)
+            # The overview must not bypass module-specific financial permissions.
+            if "wallet.read" not in granted:
+                wallet_info = None
+                alerts_info = None
+            if "orders.read" not in granted:
+                subscriptions_info = None
+            if "reports.read" not in granted:
+                financial_summary = None
+            if "bot.manage" not in granted:
+                telegram_info = None
+            if "plans.read" not in granted:
+                connectix_info = {"available": False, "reason": "permission_denied"}
+        return Response(
+            {
+                "data": {
+                    **counts,
+                    "customers": customers.exclude(status=Customer.Status.ARCHIVED).count(),
+                    "customers_active": customers.filter(status=Customer.Status.ACTIVE).count(),
+                    "period": {
+                        "days": days,
+                        "start_date": first_day.isoformat(),
+                        "end_date": today.isoformat(),
+                        "timezone": reporting_tz.key,
+                    },
+                    "growth": growth,
+                    "connectix": connectix_info,
+                    "wallet": wallet_info,
+                    "subscriptions": subscriptions_info,
+                    "financial_summary": financial_summary,
+                    "alerts": alerts_info,
+                    "telegram": telegram_info,
+                }
+            }
+        )
+
+
+class Collection(GenericAPIView):
+    def listing(self, request, query, serializer_class, statuses, *, extra_filters=()):
+        allowed = {"q", "status", "sort", "page", "per_page", *extra_filters}
+        if set(request.query_params) - allowed:
+            raise ValidationError("پارامتر فیلتر مجاز نیست.")
+        for key in ("page", "per_page"):
+            if key in request.query_params:
+                raw = request.query_params[key]
+                if (
+                    not raw.isascii()
+                    or not raw.isdecimal()
+                    or len(raw) > 9
+                    or int(raw) < 1
+                    or (key == "per_page" and int(raw) > 100)
+                ):
+                    raise ValidationError({key: "عدد مثبت در محدودهٔ مجاز وارد کنید."})
+        status = request.query_params.get("status")
+        if status:
+            if status not in statuses:
+                raise ValidationError({"status": "وضعیت معتبر نیست."})
+            query = query.filter(status=status)
+        if "linked" in request.query_params:
+            lv = request.query_params.get("linked")
+            if lv not in {"", "true", "false"}:
+                raise ValidationError({"linked": "مقدار فیلتر اتصال نامعتبر است."})
+            if lv == "true":
+                query = query.filter(connectix_client_id__isnull=False)
+            elif lv == "false":
+                query = query.filter(connectix_client_id__isnull=True)
+        if "reseller_id" in request.query_params and request.query_params.get("reseller_id"):
+            query = query.filter(reseller_id=request.query_params["reseller_id"])
+        search = request.query_params.get("q", "").strip()
+        if len(search) > 120:
+            raise ValidationError({"q": "حداکثر ۱۲۰ نویسه."})
+        if search:
+            if query.model is Customer:
+                query = query.filter(
+                    Q(name__icontains=search)
+                    | Q(connectix_username__icontains=search)
+                    | Q(phone__icontains=search)
+                    | Q(telegram_id__icontains=search)
+                )
+            else:
+                query = query.filter(name__icontains=search)
+        sort = request.query_params.get("sort", "-created_at")
+        if sort not in {"name", "-name", "created_at", "-created_at"}:
+            raise ValidationError({"sort": "ترتیب مجاز نیست."})
+        page = self.paginate_queryset(query.order_by(sort, "id"))
+        return self.get_paginated_response(serializer_class(page, many=True).data)
+
+
+class Resellers(Collection):
+    serializer_class = ResellerOutput
+
+    @extend_schema(
+        operation_id="admin_resellers_list",
+        responses=ResellerOutput(many=True),
+        parameters=[OpenApiParameter("q"), OpenApiParameter("status"), OpenApiParameter("sort")],
+    )
+    def get(self, request):
+        services.require_admin(request.user)
+        return self.listing(
+            request, Reseller.objects.using("control"), ResellerOutput, Reseller.Status.values
+        )
+
+    @extend_schema(request=ResellerInput, responses={201: RESELLER_RESPONSE})
+    def post(self, request):
+        services.require_admin(request.user)
+        tenant = services.create_reseller(request.user, validated(ResellerInput, request))
+        return Response({"data": ResellerOutput(tenant).data}, status=201)
+
+
+class ResellerDetail(APIView):
+    @extend_schema(responses=RESELLER_RESPONSE)
+    def get(self, request, pk):
+        services.require_admin(request.user)
+        return Response({"data": ResellerOutput(Reseller.objects.using("control").get(pk=pk)).data})
+
+    @extend_schema(request=ResellerInput, responses=RESELLER_RESPONSE)
+    def patch(self, request, pk):
+        services.require_admin(request.user)
+        tenant = services.update_reseller(request.user, pk, validated(ResellerInput, request, partial=True))
+        return Response({"data": ResellerOutput(tenant).data})
+
+
+class PasswordReset(APIView):
+    @extend_schema(request=PasswordInput, responses={204: None})
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        services.reset_password(request.user, pk, validated(PasswordInput, request))
+        return Response(status=204)
+
+
+class Customers(Collection):
+    serializer_class = CustomerOutput
+
+    @extend_schema(
+        operation_id="customers_list",
+        responses=CustomerOutput(many=True),
+        parameters=[OpenApiParameter("q"), OpenApiParameter("status"), OpenApiParameter("sort")],
+    )
+    def get(self, request):
+        services.require_permission(request.user, "customers.read")
+        return self.listing(
+            request,
+            Customer.objects.filter(reseller_id=request.user.reseller_id),
+            CustomerOutput,
+            Customer.Status.values,
+            extra_filters=("linked",),
+        )
+
+    @extend_schema(request=CustomerInput, responses={201: CUSTOMER_RESPONSE})
+    def post(self, request):
+        customer = services.create_customer(request.user, validated(CustomerInput, request))
+        return Response({"data": CustomerOutput(customer).data}, status=201)
+
+
+class CustomerDetail(APIView):
+    @extend_schema(responses=CUSTOMER_RESPONSE)
+    def get(self, request, pk):
+        services.require_permission(request.user, "customers.read")
+        return Response(
+            {"data": CustomerOutput(Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)).data}
+        )
+
+    @extend_schema(request=CustomerInput, responses=CUSTOMER_RESPONSE)
+    def patch(self, request, pk):
+        customer = services.update_customer(request.user, pk, validated(CustomerInput, request, partial=True))
+        return Response({"data": CustomerOutput(customer).data})
+
+
+class Archive(APIView):
+    @extend_schema(request=VersionInput, responses=CUSTOMER_RESPONSE)
+    def post(self, request, pk):
+        customer = services.update_customer(request.user, pk, validated(VersionInput, request), archive=True)
+        return Response({"data": CustomerOutput(customer).data})
+
+
+class Audit(GenericAPIView):
+    serializer_class = AuditOutput
+
+    @extend_schema(responses=AuditOutput(many=True))
+    def get(self, request):
+        services.require_admin(request.user)
+        page = self.paginate_queryset(AuditLog.objects.using("control").order_by("-created_at", "id"))
+        return self.get_paginated_response(AuditOutput(page, many=True).data)
+
+
+class ResellerWallet(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_permission(request.user, "wallet.read")
+        summary = services.get_reseller_wallet_summary(request.user.reseller_id, using="default")
+        journals = (
+            WalletJournal.objects.filter(reseller_id=request.user.reseller_id)
+            .prefetch_related("entries")
+            .order_by("-created_at", "id")[:50]
+        )
+        return Response(
+            {"data": {"summary": summary, "journals": WalletJournalOutput(journals, many=True).data}}
+        )
+
+
+class AdminWallets(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_admin(request.user)
+        resellers = list(Reseller.objects.using("control").order_by("name", "id"))
+        accounts = WalletAccount.objects.using("control").filter(
+            currency="IRT",
+            account_type__in=[WalletAccount.AccountType.AVAILABLE, WalletAccount.AccountType.HELD],
+        )
+        balances = {}
+        for account in accounts:
+            bucket = balances.setdefault(account.reseller_id, {"available": 0, "held": 0})
+            bucket[account.account_type] = int(account.balance)
+        reseller_rows = [
+            {
+                "reseller_id": str(reseller.id),
+                "name": reseller.name,
+                "status": reseller.status,
+                "available": balances.get(reseller.id, {}).get("available", 0),
+                "held": balances.get(reseller.id, {}).get("held", 0),
+                "currency": "IRT",
+            }
+            for reseller in resellers
+        ]
+        journals = (
+            WalletJournal.objects.using("control")
+            .prefetch_related(Prefetch("entries", queryset=WalletEntry.objects.using("control")))
+            .order_by("-created_at", "id")[:30]
+        )
+        return Response(
+            {
+                "data": {
+                    "summary": services.get_platform_wallet_summary(using="control"),
+                    "resellers": reseller_rows,
+                    "journals": WalletJournalOutput(journals, many=True).data,
+                }
+            }
+        )
+
+
+class AdminWalletAdjust(APIView):
+    @extend_schema(request=WalletAdjustmentInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        data = validated(WalletAdjustmentInput, request)
+        journal, wallet = services.post_wallet_adjustment(request.user, pk, **data)
+        prefetched = (
+            WalletJournal.objects.using("control")
+            .prefetch_related(Prefetch("entries", queryset=WalletEntry.objects.using("control")))
+            .get(pk=journal.id)
+        )
+        return Response(
+            {"data": {"journal": WalletJournalOutput(prefetched).data, "wallet": wallet}},
+            status=201,
+        )
+
+
+class AdminConnectixClients(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_admin(request.user)
+        if set(request.query_params) - {"page", "per_page", "q", "by"}:
+            raise ValidationError("پارامتر فیلتر مجاز نیست.")
+        raw_page = request.query_params.get("page", "1")
+        raw_per_page = request.query_params.get("per_page", "20")
+        for key, raw, upper in [("page", raw_page, 10000), ("per_page", raw_per_page, 100)]:
+            if not raw.isascii() or not raw.isdecimal() or int(raw) < 1 or int(raw) > upper:
+                raise ValidationError({key: "عدد معتبر وارد کنید."})
+        search = request.query_params.get("q", "").strip()
+        if len(search) > 120:
+            raise ValidationError({"q": "حداکثر ۱۲۰ نویسه."})
+        search_by = request.query_params.get("by", "username")
+        if search_by not in {"username", "name"}:
+            raise ValidationError({"by": "فیلد جست‌وجو معتبر نیست."})
+
+        if not cx.is_configured():
+            return Response(
+                {
+                    "data": [],
+                    "meta": {
+                        "available": False,
+                        "reason": "not_configured",
+                        "page": 1,
+                        "per_page": 20,
+                        "total": 0,
+                        "total_pages": 1,
+                    },
+                }
+            )
+        result = cx.list_clients(
+            page=int(raw_page),
+            per_page=int(raw_per_page),
+            query=search,
+            search_by=search_by,
+        )
+        if result is None:
+            return Response(
+                {
+                    "data": [],
+                    "meta": {
+                        "available": False,
+                        "reason": "connection_failed",
+                        "page": 1,
+                        "per_page": 20,
+                        "total": 0,
+                        "total_pages": 1,
+                    },
+                }
+            )
+        client_ids = [row["id"] for row in result["data"] if row.get("id")]
+        linked = {
+            str(customer.connectix_client_id): {
+                "customer_id": str(customer.id),
+                "customer_name": customer.name,
+                "reseller_id": str(customer.reseller_id),
+                "reseller_name": customer.reseller.name,
+                "version": customer.version,
+            }
+            for customer in Customer.objects.using("control")
+            .select_related("reseller")
+            .filter(connectix_client_id__in=client_ids)
+        }
+        enriched = [{**row, "mapping": linked.get(row["id"])} for row in result["data"]]
+        return Response({"data": enriched, "meta": {"available": True, **result["meta"]}})
+
+
+class AdminConnectixLink(APIView):
+    @extend_schema(request=ConnectixLinkInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        services.require_admin(request.user)
+        customer = services.link_connectix_customer(request.user, **validated(ConnectixLinkInput, request))
+        return Response({"data": CustomerOutput(customer).data}, status=201)
+
+
+class AdminConnectixUnlink(APIView):
+    @extend_schema(request=ConnectixUnlinkInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        services.require_admin(request.user)
+        data = validated(ConnectixUnlinkInput, request)
+        customer = services.unlink_connectix_customer(
+            request.user, data["customer_id"], data["expected_version"]
+        )
+        return Response({"data": CustomerOutput(customer).data})
+
+
+class CustomerConnectixDetail(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request, pk):
+        tenant = services.require_permission(request.user, "subscriptions.read")
+        customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        payload = services.enrich_customer_service_details(customer, using="default")
+        if "orders.read" not in tenant.permissions:
+            payload["orders"] = []
+        return Response({"data": payload})
+
+
+class CustomerConnectixToggle(APIView):
+    @extend_schema(request=CustomerConnectixToggleInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        tenant = services.require_permission(request.user, "subscriptions.manage")
+        customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        data = validated(CustomerConnectixToggleInput, request)
+        result = cx.set_client_active(
+            client_id=str(customer.connectix_client_id), is_active=data["is_active"]
+        )
+        if result["outcome"] != "succeeded":
+            raise ValidationError({"service": result["message"] or "تغییر وضعیت انجام نشد."})
+        services.audit(
+            request.user,
+            tenant,
+            "customer.connectix_toggled",
+            customer=customer,
+            fields=["is_active"],
+        )
+        return Response({"data": {"is_active": data["is_active"]}})
+
+
+class CustomerConnectixExtend(APIView):
+    @extend_schema(request=CustomerConnectixExtendInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        tenant = services.require_permission(request.user, "subscriptions.renew")
+        customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        data = validated(CustomerConnectixExtendInput, request)
+        result = cx.extend_client_plan(
+            client_id=str(customer.connectix_client_id),
+            client_plan_id=str(data["client_plan_id"]),
+            extend_days=data["extend_days"],
+        )
+        if result["outcome"] != "succeeded":
+            raise ValidationError({"service": result["message"] or "تمدید زمانی انجام نشد."})
+        services.audit(
+            request.user,
+            tenant,
+            "customer.connectix_extended",
+            customer=customer,
+            fields=["extend_days"],
+        )
+        return Response({"data": result["data"]})
+
+
+class CustomerConnectixUpdate(APIView):
+    @extend_schema(request=CustomerServiceUpdateInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        data = validated(CustomerServiceUpdateInput, request)
+        updated = services.update_customer_service(request.user, pk, data)
+        return Response({"data": updated})
+
+
+class ResellerOrders(APIView):
+    @extend_schema(responses=envelope("ResellerOrdersListResponse", PurchaseOrderOutput(many=True)))
+    def get(self, request):
+        services.require_permission(request.user, "orders.read")
+        orders = (
+            PurchaseOrder.objects.filter(reseller_id=request.user.reseller_id)
+            .select_related("customer", "reseller")
+            .order_by("-created_at", "id")[:50]
+        )
+        return Response({"data": PurchaseOrderOutput(orders, many=True).data})
+
+    @extend_schema(request=ProvisionOrderInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        order, upstream_data, replayed = services.provision_connectix_subscription(
+            request.user, **validated(ProvisionOrderInput, request)
+        )
+        hydrated = (
+            PurchaseOrder.objects.using("control").select_related("customer", "reseller").get(pk=order.id)
+        )
+        serialized = PurchaseOrderOutput(hydrated).data
+        if hydrated.status == PurchaseOrder.Status.FAILED:
+            return Response(
+                {
+                    "error": {
+                        "code": "upstream_rejected",
+                        "message_fa": hydrated.error_message
+                        or "سفارش توسط سرور مرکزی رد شد و مبلغ رزروشده آزاد گردید.",
+                        "fields": {"order": serialized},
+                    }
+                },
+                status=422,
+            )
+        payload = {"order": serialized, "replayed": replayed}
+        if upstream_data and "text_to_copy" in upstream_data:
+            payload["provisioning"] = {
+                "client_id": upstream_data.get("client_id"),
+                "text_to_copy": upstream_data.get("text_to_copy"),
+            }
+        http_status = 202 if hydrated.status == PurchaseOrder.Status.UNKNOWN else (200 if replayed else 201)
+        return Response({"data": payload}, status=http_status)
+
+
+class AdminOrders(APIView):
+    @extend_schema(responses=envelope("AdminOrdersListResponse", PurchaseOrderOutput(many=True)))
+    def get(self, request):
+        services.require_admin(request.user)
+        orders = (
+            PurchaseOrder.objects.using("control")
+            .select_related("customer", "reseller")
+            .order_by("-created_at", "id")[:50]
+        )
+        return Response({"data": PurchaseOrderOutput(orders, many=True).data})
+
+
+class AdminOrderResolve(APIView):
+    @extend_schema(request=OrderResolveInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        order = services.resolve_unknown_order(request.user, pk, **validated(OrderResolveInput, request))
+        hydrated = (
+            PurchaseOrder.objects.using("control").select_related("customer", "reseller").get(pk=order.id)
+        )
+        return Response({"data": PurchaseOrderOutput(hydrated).data})
+
+
+class ResellerPlans(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_permission(request.user, "plans.read")
+        catalog = services.get_reseller_plans_catalog(request.user.reseller_id, using="default")
+        categories = sorted({p["category_name"] for p in catalog if p.get("category_name")})
+        return Response(
+            {"data": catalog, "meta": {"available": cx.is_configured(), "categories": categories}}
+        )
+
+
+class ResellerRetailPricing(APIView):
+    @extend_schema(request=ResellerRetailPriceBatchInput, responses=OpenApiTypes.OBJECT)
+    def put(self, request):
+        data = validated(ResellerRetailPriceBatchInput, request)
+        updated = services.update_reseller_retail_prices(request.user, data["plans"])
+        categories = sorted({p["category_name"] for p in updated if p.get("category_name")})
+        return Response(
+            {"data": updated, "meta": {"available": cx.is_configured(), "categories": categories}}
+        )
+
+
+class ResellerPlanHistory(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_permission(request.user, "plans.read")
+        rows = PlanPriceHistory.objects.filter(reseller_id=request.user.reseller_id).order_by("-created_at")[
+            :50
+        ]
+        return Response({"data": _serialize_plan_history(rows)})
+
+
+def _serialize_plan_history(rows):
+    return [
+        {
+            "id": str(r.id),
+            "reseller_id": str(r.reseller_id) if r.reseller_id else None,
+            "reseller_name": r.reseller.name if r.reseller_id and r.reseller else "کل سامانه",
+            "plan_id": str(r.plan_id),
+            "plan_title": r.plan_title,
+            "change_source": r.change_source,
+            "old_reseller_price_toman": r.old_reseller_price_toman,
+            "new_reseller_price_toman": r.new_reseller_price_toman,
+            "old_retail_price_toman": r.old_retail_price_toman,
+            "new_retail_price_toman": r.new_retail_price_toman,
+            "old_enabled": r.old_enabled,
+            "new_enabled": r.new_enabled,
+            "note": r.note,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+class AdminPlans(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_admin(request.user)
+        overview = services.get_admin_plans_overview()
+        return Response({"data": overview, "meta": {"available": cx.is_configured()}})
+
+    @extend_schema(request=AdminPlanCreateInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        services.require_admin(request.user)
+        data = validated(AdminPlanCreateInput, request)
+        created = services.create_admin_plan(request.user, data)
+        return Response({"data": created}, status=201)
+
+
+class AdminPlanCheckPrice(APIView):
+    @extend_schema(request=AdminPlanCheckPriceInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        services.require_admin(request.user)
+        data = validated(AdminPlanCheckPriceInput, request)
+        result = services.check_admin_plan_price(request.user, data)
+        return Response({"data": result})
+
+
+class AdminPlanRuleDetail(APIView):
+    @extend_schema(request=AdminPlanRuleInput, responses=OpenApiTypes.OBJECT)
+    def put(self, request, pk):
+        services.require_admin(request.user)
+        data = validated(AdminPlanRuleInput, request)
+        overview = services.save_admin_plan_rule(request.user, pk, data)
+        return Response({"data": overview})
+
+
+class AdminPlanHistory(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_admin(request.user)
+        qs = PlanPriceHistory.objects.using("control").select_related("reseller").order_by("-created_at")
+        rid = request.query_params.get("reseller_id")
+        if rid:
+            qs = qs.filter(reseller_id=rid)
+        return Response({"data": _serialize_plan_history(qs[:80])})
+
+
+class AdminResellerPlanPolicies(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request, pk):
+        services.require_admin(request.user)
+        Reseller.objects.using("control").get(pk=pk)
+        catalog = services.get_reseller_plans_catalog(pk, using="control", include_disabled=True)
+        return Response({"data": catalog, "meta": {"available": cx.is_configured()}})
+
+    @extend_schema(request=PlanPolicyBatchInput, responses=OpenApiTypes.OBJECT)
+    def put(self, request, pk):
+        services.require_admin(request.user)
+        data = validated(PlanPolicyBatchInput, request)
+        updated = services.save_reseller_plan_policies(request.user, pk, data["plans"])
+        return Response({"data": updated})
+
+
+class AdminCustomers(Collection):
+    serializer_class = CustomerOutput
+
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_admin(request.user)
+        qs = Customer.objects.using("control").select_related("reseller")
+        res = self.listing(
+            request,
+            qs,
+            CustomerOutput,
+            Customer.Status.values,
+            extra_filters=("reseller_id", "linked"),
+        )
+        reseller_names = {str(r.id): r.name for r in Reseller.objects.using("control").all()}
+        # Attach reseller_name without breaking existing serializer output
+        by_id = {
+            str(row.id): str(row.reseller_id) for row in qs.filter(id__in=[d["id"] for d in res.data["data"]])
+        }
+        for row in res.data["data"]:
+            rid = by_id.get(row["id"])
+            row["reseller_id"] = rid
+            row["reseller_name"] = reseller_names.get(rid or "", "")
+        return res
+
+
+class AdminCustomerDetail(APIView):
+    @extend_schema(request=CustomerInput, responses=CUSTOMER_RESPONSE)
+    def patch(self, request, pk):
+        services.require_admin(request.user)
+        data = validated(CustomerInput, request, partial=True)
+        with services.transaction.atomic(using="control"):
+            customer = Customer.objects.using("control").select_for_update().get(pk=pk)
+            if data.pop("expected_version", None) != customer.version:
+                raise services.Conflict()
+            if customer.status == "archived":
+                raise services.Conflict("مشتری بایگانی شده است.")
+            for key, value in data.items():
+                setattr(customer, key, value)
+            customer.version += 1
+            customer.save(using="control")
+            tenant = Reseller.objects.using("control").get(pk=customer.reseller_id)
+            services.audit(
+                request.user,
+                tenant,
+                "customer.updated",
+                customer=customer,
+                fields=data,
+                using="control",
+            )
+            return Response({"data": CustomerOutput(customer).data})
+
+
+class AdminCustomerOverview(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request, pk):
+        services.require_admin(request.user)
+        customer = Customer.objects.using("control").get(pk=pk)
+        return Response({"data": services.enrich_customer_service_details(customer, using="control")})
+
+
+class ReportsSummary(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        raw_days = request.query_params.get("days", "30")
+        if raw_days not in {"7", "30", "90", "365"}:
+            raise ValidationError({"days": "بازهٔ زمانی باید ۷، ۳۰، ۹۰ یا ۳۶۵ روز باشد."})
+        return Response({"data": services.get_reports_summary(request.user, days=int(raw_days))})
+
+
+class ResellerBot(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_permission(request.user, "bot.manage")
+        bot = TelegramBot.objects.filter(reseller_id=request.user.reseller_id).first()
+        updates = TelegramUpdateLog.objects.filter(reseller_id=request.user.reseller_id).count()
+        return Response(
+            {
+                "data": {
+                    "bot": services.sanitize_bot(bot, updates),
+                    "webhook_path": f"/api/v1/telegram/webhook/{bot.id}" if bot else None,
+                }
+            }
+        )
+
+    @extend_schema(request=BotConfigInput, responses=OpenApiTypes.OBJECT)
+    def put(self, request):
+        data = validated(BotConfigInput, request)
+        bot, plain_secret, updates = services.configure_reseller_bot(
+            request.user,
+            bot_token=data.get("bot_token", ""),
+            welcome_message=data.get("welcome_message"),
+            support_username=data.get("support_username"),
+            owner_telegram_id=data["owner_telegram_id"] if "owner_telegram_id" in data else ...,
+        )
+        return Response(
+            {
+                "data": {
+                    "bot": services.sanitize_bot(bot, updates),
+                    "webhook_path": f"/api/v1/telegram/webhook/{bot.id}",
+                    **({"webhook_secret": plain_secret} if plain_secret else {}),
+                }
+            }
+        )
+
+
+class ResellerBotPairingCode(APIView):
+    @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        code, expires = services.generate_bot_pairing_code(request.user)
+        return Response({"data": {"code": code, "expires_at": expires.isoformat()}})
+
+
+class ResellerBotTest(APIView):
+    @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        bot, ok, err, updates = services.test_reseller_bot(request.user)
+        return Response(
+            {
+                "data": {
+                    "ok": ok,
+                    "message": "اتصال با تلگرام برقرار است." if ok else (err or "خطای اتصال به تلگرام"),
+                    "bot": services.sanitize_bot(bot, updates),
+                }
+            }
+        )
+
+
+class AdminBots(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        services.require_admin(request.user)
+        resellers = list(Reseller.objects.using("control").order_by("name", "id"))
+        bots = {b.reseller_id: b for b in TelegramBot.objects.using("control").all()}
+        counts = {
+            row["reseller_id"]: row["c"]
+            for row in TelegramUpdateLog.objects.using("control")
+            .values("reseller_id")
+            .annotate(c=Count("id"))
+        }
+        rows = [
+            {
+                "reseller_id": str(r.id),
+                "reseller_name": r.name,
+                "reseller_status": r.status,
+                "bot": services.sanitize_bot(bots.get(r.id), counts.get(r.id, 0)),
+            }
+            for r in resellers
+        ]
+        return Response({"data": rows})
+
+
+class AdminBotStatus(APIView):
+    @extend_schema(request=BotStatusInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        data = validated(BotStatusInput, request)
+        bot, updates = services.admin_set_bot_status(request.user, pk, data["status"])
+        return Response({"data": services.sanitize_bot(bot, updates)})
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT, auth=[])
+@csrf_exempt
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def telegram_webhook(request, bot_id):
+    secret_header = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    payload = request.data if isinstance(request.data, dict) else {}
+    code, body = services.process_telegram_webhook(bot_id, secret_header, payload)
+    return Response(body, status=code)

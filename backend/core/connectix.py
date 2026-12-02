@@ -1,0 +1,648 @@
+"""Read-only Connectix External API client (Phase 1 + Phase 2 client reads).
+
+Provides cached, thread-safe, error-tolerant access to the upstream Connectix
+seller API. Never logs or exposes the API token. All upstream read helpers
+return ``None`` on failure so the dashboard and detail views degrade gracefully.
+"""
+
+import hashlib
+import logging
+import threading
+import time
+from typing import Any
+
+import httpx
+from django.conf import settings
+
+logger = logging.getLogger(__name__)
+
+_cache_lock = threading.Lock()
+_cache: dict[str, tuple[float, Any]] = {}
+_CACHE_TTL = 60  # seconds
+_CLIENT_CACHE_TTL = 15  # fresher telemetry for individual client views
+
+
+def _scope_key(key: str) -> str:
+    base_url = getattr(settings, "CONNECTIX_API_BASE_URL", "")
+    token = getattr(settings, "CONNECTIX_API_TOKEN", "")
+    digest = hashlib.sha256(f"{base_url}|{token}".encode("utf-8")).hexdigest()[:16]
+    return f"{digest}:{key}"
+
+
+def _get_cached(key: str, *, ttl: int = _CACHE_TTL) -> Any | None:
+    scoped = _scope_key(key)
+    with _cache_lock:
+        entry = _cache.get(scoped)
+        if entry and time.monotonic() - entry[0] < ttl:
+            return entry[1]
+    return None
+
+
+def _set_cached(key: str, value: Any) -> None:
+    scoped = _scope_key(key)
+    with _cache_lock:
+        _cache[scoped] = (time.monotonic(), value)
+
+
+def invalidate_cache() -> None:
+    """Drop every cached response (called on manual refresh or in tests)."""
+    with _cache_lock:
+        _cache.clear()
+
+
+def is_configured() -> bool:
+    """Return True when CONNECTIX_API_TOKEN is set (non-empty)."""
+    return bool(getattr(settings, "CONNECTIX_API_TOKEN", "").strip())
+
+
+def _base_url() -> str:
+    # Trailing slash + relative request paths without leading '/' ensure httpx
+    # keeps the '/externel/v1/' base path intact.
+    return (
+        getattr(
+            settings,
+            "CONNECTIX_API_BASE_URL",
+            "https://seller-api.connectix.vip/externel/v1",
+        ).rstrip("/")
+        + "/"
+    )
+
+
+def _client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
+    token = getattr(settings, "CONNECTIX_API_TOKEN", "").strip()
+    return httpx.Client(
+        base_url=_base_url(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        },
+        timeout=float(getattr(settings, "CONNECTIX_TIMEOUT_SECONDS", 10.0)),
+        transport=transport,
+    )
+
+
+def _as_float(value: Any, default: float = 0.0) -> float:
+    if value is None or value == "":
+        return default
+    try:
+        return float(value)
+    except TypeError, ValueError:
+        return default
+
+
+def _as_int(value: Any, default: int = 0) -> int:
+    if value is None or value == "":
+        return default
+    try:
+        return int(float(value))
+    except TypeError, ValueError:
+        return default
+
+
+def _fetch_json(
+    cache_key: str,
+    path: str,
+    *,
+    params: dict[str, Any] | None = None,
+    ttl: int = _CACHE_TTL,
+    transport: httpx.BaseTransport | None = None,
+) -> dict | None:
+    if not is_configured():
+        return None
+    cached = _get_cached(cache_key, ttl=ttl) if ttl > 0 else None
+    if cached is not None:
+        return cached
+    try:
+        with _client(transport=transport) as client:
+            resp = client.get(path.lstrip("/"), params=params)
+            resp.raise_for_status()
+            payload = resp.json()
+            if not isinstance(payload, dict):
+                logger.warning("Connectix %s returned non-object payload", path)
+                return None
+            if ttl > 0:
+                _set_cached(cache_key, payload)
+            return payload
+    except Exception:
+        logger.warning("Connectix %s fetch failed", path, exc_info=True)
+        return None
+
+
+def _normalize_client_plan(plan: Any) -> dict | None:
+    if not isinstance(plan, dict):
+        return None
+    traffic = plan.get("traffic_amount")
+    return {
+        "id": str(plan.get("id") or ""),
+        "plan_id": str(plan.get("plan_id") or ""),
+        "title": str(plan.get("title") or ""),
+        "is_active": bool(plan.get("is_active", False)),
+        "is_in_queue": bool(plan.get("is_in_queue", False)),
+        "used_traffic": _as_float(plan.get("used_traffic")),
+        "traffic_amount": (traffic if traffic in (None, "Unlimited") else _as_float(traffic)),
+        "activated_at": plan.get("activated_at"),
+        "expire_date": plan.get("expire_date"),
+        "expired_at": plan.get("expired_at"),
+    }
+
+
+def _normalize_client(raw: Any, *, include_details: bool = False) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    item: dict[str, Any] = {
+        "id": str(raw.get("id") or ""),
+        "username": str(raw.get("username") or ""),
+        "name": str(raw.get("name") or ""),
+        "is_active": bool(raw.get("is_active", False)),
+        "is_activated": bool(raw.get("is_activated", False)),
+        "is_expired": bool(raw.get("is_expired", False)),
+        "count_of_devices": _as_int(raw.get("count_of_devices")),
+        "created_at": raw.get("created_at"),
+        "expire_date": raw.get("expire_date"),
+        "active_plan": _normalize_client_plan(raw.get("active_plan")),
+    }
+    if include_details:
+        item["subscription_link"] = str(raw.get("subscription_link") or "")
+        item["is_child_protection_enabled"] = bool(raw.get("is_child_protection_enabled", False))
+        item["email"] = str(raw.get("email") or "")
+        item["phone"] = str(raw.get("phone") or "")
+        item["telegram_id"] = str(raw.get("telegram_id") or "")
+        item["notes"] = str(raw.get("notes") or "")
+        # Connectix External API v1.2.0 does not expose live online/last-connection fields
+        item["online_status"] = None
+        item["last_connection_at"] = None
+        plans = raw.get("plans") or []
+        item["plans"] = [p for p in (_normalize_client_plan(entry) for entry in plans) if p is not None]
+    return item
+
+
+def get_balance(*, transport: httpx.BaseTransport | None = None) -> dict | None:
+    """Fetch seller balance. Returns the upstream JSON dict or None."""
+    return _fetch_json("balance", "seller/balance", transport=transport)
+
+
+def get_enabled_plans(*, transport: httpx.BaseTransport | None = None) -> list[dict] | None:
+    """Fetch enabled plans. Returns a list of plan dicts or None."""
+    cached = _get_cached("enabled_plans")
+    if cached is not None:
+        return cached
+    payload = _fetch_json("enabled_plans_raw", "clients/get-enabled-plans", transport=transport)
+    if payload is None:
+        return None
+    plans = payload.get("plans")
+    if not isinstance(plans, list):
+        logger.warning("Connectix clients/get-enabled-plans missing plans list")
+        return None
+    _set_cached("enabled_plans", plans)
+    return plans
+
+
+def list_all_plans(*, transport: httpx.BaseTransport | None = None) -> list[dict] | None:
+    """Fetch full upstream seller plan catalog (/plans) including groups and base price."""
+    cached = _get_cached("all_plans")
+    if cached is not None:
+        return cached
+    payload = _fetch_json("all_plans_raw", "plans", transport=transport)
+    if payload is None:
+        return None
+    plans = payload.get("plans")
+    if not isinstance(plans, list):
+        return None
+    _set_cached("all_plans", plans)
+    return plans
+
+
+def get_plan_options(*, transport: httpx.BaseTransport | None = None) -> dict | None:
+    """Fetch upstream plan groups and credit times (/plans/options)."""
+    return _fetch_json("plan_options", "plans/options", transport=transport)
+
+
+def check_plan_price(
+    *,
+    group_id: str,
+    count_of_devices: int,
+    credit_time_id: int,
+    is_unlimited: bool = False,
+    traffic_amount: float | None = None,
+    include_gift_days: bool = False,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Preview upstream plan base cost & generated title (/plans/check-price)."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    body: dict[str, Any] = {
+        "group_id": str(group_id),
+        "count_of_devices": int(count_of_devices),
+        "credit_time_id": int(credit_time_id),
+        "is_unlimited": bool(is_unlimited),
+        "include_gift_days": bool(include_gift_days),
+    }
+    if not is_unlimited and traffic_amount is not None:
+        body["traffic_amount"] = float(traffic_amount)
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post("plans/check-price", json=body)
+            outcome, payload, msg = _classify_write_response(resp)
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream connection failed",
+        }
+
+
+def create_upstream_plan(
+    *,
+    group_id: str,
+    count_of_devices: int,
+    credit_time_id: int,
+    net_profit: int,
+    sell_price: int,
+    is_unlimited: bool = False,
+    traffic_amount: float | None = None,
+    include_gift_days: bool = False,
+    seller_persian_title: str = "",
+    seller_english_title: str = "",
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Create a plan upstream via POST /plans/store."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    body: dict[str, Any] = {
+        "group_id": str(group_id),
+        "count_of_devices": int(count_of_devices),
+        "credit_time_id": int(credit_time_id),
+        "net_profit": int(net_profit),
+        "sell_price": int(sell_price),
+        "is_unlimited": bool(is_unlimited),
+        "include_gift_days": bool(include_gift_days),
+    }
+    if not is_unlimited and traffic_amount is not None:
+        body["traffic_amount"] = float(traffic_amount)
+    if seller_persian_title.strip():
+        body["seller_persian_title"] = seller_persian_title.strip()[:50]
+    if seller_english_title.strip():
+        body["seller_english_title"] = seller_english_title.strip()[:50]
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post("plans/store", json=body)
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def update_upstream_plan(
+    *,
+    plan_id: str,
+    net_profit: int,
+    sell_price: int,
+    seller_persian_title: str | None = None,
+    seller_english_title: str | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Edit upstream plan via POST /plans/update."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    body: dict[str, Any] = {
+        "id": str(plan_id),
+        "net_profit": int(net_profit),
+        "sell_price": int(sell_price),
+    }
+    if seller_persian_title is not None:
+        body["seller_persian_title"] = seller_persian_title.strip()[:50] or None
+    if seller_english_title is not None:
+        body["seller_english_title"] = seller_english_title.strip()[:50] or None
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post("plans/update", json=body)
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def update_upstream_client(
+    *,
+    client_id: str,
+    name: str | None = None,
+    password: str | None = None,
+    notes: str | None = None,
+    is_child_protection_enabled: bool | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Update upstream client attributes via POST /clients/update."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    body: dict[str, Any] = {"id": str(client_id)}
+    if name is not None:
+        body["name"] = name.strip()
+    if password is not None and password != "":
+        body["password"] = password
+    if notes is not None:
+        body["notes"] = notes.strip() or None
+    if is_child_protection_enabled is not None:
+        body["is_child_protection_enabled"] = bool(is_child_protection_enabled)
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post("clients/update", json=body)
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def list_clients(
+    *,
+    page: int = 1,
+    per_page: int = 20,
+    query: str = "",
+    search_by: str = "username",
+    transport: httpx.BaseTransport | None = None,
+) -> dict | None:
+    """Fetch paginated upstream clients (Admin quarantine browse only)."""
+    params: dict[str, Any] = {"page": page, "recordPerPage": per_page}
+    clean = query.strip()
+    if clean:
+        field = "name" if search_by == "name" or not clean.isascii() or " " in clean else "username"
+        params[field] = clean
+    payload = _fetch_json(
+        f"clients:{page}:{per_page}:{search_by}:{clean}",
+        "clients",
+        params=params,
+        ttl=_CLIENT_CACHE_TTL,
+        transport=transport,
+    )
+    if payload is None:
+        return None
+    clients_obj = payload.get("clients")
+    if not isinstance(clients_obj, dict):
+        return None
+    rows = [
+        item
+        for item in (_normalize_client(c, include_details=False) for c in (clients_obj.get("data") or []))
+        if item is not None
+    ]
+    return {
+        "data": rows,
+        "meta": {
+            "page": _as_int(clients_obj.get("current_page"), page),
+            "per_page": _as_int(clients_obj.get("per_page"), per_page),
+            "total": _as_int(clients_obj.get("total"), len(rows)),
+            "total_pages": max(1, _as_int(clients_obj.get("last_page"), 1)),
+            "total_clients": _as_int(payload.get("total_clients"), len(rows)),
+        },
+    }
+
+
+def show_client(client_id: str, *, transport: httpx.BaseTransport | None = None) -> dict | None:
+    """Fetch full read-only subscription details for one mapped Connectix client UUID."""
+    cid = str(client_id).strip()
+    if not cid:
+        return None
+    payload = _fetch_json(
+        f"show_client:{cid}",
+        "clients/show",
+        params={"id": cid},
+        ttl=_CLIENT_CACHE_TTL,
+        transport=transport,
+    )
+    if payload is None:
+        return None
+    return _normalize_client(payload.get("client"), include_details=True)
+
+
+def _extract_error_message(resp: httpx.Response) -> str:
+    try:
+        data = resp.json()
+        if isinstance(data, dict):
+            if isinstance(data.get("message"), str) and data["message"].strip():
+                return data["message"].strip()[:240]
+    except Exception:
+        pass
+    return f"HTTP {resp.status_code}"
+
+
+def _classify_write_response(resp: httpx.Response) -> tuple[str, dict | None, str]:
+    """Return ('succeeded'|'rejected'|'ambiguous', payload_dict_or_none, message)."""
+    if 200 <= resp.status_code < 300:
+        try:
+            payload = resp.json()
+        except Exception:
+            return "ambiguous", None, "Invalid JSON in upstream 2xx response"
+        if not isinstance(payload, dict):
+            return "ambiguous", None, "Non-object JSON in upstream 2xx response"
+        return "succeeded", payload, str(payload.get("message") or "")
+    if resp.status_code in {400, 401, 403, 404, 422}:
+        return "rejected", None, _extract_error_message(resp)
+    return "ambiguous", None, _extract_error_message(resp)
+
+
+def create_client(
+    *,
+    password: str,
+    plan_id: str,
+    name: str = "",
+    phone: str = "",
+    email: str = "",
+    telegram_id: str = "",
+    enable_plan_after_first_login: bool | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Call POST /clients/store using multipart/form-data. Never retries automatically."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+
+    form_fields: list[tuple[str, tuple[None, str]]] = [
+        ("password", (None, password)),
+        ("plan_id", (None, str(plan_id))),
+    ]
+    for key, val in (
+        ("name", name),
+        ("phone", phone),
+        ("email", email),
+        ("telegram_id", telegram_id),
+    ):
+        clean = str(val or "").strip()
+        if clean:
+            form_fields.append((key, (None, clean)))
+    if enable_plan_after_first_login is not None:
+        form_fields.append(
+            ("enable_plan_after_first_login", (None, "1" if enable_plan_after_first_login else "0"))
+        )
+
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post("clients/store", files=form_fields)
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                if not payload or not payload.get("client_id"):
+                    return {
+                        "outcome": "ambiguous",
+                        "status_code": resp.status_code,
+                        "data": None,
+                        "message": "Missing client_id in store response",
+                    }
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        logger.warning("Connectix clients/store transport failure", exc_info=True)
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def add_plan_to_client(
+    *,
+    client_id: str,
+    plan_id: str,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Call POST /clients/add-plan using JSON body. Never retries automatically."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post("clients/add-plan", json={"id": str(client_id), "plan_id": str(plan_id)})
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        logger.warning("Connectix clients/add-plan transport failure", exc_info=True)
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def set_client_active(
+    *,
+    client_id: str,
+    is_active: bool,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Call POST /clients/update-is-active."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post(
+                "clients/update-is-active", json={"id": str(client_id), "is_active": bool(is_active)}
+            )
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        logger.warning("Connectix clients/update-is-active failed", exc_info=True)
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def extend_client_plan(
+    *,
+    client_id: str,
+    client_plan_id: str,
+    extend_days: int,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Call POST /clients/extend-plan."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post(
+                "clients/extend-plan",
+                json={
+                    "id": str(client_id),
+                    "client_plan_id": str(client_plan_id),
+                    "extend_days": int(extend_days),
+                },
+            )
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        logger.warning("Connectix clients/extend-plan failed", exc_info=True)
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def build_dashboard_info(is_admin: bool) -> dict:
+    """Build the ``connectix`` section for the dashboard API response."""
+    if not is_configured():
+        return {"available": False, "reason": "not_configured"}
+
+    balance_raw = get_balance() if is_admin else None
+    plans_raw = get_enabled_plans()
+
+    if balance_raw is None and plans_raw is None:
+        return {"available": False, "reason": "connection_failed"}
+
+    info: dict[str, Any] = {
+        "available": True,
+        "enabled_plans_count": len(plans_raw) if plans_raw is not None else 0,
+    }
+
+    if balance_raw is not None:
+        info["balance"] = {
+            "wallet_balance": _as_float(balance_raw.get("wallet_balance")),
+            "currency": str(balance_raw.get("currency") or "IRT"),
+            "available_credit": _as_float(balance_raw.get("available_credit")),
+            "is_blocked": bool(balance_raw.get("is_blocked_by_unpaid_invoice", False)),
+        }
+
+    if plans_raw is not None:
+        info["enabled_plans"] = [
+            {
+                "id": str(p.get("id") or ""),
+                "title": str(p.get("title") or ""),
+                "sell_price": _as_int(p.get("sell_price")),
+                "traffic_amount": p.get("traffic_amount"),
+                "full_period_text": str(p.get("full_period_text") or ""),
+                "type": str(p.get("type") or ""),
+                "count_of_devices": _as_int(p.get("count_of_devices")),
+            }
+            for p in plans_raw
+            if isinstance(p, dict)
+        ]
+
+    return info

@@ -1,0 +1,31 @@
+PERMISSIONS = {
+    "customers.read": "مشاهده مشتریان",
+    "customers.create": "ایجاد مشتری",
+    "customers.update": "ویرایش مشتری",
+    "customers.archive": "بایگانی مشتری",
+    "subscriptions.read": "مشاهدهٔ سرویس، مصرف و لینک اتصال",
+    "subscriptions.create": "ساخت اشتراک سرویس",
+    "subscriptions.renew": "تمدید اشتراک",
+    "subscriptions.manage": "فعال و غیرفعال‌سازی اشتراک",
+    "plans.read": "مشاهدهٔ طرح‌ها",
+    "plans.price": "ویرایش قیمت فروش نماینده",
+    "wallet.read": "مشاهدهٔ کیف پول",
+    "wallet.recharge": "ثبت درخواست شارژ",
+    "orders.read": "مشاهدهٔ تاریخچهٔ سفارش‌ها",
+    "bot.manage": "مدیریت ربات تلگرام",
+    "reports.read": "مشاهدهٔ گزارش‌های مالی",
+}
+PROFILES = {
+    "basic": [
+        "customers.read",
+        "customers.create",
+        "subscriptions.read",
+        "subscriptions.create",
+        "plans.read",
+        "wallet.read",
+        "wallet.recharge",
+        "orders.read",
+    ],
+    "standard": list(PERMISSIONS),
+    "professional": list(PERMISSIONS),
+}

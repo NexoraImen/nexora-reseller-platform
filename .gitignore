@@ -1,0 +1,22 @@
+.venv/
+.local/
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+test-results/
+playwright-report/
+*.log
+.coverage
+htmlcov/
+
+# Local agent/tooling and review-only artifacts
+.agents/
+.hallmark/
+.impeccable/
+plans/handoffs/
+docs/evidence/
+

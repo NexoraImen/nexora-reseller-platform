@@ -1,0 +1,83 @@
+name: Validate
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: nexora-ci-postgres-only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DJANGO_SETTINGS_MODULE: config.settings
+      DJANGO_SECRET_KEY: github-actions-ephemeral-check-only
+      NEXORA_DEBUG: "1"
+      NEXORA_ALLOWED_HOSTS: 127.0.0.1,localhost,testserver
+      NEXORA_CSRF_ORIGINS: http://127.0.0.1:5173,http://localhost:5173
+      NEXORA_DB_HOST: 127.0.0.1
+      NEXORA_DB_PORT: "5432"
+      NEXORA_DB_NAME: nexora
+      POSTGRES_PASSWORD: nexora-ci-postgres-only
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Install locked Python dependencies
+        run: python -m pip install -r backend/requirements-dev.lock
+      - name: Create isolated PostgreSQL roles
+        run: python scripts/ci_database.py
+      - name: Apply schema as migration owner
+        env:
+          NEXORA_ENABLE_MIGRATIONS: "1"
+        run: python backend/manage.py migrate --database migration --noinput
+      - name: Check Python, Django and schema drift
+        run: |
+          ruff check backend scripts
+          ruff format --check backend scripts
+          python backend/manage.py check
+          python backend/manage.py makemigrations --check --dry-run
+          python backend/manage.py spectacular --file docs/evidence/internal-api.yaml --validate --fail-on-warn
+      - name: Test PostgreSQL roles, row policies and transactions
+        env:
+          NEXORA_ENABLE_MIGRATIONS: "1"
+        run: python -m pytest -q --cov=core --cov-report=term-missing
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Typecheck and build frontend
+        working-directory: frontend
+        run: npm run build
+      - name: Install Chrome for browser acceptance
+        run: npx --yes playwright install --with-deps chrome
+      - name: Test complete browser flows on real PostgreSQL
+        env:
+          NEXORA_ENABLE_MIGRATIONS: "1"
+        run: python scripts/browser_tests.py
