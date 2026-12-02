@@ -3,14 +3,26 @@ set -Eeuo pipefail
 
 repo="NexoraImen/nexora-reseller-platform"
 install_dir="/opt/nexora-panel"
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_file="${BASH_SOURCE[0]}"
 
-if [[ -f "$script_dir/compose.yaml" && -f "$script_dir/scripts/install-server.sh" ]]; then
-  exec bash "$script_dir/scripts/install-server.sh" "$@"
+usage() {
+  printf 'Usage: install.sh [--domain your.public-domain.tld]\n'
+}
+
+if [[ -f "$script_file" ]]; then
+  script_dir="$(cd "$(dirname "$script_file")" && pwd)"
+  if [[ -f "$script_dir/compose.yaml" && -f "$script_dir/scripts/install-server.sh" ]]; then
+    exec bash "$script_dir/scripts/install-server.sh" "$@"
+  fi
 fi
 
-if [[ $# -gt 0 ]]; then
-  printf 'The release bootstrap does not accept options. Run it without arguments.\n' >&2
+if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
+  usage
+  exit 0
+fi
+if [[ $# -gt 0 && ( $# -ne 2 || "$1" != "--domain" || -z "$2" ) ]]; then
+  usage >&2
+  printf 'Only the --domain option is supported by the release bootstrap.\n' >&2
   exit 2
 fi
 [[ "$EUID" -eq 0 ]] || { printf 'Run this bootstrap with sudo.\n' >&2; exit 1; }
