@@ -224,35 +224,6 @@ test("reseller starts combined customer and subscription flow and receives crede
 }) => {
   const password = "Synthetic-Flow!52xq9";
   const planId = "f6064afb-9547-438c-8ced-6359356cf230";
-  await page.route("**/api/v1/dashboard?days=30", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    body.data.connectix = {
-      available: true,
-      enabled_plans: [
-        {
-          id: planId,
-          title: "طرح آزمایشی مرورگر",
-          sell_price: 80000,
-          reseller_price_toman: 80000,
-          retail_price_toman: 100000,
-          profit_toman: 20000,
-          traffic_amount: 30,
-          full_period_text: "1 month",
-          type: "Premium",
-          count_of_devices: 1,
-        },
-      ],
-      enabled_plans_count: 1,
-    };
-    body.data.wallet = { available: 200000, held: 0, currency: "IRT" };
-    body.data.alerts = {
-      low_balance: false,
-      low_balance_threshold_toman: 200000,
-    };
-    await route.fulfill({ response, json: body });
-  });
-
   await login(
     page,
     process.env.E2E_ADMIN_USERNAME!,
@@ -270,6 +241,78 @@ test("reseller starts combined customer and subscription flow and receives crede
   await expect(
     page.getByRole("heading", { name: "ورود به پنل مدیریت" }),
   ).toBeVisible();
+
+  await page.route("**/api/v1/dashboard?days=30", async (route) => {
+    const dates = Array.from({ length: 30 }, (_, offset) => {
+      const date = new Date(Date.UTC(2026, 10, 3 + offset));
+      return date.toISOString().slice(0, 10);
+    });
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          resellers: 0,
+          active_resellers: 0,
+          customers: 0,
+          customers_active: 0,
+          period: {
+            days: 30,
+            start_date: dates[0],
+            end_date: dates.at(-1),
+            timezone: "Asia/Tehran",
+          },
+          growth: dates.map((date) => ({ date, customers: 0 })),
+          recent_records: [],
+          recent_activities: [],
+          connectix: {
+            available: true,
+            enabled_plans_count: 1,
+            enabled_plans: [
+              {
+                id: planId,
+                title: "طرح آزمایشی مرورگر",
+                sell_price: 80000,
+                reseller_price_toman: 80000,
+                retail_price_toman: 100000,
+                profit_toman: 20000,
+                traffic_amount: 30,
+                full_period_text: "1 month",
+                type: "Premium",
+                count_of_devices: 1,
+              },
+            ],
+          },
+          wallet: {
+            available: 200000,
+            held: 0,
+            total_available: 200000,
+            total_held: 0,
+            currency: "IRT",
+          },
+          subscriptions: {
+            linked_customers: 0,
+            succeeded_orders: 0,
+            unknown_orders: 0,
+            total_sales_toman: 0,
+            currency: "IRT",
+          },
+          financial_summary: {
+            failed_orders: 0,
+            total_retail_toman: 0,
+            total_profit_toman: 0,
+            currency: "IRT",
+          },
+          alerts: {
+            low_balance: false,
+            low_balance_threshold_toman: 200000,
+          },
+          telegram: { status: "unconfigured", bot_username: "" },
+        },
+      }),
+    });
+  });
+
   await login(page, "combined-flow", password);
   await navigate(page, "مشتریان");
 

@@ -3,6 +3,7 @@ import json
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.contrib.auth import authenticate
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Sum
@@ -59,7 +60,10 @@ def audit(actor, tenant, action, *, customer=None, fields=(), using="default"):
 
 def consume_login_attempt(username, ip):
     now = timezone.now()
-    for scope, value, limit in [("username", username.casefold(), 10), ("ip", ip, 30)]:
+    for scope, value, limit in [
+        ("username", username.casefold(), settings.LOGIN_ATTEMPT_LIMITS["username"]),
+        ("ip", ip, settings.LOGIN_ATTEMPT_LIMITS["ip"]),
+    ]:
         key = salted_hmac(f"login-{scope}", value, algorithm="sha256").hexdigest()
         with transaction.atomic():
             attempt, _ = LoginAttempt.objects.select_for_update().get_or_create(

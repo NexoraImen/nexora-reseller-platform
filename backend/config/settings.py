@@ -59,6 +59,10 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
+LOGIN_ATTEMPT_LIMITS = {
+    "username": int(os.environ.get("NEXORA_LOGIN_USERNAME_ATTEMPT_LIMIT", "10")),
+    "ip": int(os.environ.get("NEXORA_LOGIN_IP_ATTEMPT_LIMIT", "30")),
+}
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = not DEBUG

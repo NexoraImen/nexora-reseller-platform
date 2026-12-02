@@ -30,6 +30,7 @@ def main():
         os.environ["NEXORA_DB_NAME"] = name
         os.environ["NEXORA_ENABLE_MIGRATIONS"] = "1"
         os.environ["DJANGO_SETTINGS_MODULE"] = "config.settings"
+        os.environ["NEXORA_LOGIN_IP_ATTEMPT_LIMIT"] = "150"
         os.environ["NEXORA_PYTHON"] = sys.executable
         os.environ["E2E_ADMIN_USERNAME"] = "test-admin"
         os.environ["E2E_ADMIN_PASSWORD"] = secrets.token_urlsafe(24)
