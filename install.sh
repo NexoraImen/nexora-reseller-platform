@@ -3,13 +3,13 @@ set -Eeuo pipefail
 
 repo="NexoraImen/nexora-reseller-platform"
 install_dir="/opt/nexora-panel"
-script_file="${BASH_SOURCE[0]}"
+script_file="${BASH_SOURCE[0]-}"
 
 usage() {
   printf 'Usage: install.sh [--domain your.public-domain.tld]\n'
 }
 
-if [[ -f "$script_file" ]]; then
+if [[ -n "$script_file" && -f "$script_file" ]]; then
   script_dir="$(cd "$(dirname "$script_file")" && pwd)"
   if [[ -f "$script_dir/compose.yaml" && -f "$script_dir/scripts/install-server.sh" ]]; then
     exec bash "$script_dir/scripts/install-server.sh" "$@"
