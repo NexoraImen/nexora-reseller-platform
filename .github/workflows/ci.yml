@@ -64,6 +64,7 @@ jobs:
           ruff format --check backend scripts
           python backend/manage.py check
           python backend/manage.py makemigrations --check --dry-run
+          mkdir -p docs/evidence
           python backend/manage.py spectacular --file docs/evidence/internal-api.yaml --validate --fail-on-warn
       - name: Test PostgreSQL roles, row policies and transactions
         env:
