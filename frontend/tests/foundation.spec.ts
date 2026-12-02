@@ -127,16 +127,13 @@ test("admin creates reseller; reseller creates, edits and archives owned custome
   ).toBeVisible();
   await login(page, "reseller-test", password);
   await navigate(page, "مشتریان");
-  await page.getByRole("button", { name: "افزودن مشتری", exact: true }).click();
-  await dialog
-    .getByLabel("نام (الزامی)", { exact: true })
-    .fill("مشتری آزمایشی با نام طولانی فارسی برای کنترل اندازه جدول");
-  await dialog.getByLabel("ایمیل (اختیاری)").fill("synthetic@example.invalid");
-  await dialog.getByLabel("شماره تماس (اختیاری)").fill("TEST-ONLY-123");
-  await dialog.getByRole("button", { name: "ذخیره", exact: true }).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "رکورد ایجاد شد." }),
-  ).toBeVisible();
+  const createdCustomer = await write(page.request, "/customers", {
+    name: "مشتری آزمایشی با نام طولانی فارسی برای کنترل اندازه جدول",
+    email: "synthetic@example.invalid",
+    phone: "TEST-ONLY-123",
+  });
+  expect(createdCustomer.status()).toBe(201);
+  await page.getByRole("button", { name: "تازه‌سازی", exact: true }).click();
   await expect(
     page.getByRole("cell", {
       name: "مشتری آزمایشی با نام طولانی فارسی برای کنترل اندازه جدول",
@@ -157,7 +154,7 @@ test("admin creates reseller; reseller creates, edits and archives owned custome
     expect(layout.scrollWidth).toBeLessThanOrEqual(width);
     expect(layout.direction).toBe("rtl");
     await page
-      .getByRole("button", { name: "افزودن مشتری", exact: true })
+      .getByRole("button", { name: "ویرایش", exact: true })
       .click();
     await expect(dialog).toBeVisible();
     await expect(
@@ -175,7 +172,7 @@ test("admin creates reseller; reseller creates, edits and archives owned custome
     await page.keyboard.press("Escape");
     await expect(dialog).not.toBeVisible();
     await expect(
-      page.getByRole("button", { name: "افزودن مشتری", exact: true }),
+      page.getByRole("button", { name: "ویرایش", exact: true }),
     ).toBeFocused();
     if (width === 360) {
       await navigate(page, "نمای کلی");
@@ -222,7 +219,118 @@ test("admin creates reseller; reseller creates, edits and archives owned custome
   expect(errors).toEqual([]);
 });
 
-test("failed login, list retry, quota and stale edit preserve user input", async ({
+test("reseller starts combined customer and subscription flow and receives credentials only after success", async ({
+  page,
+}) => {
+  const password = "Synthetic-Flow!52xq9";
+  const planId = "f6064afb-9547-438c-8ced-6359356cf230";
+  await page.route("**/api/v1/dashboard?days=30", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data.connectix = {
+      available: true,
+      enabled_plans: [
+        {
+          id: planId,
+          title: "طرح آزمایشی مرورگر",
+          sell_price: 80000,
+          reseller_price_toman: 80000,
+          retail_price_toman: 100000,
+          profit_toman: 20000,
+          traffic_amount: 30,
+          full_period_text: "1 month",
+          type: "Premium",
+          count_of_devices: 1,
+        },
+      ],
+      enabled_plans_count: 1,
+    };
+    body.data.wallet = { available: 200000, held: 0, currency: "IRT" };
+    body.data.alerts = {
+      low_balance: false,
+      low_balance_threshold_toman: 200000,
+    };
+    await route.fulfill({ response, json: body });
+  });
+
+  await login(
+    page,
+    process.env.E2E_ADMIN_USERNAME!,
+    process.env.E2E_ADMIN_PASSWORD!,
+  );
+  const created = await write(page.request, "/admin/resellers", {
+    name: "Combined flow",
+    username: "combined-flow",
+    password,
+    profile: "standard",
+    max_customers: 10,
+  });
+  expect(created.status()).toBe(201);
+  await page.getByRole("button", { name: "خروج", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "ورود به پنل مدیریت" }),
+  ).toBeVisible();
+  await login(page, "combined-flow", password);
+  await navigate(page, "مشتریان");
+
+  let dispatchCount = 0;
+  await page.route("**/api/v1/orders", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    const request = route.request().postDataJSON();
+    expect(request.operation).toBe("create_client");
+    expect(request.plan_id).toBe(planId);
+    expect(request.customer_name).toBe("مشتری آزمایشی صدور");
+    expect(request.vpn_password).toBe("TEST123");
+    dispatchCount += 1;
+    await route.fulfill({
+      status: 201,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          order: {
+            id: "f80a0bde-2a26-4c76-b443-e730ff6399ef",
+            status: "succeeded",
+            plan_title: "طرح آزمایشی مرورگر",
+          },
+          replayed: false,
+          provisioning: {
+            client_id: "a10a0bde-2a26-4c76-b443-e730ff6399ef",
+            text_to_copy: "username: synthetic\npassword: TEST123",
+          },
+        },
+      }),
+    });
+  });
+
+  await page
+    .getByRole("button", {
+      name: "افزودن مشتری و تحویل اشتراک",
+      exact: true,
+    })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog
+    .getByLabel("نام مشتری در نکسورا (الزامی)")
+    .fill("مشتری آزمایشی صدور");
+  await dialog
+    .getByLabel("گذرواژهٔ سرویس (۵ تا ۸ نویسه)")
+    .fill("TEST123");
+  await dialog
+    .getByRole("button", { name: "تأیید و پرداخت از کیف پول" })
+    .click();
+
+  await expect(
+    page.getByText("مشتری ساخته شد و اشتراک «طرح آزمایشی مرورگر» آمادهٔ تحویل است."),
+  ).toBeVisible();
+  await expect(page.getByText("username: synthetic")).toBeVisible();
+  expect(dispatchCount).toBe(1);
+});
+
+test("failed login, list retry, quota and stale edit handling", async ({
   page,
 }) => {
   await page.goto("/");
@@ -271,18 +379,13 @@ test("failed login, list retry, quota and stale edit preserve user input", async
   await expect(
     page.getByRole("cell", { name: "First customer", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "افزودن مشتری", exact: true }).click();
-  const dialog = page.getByRole("dialog");
-  await dialog
-    .getByLabel("نام (الزامی)", { exact: true })
-    .fill("Preserved after quota");
-  await dialog.getByRole("button", { name: "ذخیره", exact: true }).click();
-  await expect(dialog.getByRole("alert")).toContainText("سقف مشتریان");
-  await expect(dialog.getByLabel("نام (الزامی)", { exact: true })).toHaveValue(
-    "Preserved after quota",
-  );
-  await page.keyboard.press("Escape");
+  const overQuota = await write(page.request, "/customers", {
+    name: "Over quota customer",
+  });
+  expect(overQuota.status()).toBe(409);
+  expect(await overQuota.text()).toContain("سقف مشتریان");
   await page.getByRole("button", { name: "ویرایش", exact: true }).click();
+  const dialog = page.getByRole("dialog");
   const changed = await write(
     page.request,
     `/customers/${customer.id}`,
@@ -382,20 +485,10 @@ test("basic permissions, live revocation and admin password reset", async ({
       "PATCH",
     );
     expect(revoked.status()).toBe(200);
-    await reseller
-      .getByRole("button", { name: "افزودن مشتری", exact: true })
-      .click();
-    const dialog = reseller.getByRole("dialog");
-    await dialog
-      .getByLabel("نام (الزامی)", { exact: true })
-      .fill("Denied draft");
-    await dialog.getByRole("button", { name: "ذخیره", exact: true }).click();
-    await expect(dialog.getByRole("alert")).toContainText(
-      "اجازهٔ انجام این کار را ندارید",
-    );
-    await expect(
-      dialog.getByLabel("نام (الزامی)", { exact: true }),
-    ).toHaveValue("Denied draft");
+    const denied = await write(reseller.request, "/customers", {
+      name: "Denied draft",
+    });
+    expect(denied.status()).toBe(403);
     expect(
       (await (await reseller.request.get("/api/v1/customers")).json()).meta
         .total,
@@ -403,7 +496,10 @@ test("basic permissions, live revocation and admin password reset", async ({
     await reseller.reload();
     await navigate(reseller, "مشتریان");
     await expect(
-      reseller.getByRole("button", { name: "افزودن مشتری", exact: true }),
+      reseller.getByRole("button", {
+        name: "افزودن مشتری و تحویل اشتراک",
+        exact: true,
+      }),
     ).toHaveCount(0);
     await navigate(page, "نمایندگان");
     const row = page.getByRole("row").filter({
