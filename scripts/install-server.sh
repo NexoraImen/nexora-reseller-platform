@@ -49,6 +49,9 @@ done
 [[ -f compose.yaml && -f Dockerfile && -f deploy/Caddyfile ]] || die 'Run the installer from a complete project checkout.'
 [[ -f scripts/write-installer-env.py ]] || die 'The installer environment helper is missing.'
 [[ ! -e .env ]] || die 'An .env file already exists. Keep it and use the documented recovery commands; do not replace its secrets.'
+if [[ -e /usr/local/bin/nexora || -L /usr/local/bin/nexora ]]; then
+  cmp -s /usr/local/bin/nexora scripts/nexora || die 'فرمان /usr/local/bin/nexora از قبل متعلق به برنامهٔ دیگری است؛ پیش از نصب آن را بررسی کنید.'
+fi
 
 command -v apt-get >/dev/null || die 'Automatic setup currently supports Ubuntu and Debian servers.'
 [[ -r /etc/os-release ]] || die 'Cannot identify this server operating system.'
@@ -57,6 +60,10 @@ source /etc/os-release
 case "${ID:-}" in
   ubuntu|debian) ;;
   *) die "Automatic setup supports Ubuntu and Debian; detected '${ID:-unknown}'." ;;
+esac
+case "$(dpkg --print-architecture 2>/dev/null || true)" in
+  amd64|arm64) ;;
+  *) die 'نسخهٔ خودکار نصب فقط روی معماری‌های amd64 و arm64 پشتیبانی می‌شود.' ;;
 esac
 
 if [[ -z "$domain" ]]; then
@@ -125,7 +132,13 @@ if ! command -v python3 >/dev/null; then
 fi
 
 if ! getent ahosts "$domain" >/dev/null 2>&1; then
-  die "The domain '$domain' does not resolve yet. Point its DNS to this server, wait for it to propagate, then rerun the installer."
+  die "دامنهٔ '$domain' هنوز در DNS پیدا نمی‌شود. رکوردهای دامنه را به IP عمومی سرور وصل کنید، برای انتشار DNS صبر کنید و نصب را دوباره اجرا کنید."
+fi
+printf '\nبررسی رکوردهای DNS دامنه؛ برای این بررسی IP عمومی از یک سرویس اینترنتی خوانده می‌شود.\n'
+if ! python3 scripts/check-installer-domain.py "$domain"; then
+  printf '\nبرای صدور گواهی، دامنه باید از اینترنت به همین VPS برسد و ورودی TCP پورت‌های 80 و 443 آزاد باشد.\n'
+  prompt 'اگر DNS را عمداً پشت پراکسی یا load balancer گذاشته‌اید و مسیر را بررسی کرده‌اید، ادامه می‌دهید؟ [y/N] ' dns_override
+  [[ "$dns_override" =~ ^[Yy]$ ]] || die 'نصب تا اصلاح DNS متوقف شد؛ هیچ فایل پیکربندی برنامه ایجاد نشد.'
 fi
 ram_mb="$(awk '/MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)"
 disk_kb="$(df -Pk "$project_root" | awk 'NR == 2 {print $4}')"
@@ -200,6 +213,10 @@ if ! docker compose exec -T app python manage.py shell -c 'from core.connectix i
   exit 1
 fi
 
+if [[ ! -e /usr/local/bin/nexora && ! -L /usr/local/bin/nexora ]]; then
+  install -m 0755 scripts/nexora /usr/local/bin/nexora
+fi
+
 printf 'Waiting for Caddy to issue and verify the HTTPS certificate...\n'
 https_ready=false
 for attempt in $(seq 1 60); do
@@ -214,11 +231,20 @@ done
   die "The app is running, but HTTPS is not ready for https://$domain. Confirm public DNS and inbound ports 80/443, then check 'docker compose logs --tail=100 web'."
 }
 
-printf '\nInstallation complete.\n'
-printf '  Panel: https://%s/\n' "$domain"
-printf '  Administrator: %s\n' "$admin_username"
-printf '  API connection: verified\n'
-printf '  Project directory: %s\n' "$project_root"
-printf '  Service status: cd %q && sudo docker compose ps\n' "$project_root"
-printf '  Logs: cd %q && sudo docker compose logs --tail=100 app web db\n' "$project_root"
-printf '  API token repair: cd %q && sudo bash scripts/configure-api-token.sh\n' "$project_root"
+installed_version="$(cat VERSION 2>/dev/null || printf 'نامشخص')"
+printf '\n╔══════════════════════════════════════════════╗\n'
+printf '║          نصب نکسورا با موفقیت کامل شد         ║\n'
+printf '╚══════════════════════════════════════════════╝\n'
+printf '  نسخه: %s\n' "$installed_version"
+printf '  نشانی پنل: https://%s/\n' "$domain"
+printf '  سلامت برنامه و پایگاه داده: تأیید شد\n'
+printf '  گواهی HTTPS و دسترسی امن دامنه: تأیید شد\n'
+printf '  اتصال API با درخواست فقط‌خواندنی: تأیید شد\n'
+printf '  مدیر اولیه: %s (رمز نمایش داده نمی‌شود)\n' "$admin_username"
+printf '  مسیر نصب: %s\n' "$project_root"
+printf '\nمدیریت سرویس‌ها:\n'
+printf '  cd %q && sudo docker compose ps\n' "$project_root"
+printf '  cd %q && sudo docker compose logs --tail=100 app web db\n' "$project_root"
+printf '  cd %q && sudo bash scripts/configure-api-token.sh\n' "$project_root"
+printf '\nپشتیبانی مشتریان: https://t.me/crm_nexoravpn\n'
+printf 'کانال نکسورا: https://t.me/yanexoravpn\n'
