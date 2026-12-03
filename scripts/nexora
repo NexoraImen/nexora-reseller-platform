@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+project_root="${NEXORA_HOME:-/opt/nexora-panel}"
+command_name="${1:-help}"
+if (($#)); then shift; fi
+
+fail() { printf 'خطا: %s\n' "$1" >&2; exit 1; }
+if [[ "$command_name" == help || "$command_name" == -h || "$command_name" == --help ]]; then
+  cat <<'EOF'
+مدیریت نکسورا
+
+  nexora status           وضعیت کانتینرها و endpoint آمادگی
+  nexora url              نشانی پنل
+  nexora version          نسخهٔ نصب‌شده
+  nexora logs [app|web|db] گزارش سرویس یا همهٔ سرویس‌ها
+  nexora restart          راه‌اندازی دوبارهٔ برنامه و وب‌سرور
+  nexora backup           تهیه و اعتبارسنجی نسخهٔ پشتیبان پایگاه‌داده
+  nexora doctor           بررسی‌های خواندنی برای عیب‌یابی
+  nexora check            گزارش تشخیصی بدون رازها
+EOF
+  exit 0
+fi
+[[ -d "$project_root" && -f "$project_root/compose.yaml" && -f "$project_root/.env" ]] || fail "نصب نکسورا در $project_root پیدا نشد."
+
+read_setting() {
+  local key="$1"
+  awk -F= -v key="$key" '$1 == key {sub(/^[^=]*=/, ""); print; exit}' "$project_root/.env"
+}
+
+domain="$(read_setting NEXORA_DOMAIN)"
+database="$(read_setting NEXORA_DB_NAME)"
+database="${database:-nexora}"
+[[ "$database" =~ ^[a-zA-Z0-9_-]{1,63}$ ]] || fail 'نام پایگاه‌داده در تنظیمات معتبر نیست.'
+compose() { docker compose --env-file "$project_root/.env" --project-directory "$project_root" -f "$project_root/compose.yaml" "$@"; }
+
+case "$command_name" in
+  help|-h|--help) exit 0 ;;
+  url)
+    (($# == 0)) || fail 'فرمان url آرگومان نمی‌گیرد.'
+    [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail 'دامنه در تنظیمات معتبر نیست.'
+    printf 'https://%s/\n' "$domain"
+    ;;
+  version)
+    (($# == 0)) || fail 'فرمان version آرگومان نمی‌گیرد.'
+    [[ -r "$project_root/VERSION" ]] || fail 'فایل نسخه پیدا نشد.'
+    printf 'Nexora %s\n' "$(<"$project_root/VERSION")"
+    ;;
+  status)
+    (($# == 0)) || fail 'فرمان status آرگومان نمی‌گیرد.'
+    compose ps
+    if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && curl --fail --silent --show-error --max-time 8 "https://$domain/health/ready" >/dev/null; then
+      printf 'برنامه، پایگاه‌داده و HTTPS آماده‌اند: https://%s/health/ready\n' "$domain"
+    else
+      printf 'آمادگی HTTPS تأیید نشد؛ nexora doctor و nexora logs را بررسی کنید.\n' >&2
+      exit 1
+    fi
+    ;;
+  logs)
+    (($# <= 1)) || fail 'استفاده: nexora logs [app|web|db]'
+    if (($# == 1)); then
+      [[ "$1" == app || "$1" == web || "$1" == db ]] || fail 'سرویس باید app، web یا db باشد.'
+      compose logs --tail=100 "$1"
+    else
+      compose logs --tail=100 app web db
+    fi
+    ;;
+  restart)
+    (($# == 0)) || fail 'فرمان restart آرگومان نمی‌گیرد.'
+    compose restart app web
+    printf 'درخواست راه‌اندازی مجدد برنامه و وب‌سرور ثبت شد. نتیجه را با nexora status بررسی کنید.\n'
+    ;;
+  backup)
+    (($# == 0)) || fail 'فرمان backup آرگومان نمی‌گیرد.'
+    command -v docker >/dev/null || fail 'Docker در دسترس نیست.'
+    backup_root="${NEXORA_BACKUP_DIR:-/var/backups/nexora}"
+    install -d -m 0700 "$backup_root"
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    backup_path="$backup_root/nexora-${stamp}.dump"
+    temp_path="$backup_path.tmp"
+    trap 'rm -f -- "$temp_path"' EXIT
+    compose exec -T db pg_dump -U postgres -d "$database" -Fc >"$temp_path" || fail 'پشتیبان پایگاه‌داده ساخته نشد؛ فایل ناقص پاک می‌شود.'
+    [[ -s "$temp_path" ]] || fail 'فایل پشتیبان خالی است.'
+    compose exec -T db pg_restore --list <"$temp_path" >/dev/null || fail 'اعتبارسنجی فایل پشتیبان ناموفق بود.'
+    mv -- "$temp_path" "$backup_path"
+    chmod 0600 "$backup_path"
+    trap - EXIT
+    printf 'پشتیبان پایگاه‌داده ساخته و از نظر ساختار بررسی شد: %s\n' "$backup_path"
+    printf 'این فایل روی همین سرور است؛ یک نسخهٔ رمزگذاری‌شده را در محل جداگانه نگه دارید.\n'
+    printf 'فایل .env برای بازیابی برنامه لازم است؛ آن را جداگانه و رمزگذاری‌شده نگه دارید.\n'
+    ;;
+  doctor|check)
+    (($# == 0)) || fail "فرمان $command_name آرگومان نمی‌گیرد."
+    printf 'گزارش تشخیصی نکسورا (بدون متغیرهای محیطی و رازها)\n'
+    printf 'نسخه: %s\n' "$(cat "$project_root/VERSION" 2>/dev/null || printf 'نامشخص')"
+    printf 'دامنه: %s\n' "${domain:-تنظیم نشده}"
+    printf 'سیستم: %s\n' "$(. /etc/os-release 2>/dev/null; printf '%s %s' "${PRETTY_NAME:-نامشخص}" "$(dpkg --print-architecture 2>/dev/null || printf 'نامشخص')")"
+    printf 'فضای آزاد: %s\n' "$(df -h "$project_root" | awk 'NR == 2 {print $4 " از " $2}')"
+    printf 'حافظه: %s\n' "$(awk '/MemTotal:/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo 2>/dev/null || printf 'نامشخص')"
+    printf '\nوضعیت کانتینرها:\n'
+    compose ps || printf 'وضعیت کانتینرها خوانده نشد.\n'
+    if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && curl --fail --silent --max-time 8 "https://$domain/health/ready" >/dev/null; then
+      printf 'HTTPS و آمادگی برنامه: آماده\n'
+    else
+      printf 'HTTPS و آمادگی برنامه: پاسخ آماده دریافت نشد\n'
+    fi
+    printf '\nاین گزارش توکن، رمز، محتوای .env یا logها را جمع‌آوری نمی‌کند.\n'
+    ;;
+  *)
+    fail "فرمان ناشناخته: $command_name. برای فهرست فرمان‌های موجود: nexora help"
+    ;;
+esac

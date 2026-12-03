@@ -5,6 +5,7 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -52,8 +53,20 @@ jobs:
           node-version: "24"
       - name: Install locked Python dependencies
         run: python -m pip install -r backend/requirements-dev.lock
+      - name: Check release bootstrap and installer shell syntax
+        run: |
+          bash -n install.sh scripts/install-server.sh scripts/configure-api-token.sh
+          bash -c 'set -o pipefail; cat install.sh | bash -s -- --help'
+          if bash -c 'set -o pipefail; cat install.sh | bash -s -- --unsupported' 2>/dev/null; then
+            echo 'Unsupported bootstrap option unexpectedly succeeded.' >&2
+            exit 1
+          fi
       - name: Create isolated PostgreSQL roles
         run: python scripts/ci_database.py
+      - name: Test installer helpers and management CLI help
+        run: |
+          python -m pytest -q scripts/tests/test_write_installer_env.py scripts/tests/test_installer_domain.py
+          bash scripts/nexora --help
       - name: Apply schema as migration owner
         env:
           NEXORA_ENABLE_MIGRATIONS: "1"
@@ -62,7 +75,6 @@ jobs:
         run: |
           ruff check backend scripts
           ruff format --check backend scripts
-          bash -n install.sh scripts/install-server.sh scripts/configure-api-token.sh
           python backend/manage.py check
           python backend/manage.py makemigrations --check --dry-run
           mkdir -p docs/evidence

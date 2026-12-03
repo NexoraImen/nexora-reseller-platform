@@ -41,7 +41,25 @@ metadata="$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -H 'Acc
 tag="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name", ""))' <<<"$metadata")"
 [[ -n "$tag" ]] || { printf 'No published release was found.\n' >&2; exit 1; }
 [[ "$tag" =~ ^[[:alnum:]._-]+$ ]] || { printf 'The latest release has an invalid tag.\n' >&2; exit 1; }
+archive_name="nexora-reseller-platform-$tag.tar.gz"
+mapfile -t release_urls < <(python3 -c '
+import json,sys
+assets = {item.get("name"): item.get("browser_download_url", "") for item in json.load(sys.stdin).get("assets", [])}
+for name in (sys.argv[1], sys.argv[1] + ".sha256"):
+    print(assets.get(name, ""))
+' "$archive_name" <<<"$metadata")
 unset metadata
+[[ ${#release_urls[@]} -eq 2 && -n "${release_urls[0]}" && -n "${release_urls[1]}" ]] || {
+  printf 'The latest release does not contain the expected archive and SHA-256 checksum.\n' >&2
+  exit 1
+}
+for asset_url in "${release_urls[@]}"; do
+  [[ "$asset_url" == "https://github.com/$repo/releases/download/$tag/"* ]] || {
+    printf 'The latest release contains an unexpected download location.\n' >&2
+    exit 1
+  }
+done
+command -v sha256sum >/dev/null || { printf 'sha256sum is required to verify the release archive.\n' >&2; exit 1; }
 
 install -d -m 0755 /opt
 tmp_dir="$(mktemp -d -p /opt nexora-installer.XXXXXX)"
@@ -50,7 +68,19 @@ mkdir -m 0755 "$release_dir"
 cleanup() { rm -rf -- "$tmp_dir"; }
 trap cleanup EXIT
 printf 'Downloading release %s...\n' "$tag"
-curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "https://github.com/$repo/archive/refs/tags/$tag.tar.gz" | tar -xz -C "$release_dir" --strip-components=1
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "${release_urls[0]}" -o "$tmp_dir/$archive_name"
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "${release_urls[1]}" -o "$tmp_dir/$archive_name.sha256"
+checksum_hash="$(awk 'NR == 1 {print $1}' "$tmp_dir/$archive_name.sha256")"
+checksum_name="$(awk 'NR == 1 {print $2}' "$tmp_dir/$archive_name.sha256")"
+[[ "$checksum_hash" =~ ^[[:xdigit:]]{64}$ && "$checksum_name" == "$archive_name" && "$(wc -l < "$tmp_dir/$archive_name.sha256")" -eq 1 ]] || {
+  printf 'The release checksum file is malformed or names a different archive.\n' >&2
+  exit 1
+}
+(cd "$tmp_dir" && sha256sum --check --status "$archive_name.sha256") || {
+  printf 'The release archive checksum does not match. Installation stopped.\n' >&2
+  exit 1
+}
+tar -xzf "$tmp_dir/$archive_name" -C "$release_dir" --strip-components=1
 [[ -f "$release_dir/compose.yaml" && -f "$release_dir/scripts/install-server.sh" ]] || {
   printf 'The selected release archive is incomplete.\n' >&2
   exit 1
