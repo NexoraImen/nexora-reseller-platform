@@ -189,12 +189,13 @@ def test_cli_rejects_another_product_even_with_env_and_compose(project, mocked_c
     assert not mocked_commands[1].exists(), "Reject a foreign project before invoking Docker"
 
 
-def test_cli_help_needs_no_install_and_has_plain_persian_output(project, mocked_commands):
+def test_cli_help_needs_no_install_and_has_clean_english_output(project, mocked_commands):
     (project / ".env").unlink()
     result = _cli(project, mocked_commands, "--help")
     assert result.returncode == 0, result.stderr
-    assert re.search(r"[\u0600-\u06ff]", result.stdout)
+    assert "Nexora Reseller Platform" in result.stdout
     assert "nexora-reseller" in result.stdout
+    assert "token" in result.stdout
     assert "\x1b[" not in result.stdout + result.stderr
     assert not mocked_commands[1].exists()
 
@@ -319,7 +320,7 @@ def test_status_rejects_a_success_http_code_with_unready_health_body(project, mo
         environment={"MOCK_CURL_BODY": '{"status":"unavailable"}'},
     )
     assert result.returncode != 0
-    assert "آمادگی HTTPS تأیید نشد" in result.stderr
+    assert "HTTPS readiness check failed" in result.stderr
 
 
 def test_installer_never_silently_mutates_ufw_and_has_sequential_steps():
@@ -420,7 +421,7 @@ def test_cli_menu_requires_interactive_tty_and_is_listed_in_help(project, mocked
 
     menu_res = _cli(project, mocked_commands, "menu")
     assert menu_res.returncode != 0
-    assert "ترمینال فعال" in menu_res.stderr
+    assert "active terminal" in menu_res.stderr
 
 
 def test_readme_and_english_readme_reference_existing_visual_assets():

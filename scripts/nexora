@@ -7,22 +7,45 @@ script_project_root="$(cd -- "$script_dir/.." && pwd)"
 project_root=""
 command_name=""
 
-fail() { printf 'خطا: %s\n' "$1" >&2; exit "${2:-1}"; }
+use_color() {
+  local fd="$1"
+  [[ -t "$fd" && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != dumb ]]
+}
+
+if use_color 1; then
+  C_RESET=$'\033[0m'
+  C_BLUE=$'\033[38;5;33m'
+  C_LBLUE=$'\033[38;5;39m'
+  C_CYAN=$'\033[38;5;45m'
+  C_GREEN=$'\033[38;5;41m'
+  C_RED=$'\033[38;5;196m'
+  C_YELLOW=$'\033[38;5;220m'
+  C_GRAY=$'\033[38;5;245m'
+  C_WHITE=$'\033[38;5;255m'
+  C_BOLD=$'\033[1m'
+  C_DIM=$'\033[2m'
+else
+  C_RESET='' C_BLUE='' C_LBLUE='' C_CYAN='' C_GREEN='' C_RED=''
+  C_YELLOW='' C_GRAY='' C_WHITE='' C_BOLD='' C_DIM=''
+fi
+
+fail() { printf 'Error: %s\n' "$1" >&2; exit "${2:-1}"; }
 
 usage() {
   cat <<'EOF'
-مدیریت پنل نمایندگی نکسورا
+Nexora Reseller Platform — Management CLI
 
-  nexora-reseller [--project-dir DIR] menu                           بازکردن منوی تعاملی فارسی (پیش‌فرض در ترمینال)
-  nexora-reseller [--project-dir DIR] status                         وضعیت کانتینرها و آمادگی HTTPS
-  nexora-reseller [--project-dir DIR] url                            نشانی پنل
-  nexora-reseller [--project-dir DIR] version                        نسخهٔ نصب‌شده
-  nexora-reseller [--project-dir DIR] logs [app|web|db]              مشاهدهٔ لاگ سرویس‌ها
-  nexora-reseller [--project-dir DIR] restart                        راه‌اندازی دوبارهٔ برنامه و وب‌سرور
-  nexora-reseller [--project-dir DIR] backup                         تهیه و اعتبارسنجی پشتیبان پایگاه‌داده
-  nexora-reseller [--project-dir DIR] restore <file> [--confirm-restore]  بازیابی امن پایگاه‌داده با تأیید صریح
-  nexora-reseller [--project-dir DIR] doctor                         بررسی خواندنی برای عیب‌یابی
-  nexora-reseller [--project-dir DIR] check                          گزارش تشخیصی بدون رازها
+  nexora-reseller [--project-dir DIR] menu                            Interactive management menu (default in TTY)
+  nexora-reseller [--project-dir DIR] status                          Container status and HTTPS readiness check
+  nexora-reseller [--project-dir DIR] url                             Print configured panel HTTPS URL
+  nexora-reseller [--project-dir DIR] version                         Print installed version
+  nexora-reseller [--project-dir DIR] logs [app|web|db]               Show recent service logs
+  nexora-reseller [--project-dir DIR] restart                         Restart app and web containers
+  nexora-reseller [--project-dir DIR] backup                          Create and validate PostgreSQL dump
+  nexora-reseller [--project-dir DIR] restore <file> [--confirm-restore]  Validated DB restore with safety backup
+  nexora-reseller [--project-dir DIR] token                           Update upstream API token / base URL securely
+  nexora-reseller [--project-dir DIR] doctor                          Sanitized read-only diagnostics
+  nexora-reseller [--project-dir DIR] check                           Sanitized diagnostics report (no secrets)
 EOF
 }
 
@@ -38,22 +61,22 @@ fi
 while (($#)); do
   case "$1" in
     --project-dir)
-      (($# >= 2)) || fail 'استفاده: nexora-reseller --project-dir DIR COMMAND' 2
+      (($# >= 2)) || fail "Usage: nexora-reseller --project-dir DIR COMMAND" 2
       project_root="$2"
       shift 2
       ;;
     --project-dir=*)
       project_root="${1#*=}"
-      [[ -n "$project_root" ]] || fail 'مسیر پروژه خالی است.' 2
+      [[ -n "$project_root" ]] || fail "Project directory cannot be empty." 2
       shift
       ;;
     -h|--help)
-      (($# == 1)) || fail 'گزینهٔ help باید تنها استفاده شود.' 2
+      (($# == 1)) || fail "Option --help takes no additional arguments." 2
       usage
       exit 0
       ;;
     help)
-      (($# == 1)) || fail 'فرمان help آرگومان نمی‌گیرد.' 2
+      (($# == 1)) || fail "Command 'help' takes no arguments." 2
       usage
       exit 0
       ;;
@@ -65,21 +88,22 @@ while (($#)); do
   esac
 done
 
-[[ -n "$command_name" ]] || fail 'نام فرمان وارد نشده است.' 2
+[[ -n "$command_name" ]] || fail "No command specified." 2
 case "$command_name" in
-  menu|url|version|status|restart|backup|doctor|check)
-    (($# == 0)) || fail "فرمان $command_name آرگومان نمی‌گیرد." 2
+  menu|url|version|status|restart|backup|token|doctor|check)
+    (($# == 0)) || fail "Command '$command_name' takes no arguments." 2
     ;;
   logs)
-    (($# <= 1)) || fail 'استفاده: nexora-reseller logs [app|web|db]' 2
+    (($# <= 1)) || fail "Usage: nexora-reseller logs [app|web|db]" 2
     ;;
   restore)
-    (($# >= 1 && $# <= 2)) || fail 'استفاده: nexora-reseller restore <backup-file> [--confirm-restore]' 2
+    (($# >= 1 && $# <= 2)) || fail "Usage: nexora-reseller restore <backup-file> [--confirm-restore]" 2
     ;;
   *)
-    fail "فرمان ناشناخته: $command_name. برای فهرست فرمان‌ها: nexora-reseller --help" 2
+    fail "Unknown command: '$command_name'. Run: nexora-reseller --help" 2
     ;;
 esac
+
 if [[ -z "$project_root" ]]; then
   project_root="${NEXORA_RESELLER_HOME:-${NEXORA_HOME:-}}"
 fi
@@ -92,8 +116,8 @@ if [[ -z "$project_root" && -r "$project_config_file" ]]; then
 fi
 project_root="${project_root:-/opt/nexora-reseller-platform}"
 
-[[ -d "$project_root" && -f "$project_root/compose.yaml" && -f "$project_root/.env" ]] || fail "نصب نمایندگی نکسورا در $project_root پیدا نشد."
-[[ -f "$project_root/backend/manage.py" && -f "$project_root/VERSION" ]] || fail 'ساختار پروژهٔ انتخاب‌شده متعلق به پنل نمایندگی نکسورا نیست.'
+[[ -d "$project_root" && -f "$project_root/compose.yaml" && -f "$project_root/.env" ]] || fail "Nexora Reseller installation not found at $project_root."
+[[ -f "$project_root/backend/manage.py" && -f "$project_root/VERSION" ]] || fail "Selected directory is not a Nexora Reseller Platform installation."
 
 read_setting() {
   local key="$1"
@@ -103,7 +127,7 @@ read_setting() {
 domain="$(read_setting NEXORA_DOMAIN)"
 database="$(read_setting NEXORA_DB_NAME)"
 database="${database:-nexora}"
-[[ "$database" =~ ^[a-zA-Z0-9_-]{1,63}$ ]] || fail 'نام پایگاه‌داده در تنظیمات معتبر نیست.'
+[[ "$database" =~ ^[a-zA-Z0-9_-]{1,63}$ ]] || fail "Invalid database name in .env configuration."
 compose() { docker compose --env-file "$project_root/.env" --project-directory "$project_root" -f "$project_root/compose.yaml" "$@"; }
 
 ready_check() {
@@ -122,16 +146,16 @@ sys.exit(0 if payload.get("status") == "ok" else 1)
 create_backup() {
   local label="$1"
   local backup_root stamp backup_path
-  command -v docker >/dev/null || fail 'Docker در دسترس نیست.'
+  command -v docker >/dev/null || fail "Docker is not available."
   backup_root="${NEXORA_BACKUP_DIR:-/var/backups/nexora-reseller-platform}"
   install -d -m 0700 "$backup_root"
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  BACKUP_TEMP_PATH="$(mktemp "$backup_root/${label}-${stamp}.XXXXXX.tmp")" || fail 'فایل موقت پشتیبان ساخته نشد.'
+  BACKUP_TEMP_PATH="$(mktemp "$backup_root/${label}-${stamp}.XXXXXX.tmp")" || fail "Could not create temporary backup file."
   backup_path="${BACKUP_TEMP_PATH%.tmp}.dump"
   trap 'rm -f -- "${BACKUP_TEMP_PATH:-}"' EXIT
-  compose exec -T db pg_dump -U postgres -d "$database" -Fc >"$BACKUP_TEMP_PATH" || fail 'پشتیبان پایگاه‌داده ساخته نشد؛ فایل ناقص پاک می‌شود.'
-  [[ -s "$BACKUP_TEMP_PATH" ]] || fail 'فایل پشتیبان خالی است.'
-  compose exec -T db pg_restore --list <"$BACKUP_TEMP_PATH" >/dev/null || fail 'اعتبارسنجی فایل پشتیبان ناموفق بود.'
+  compose exec -T db pg_dump -U postgres -d "$database" -Fc >"$BACKUP_TEMP_PATH" || fail "Database dump failed; partial file removed."
+  [[ -s "$BACKUP_TEMP_PATH" ]] || fail "Generated backup file is empty."
+  compose exec -T db pg_restore --list <"$BACKUP_TEMP_PATH" >/dev/null || fail "Backup archive validation (pg_restore --list) failed."
   mv -- "$BACKUP_TEMP_PATH" "$backup_path"
   BACKUP_TEMP_PATH=""
   chmod 0600 "$backup_path"
@@ -142,22 +166,26 @@ create_backup() {
 case "$command_name" in
   menu)
     if [[ ! -t 0 || ! -t 1 ]]; then
-      fail 'منوی تعاملی به ترمینال فعال نیاز دارد. برای فهرست فرمان‌ها: nexora-reseller --help'
+      fail "Interactive menu requires an active terminal (TTY). Run: nexora-reseller --help"
     fi
     while true; do
-      printf '\n╔══════════════════════════════════════════════════╗\n'
-      printf '║      منوی مدیریت پنل نمایندگی نکسورا (v%s)     ║\n' "$(<"$project_root/VERSION")"
-      printf '╚══════════════════════════════════════════════════╝\n'
-      printf '  دامنه: https://%s/\n\n' "${domain:-تنظیم‌نشده}"
-      printf '  1) وضعیت پنل و بررسی HTTPS (status)\n'
-      printf '  2) نمایش نشانی پنل (url)\n'
-      printf '  3) مشاهدهٔ لاگ‌های سرویس‌ها (logs)\n'
-      printf '  4) راه‌اندازی مجدد برنامه و وب‌سرور (restart)\n'
-      printf '  5) تهیهٔ پشتیبان پایگاه‌داده (backup)\n'
-      printf '  6) تعویض امن توکن / نشانی API\n'
-      printf '  7) گزارش تشخیصی بدون رازها (doctor)\n'
-      printf '  0) خروج\n\n'
-      read -r -p 'شمارهٔ گزینه را وارد کنید [0-7]: ' choice || break
+      ver="$(<"$project_root/VERSION")"
+      printf '\n'
+      printf '  %s╔══════════════════════════════════════════════════╗%s\n' "$C_BLUE" "$C_RESET"
+      printf '  %s║%s     %sN E X O R A%s   %s│%s   %sReseller CLI v%-10s%s   %s║%s\n' \
+        "$C_BLUE" "$C_RESET" "$C_BOLD$C_LBLUE" "$C_RESET" "$C_GRAY" "$C_RESET" "$C_BOLD$C_WHITE" "$ver" "$C_RESET" "$C_BLUE" "$C_RESET"
+      printf '  %s╚══════════════════════════════════════════════════╝%s\n' "$C_BLUE" "$C_RESET"
+      printf '  %sPanel:%s https://%s/   %sPath:%s %s\n\n' "$C_GRAY" "$C_RESET" "${domain:-unset}" "$C_GRAY" "$C_RESET" "$project_root"
+      printf '    %s1%s)  Status & HTTPS health check\n' "$C_LBLUE" "$C_RESET"
+      printf '    %s2%s)  Show panel URL\n' "$C_LBLUE" "$C_RESET"
+      printf '    %s3%s)  View service logs\n' "$C_LBLUE" "$C_RESET"
+      printf '    %s4%s)  Restart app & web\n' "$C_LBLUE" "$C_RESET"
+      printf '    %s5%s)  Backup PostgreSQL database\n' "$C_LBLUE" "$C_RESET"
+      printf '    %s6%s)  Update upstream API token / URL\n' "$C_LBLUE" "$C_RESET"
+      printf '    %s7%s)  Run sanitized diagnostics (doctor)\n' "$C_LBLUE" "$C_RESET"
+      printf '    %s0%s)  Exit\n\n' "$C_GRAY" "$C_RESET"
+      read -r -p "  Select option [0-7]: " choice || break
+      printf '\n'
       case "$choice" in
         1) "$0" --project-dir "$project_root" status || true ;;
         2) "$0" --project-dir "$project_root" url || true ;;
@@ -167,108 +195,111 @@ case "$command_name" in
         6) bash "$project_root/scripts/configure-api-token.sh" || true ;;
         7) "$0" --project-dir "$project_root" doctor || true ;;
         0|q|Q) break ;;
-        *) printf 'گزینهٔ نامعتبر؛ عددی بین 0 تا 7 وارد کنید.\n' ;;
+        *) printf '  Invalid choice. Enter a number between 0 and 7.\n' ;;
       esac
     done
     ;;
   url)
-    (($# == 0)) || fail 'فرمان url آرگومان نمی‌گیرد.' 2
-    [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail 'دامنه در تنظیمات معتبر نیست.'
+    (($# == 0)) || fail "Command 'url' takes no arguments." 2
+    [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail "Invalid NEXORA_DOMAIN in .env."
     printf 'https://%s/\n' "$domain"
     ;;
   version)
-    (($# == 0)) || fail 'فرمان version آرگومان نمی‌گیرد.' 2
+    (($# == 0)) || fail "Command 'version' takes no arguments." 2
     printf 'Nexora reseller %s\n' "$(<"$project_root/VERSION")"
     ;;
   status)
-    (($# == 0)) || fail 'فرمان status آرگومان نمی‌گیرد.' 2
+    (($# == 0)) || fail "Command 'status' takes no arguments." 2
     compose ps
-    [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail 'دامنه در تنظیمات معتبر نیست.'
+    [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail "Invalid NEXORA_DOMAIN in .env."
     if ready_check; then
-      printf 'برنامه، پایگاه‌داده و HTTPS آماده‌اند: https://%s/health/ready\n' "$domain"
+      printf '  %s✓%s App, database, and HTTPS are ready: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
     else
-      printf 'آمادگی HTTPS تأیید نشد؛ nexora-reseller doctor و logs را بررسی کنید.\n' >&2
+      printf '  %s✗%s HTTPS readiness check failed; inspect: nexora-reseller doctor & logs\n' "$C_RED" "$C_RESET" >&2
       exit 1
     fi
     ;;
   logs)
-    (($# <= 1)) || fail 'استفاده: nexora-reseller logs [app|web|db]' 2
+    (($# <= 1)) || fail "Usage: nexora-reseller logs [app|web|db]" 2
     if (($# == 1)); then
-      [[ "$1" == app || "$1" == web || "$1" == db ]] || fail 'سرویس باید app، web یا db باشد.' 2
+      [[ "$1" == app || "$1" == web || "$1" == db ]] || fail "Service must be one of: app, web, db." 2
       compose logs --tail=100 "$1"
     else
       compose logs --tail=100 app web db
     fi
     ;;
   restart)
-    (($# == 0)) || fail 'فرمان restart آرگومان نمی‌گیرد.' 2
+    (($# == 0)) || fail "Command 'restart' takes no arguments." 2
     compose restart app web
-    printf 'راه‌اندازی مجدد برنامه و وب‌سرور انجام شد؛ نتیجه را با nexora-reseller status بررسی کنید.\n'
+    printf '  %s✓%s Restarted app and web; verify with: nexora-reseller status\n' "$C_GREEN" "$C_RESET"
+    ;;
+  token)
+    (($# == 0)) || fail "Command 'token' takes no arguments." 2
+    exec bash "$project_root/scripts/configure-api-token.sh"
     ;;
   backup)
-    (($# == 0)) || fail 'فرمان backup آرگومان نمی‌گیرد.' 2
+    (($# == 0)) || fail "Command 'backup' takes no arguments." 2
     LAST_BACKUP_PATH=""
     create_backup "nexora"
-    printf 'پشتیبان پایگاه‌داده ساخته و از نظر ساختار بررسی شد: %s\n' "$LAST_BACKUP_PATH"
-    printf 'این فایل روی همین سرور است؛ یک نسخهٔ رمزگذاری‌شده را در محل جداگانه نگه دارید.\n'
-    printf 'فایل .env برای بازیابی برنامه لازم است؛ آن را جداگانه و رمزگذاری‌شده نگه دارید.\n'
+    printf '  %s✓%s Database backup created and verified: %s\n' "$C_GREEN" "$C_RESET" "$LAST_BACKUP_PATH"
+    printf '  Note: Store an encrypted copy off-server together with %s/.env\n' "$project_root"
     ;;
   restore)
     backup_file="$1"
     confirm_flag="${2:-}"
     if [[ -n "$confirm_flag" && "$confirm_flag" != "--confirm-restore" ]]; then
-      fail 'استفاده: nexora-reseller restore <backup-file> [--confirm-restore]' 2
+      fail "Usage: nexora-reseller restore <backup-file> [--confirm-restore]" 2
     fi
-    [[ -f "$backup_file" && -s "$backup_file" ]] || fail "فایل پشتیبان معتبر نیست یا وجود ندارد: $backup_file"
-    command -v docker >/dev/null || fail 'Docker در دسترس نیست.'
-    compose exec -T db pg_restore --list <"$backup_file" >/dev/null || fail 'فایل پشتیبان انتخاب‌شده ساختار معتبر PostgreSQL ندارد؛ هیچ تغییری اعمال نشد.'
+    [[ -f "$backup_file" && -s "$backup_file" ]] || fail "Backup file does not exist or is empty: $backup_file"
+    command -v docker >/dev/null || fail "Docker is not available."
+    compose exec -T db pg_restore --list <"$backup_file" >/dev/null || fail "Invalid PostgreSQL backup archive; no changes were made."
     if [[ "$confirm_flag" != "--confirm-restore" ]]; then
       if [[ ! -t 0 ]] || ! (: </dev/tty) 2>/dev/null; then
-        fail 'بازیابی داده‌های فعلی پایگاه‌داده را جایگزین می‌کند. برای تأیید صریح، گزینهٔ --confirm-restore را وارد کنید.'
+        fail "Restore replaces current database contents. Pass --confirm-restore to confirm explicitly."
       fi
-      printf 'هشدار: بازیابی، محتوای فعلی پایگاه‌دادهٔ «%s» را با فایل پشتیبان جایگزین می‌کند.\n' "$database" >/dev/tty
-      printf 'پیش از بازیابی، یک پشتیبان ایمنی خودکار از وضعیت فعلی گرفته می‌شود.\n' >/dev/tty
-      read -r -p 'برای ادامه عبارت دقیق RESTORE را تایپ کنید: ' typed_confirm </dev/tty
-      [[ "$typed_confirm" == "RESTORE" ]] || fail 'تأیید صریح دریافت نشد؛ بازیابی لغو شد و هیچ تغییری اعمال نشد.'
+      printf '  Warning: Restore will replace current contents of database "%s".\n' "$database" >/dev/tty
+      printf '  An automatic pre-restore safety backup will be created first.\n' >/dev/tty
+      read -r -p "  Type RESTORE to continue: " typed_confirm </dev/tty
+      [[ "$typed_confirm" == "RESTORE" ]] || fail "Confirmation not received; restore cancelled."
     fi
     LAST_BACKUP_PATH=""
     create_backup "nexora-pre-restore"
-    printf 'پشتیبان ایمنی پیش از بازیابی ذخیره شد: %s\n' "$LAST_BACKUP_PATH"
+    printf '  %s✓%s Pre-restore safety backup saved: %s\n' "$C_GREEN" "$C_RESET" "$LAST_BACKUP_PATH"
     compose stop app
     if ! compose exec -T db pg_restore -U postgres -d "$database" --clean --if-exists --no-owner --role=nexora_owner <"$backup_file"; then
       compose up -d app >/dev/null 2>&1 || true
-      fail "بازیابی پایگاه‌داده ناموفق بود. پشتیبان ایمنی پیش از بازیابی در این مسیر نگه داشته شده است: $LAST_BACKUP_PATH"
+      fail "Database restore failed. Your pre-restore safety backup is at: $LAST_BACKUP_PATH"
     fi
     compose run --rm migrate
     compose up -d app
     if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && ready_check; then
-      printf 'بازیابی پایگاه‌داده کامل شد و آمادگی HTTPS تأیید گردید.\n'
+      printf '  %s✓%s Database restored and HTTPS readiness verified.\n' "$C_GREEN" "$C_RESET"
     else
-      fail 'بازیابی پایگاه‌داده انجام شد، اما بررسی آمادگی HTTPS موفق نبود؛ nexora-reseller doctor و logs را بررسی کنید.'
+      fail "Database restored, but HTTPS readiness check failed; run: nexora-reseller doctor"
     fi
     ;;
   doctor|check)
-    (($# == 0)) || fail "فرمان $command_name آرگومان نمی‌گیرد." 2
-    printf 'گزارش تشخیصی نکسورا (بدون متغیرهای محیطی و رازها)\n'
-    printf 'نسخه: %s\n' "$(<"$project_root/VERSION")"
-    printf 'دامنه: %s\n' "${domain:-تنظیم نشده}"
-    printf 'سیستم: %s\n' "$(. /etc/os-release 2>/dev/null; printf '%s %s' "${PRETTY_NAME:-نامشخص}" "$(dpkg --print-architecture 2>/dev/null || printf 'نامشخص')")"
-    printf 'فضای آزاد: %s\n' "$(df -h "$project_root" | awk 'NR == 2 {print $4 " از " $2}')"
-    printf 'حافظه: %s\n' "$(awk '/MemTotal:/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo 2>/dev/null || printf 'نامشخص')"
-    printf '\nوضعیت کانتینرها:\n'
+    (($# == 0)) || fail "Command '$command_name' takes no arguments." 2
+    printf 'Nexora Reseller Diagnostics (sanitized — no secrets or .env)\n'
+    printf '  Version : %s\n' "$(<"$project_root/VERSION")"
+    printf '  Domain  : %s\n' "${domain:-unset}"
+    printf '  System  : %s\n' "$(. /etc/os-release 2>/dev/null; printf '%s %s' "${PRETTY_NAME:-unknown}" "$(dpkg --print-architecture 2>/dev/null || printf 'unknown')")"
+    printf '  Disk    : %s\n' "$(df -h "$project_root" | awk 'NR == 2 {print $4 " free of " $2}')"
+    printf '  Memory  : %s\n' "$(awk '/MemTotal:/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo 2>/dev/null || printf 'unknown')"
+    printf '\nContainers:\n'
     compose_ok=true
     compose ps || compose_ok=false
     https_ok=false
     if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && ready_check; then
       https_ok=true
-      printf 'HTTPS و آمادگی برنامه: آماده\n'
+      printf '  HTTPS readiness: OK (https://%s/health/ready)\n' "$domain"
     else
-      printf 'HTTPS و آمادگی برنامه: پاسخ آماده دریافت نشد\n'
+      printf '  HTTPS readiness: FAILED\n'
     fi
-    printf '\nاین گزارش توکن، رمز، محتوای .env یا logها را جمع‌آوری نمی‌کند.\n'
+    printf '\nThis report excludes tokens, passwords, .env contents, and raw logs.\n'
     [[ "$compose_ok" == true && "$https_ok" == true ]]
     ;;
   *)
-    fail "فرمان ناشناخته: $command_name. برای فهرست فرمان‌ها: nexora-reseller --help" 2
+    fail "Unknown command: '$command_name'. Run: nexora-reseller --help" 2
     ;;
 esac
