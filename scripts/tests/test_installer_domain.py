@@ -48,7 +48,7 @@ def test_main_flags_a_domain_that_points_to_a_different_server(monkeypatch, caps
     monkeypatch.setattr(sys, "argv", [str(MODULE_PATH), "panel.example.org"])
 
     assert domain_check.main() == 1
-    assert "هم‌خوان نیستند" in capsys.readouterr().out
+    assert "do not match" in capsys.readouterr().out
 
 
 def test_main_accepts_matching_server_address(monkeypatch, capsys):
@@ -57,4 +57,4 @@ def test_main_accepts_matching_server_address(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [str(MODULE_PATH), "panel.example.org"])
 
     assert domain_check.main() == 0
-    assert "می‌رسند" in capsys.readouterr().out
+    assert "match this server" in capsys.readouterr().out

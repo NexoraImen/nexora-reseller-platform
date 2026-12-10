@@ -8,11 +8,6 @@ import socket
 import sys
 from urllib.request import urlopen
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-if hasattr(sys.stderr, "reconfigure"):
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-
 
 def resolve_addresses(domain: str) -> tuple[set[str], set[str]]:
     ipv4: set[str] = set()
@@ -36,47 +31,43 @@ def observed_public_address(url: str) -> str | None:
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print("استفاده: check-installer-domain.py دامنه", file=sys.stderr)
+        print("Usage: check-installer-domain.py <domain>", file=sys.stderr)
         return 2
 
     domain = sys.argv[1]
     try:
         dns_v4, dns_v6 = resolve_addresses(domain)
     except OSError as exc:
-        print(f"بررسی DNS دامنهٔ {domain} ناموفق بود: {exc}")
+        print(f"  DNS lookup failed for {domain}: {exc}")
         return 1
 
     server_v4 = observed_public_address("https://api.ipify.org")
     server_v6 = observed_public_address("https://api6.ipify.org")
     mismatches: list[str] = []
 
-    print("بررسی نشانی دامنه و سرور:")
-    print(f"  IPv4 دامنه: {', '.join(sorted(dns_v4)) or 'رکوردی پیدا نشد'}")
-    print(f"  IPv4 عمومی سرور: {server_v4 or 'قابل تشخیص نیست'}")
+    print(f"  Domain IPv4 : {', '.join(sorted(dns_v4)) or 'none'}")
+    print(f"  Server IPv4 : {server_v4 or 'unavailable'}")
     if dns_v4 and server_v4 and server_v4 not in dns_v4:
-        mismatches.append("رکوردهای IPv4 با IP عمومی سرور هم‌خوان نیستند")
-    elif dns_v4 and server_v4:
-        print("  نتیجهٔ IPv4: هم‌خوان")
+        mismatches.append("IPv4 records do not match this server's public IP")
 
-    print(f"  IPv6 دامنه: {', '.join(sorted(dns_v6)) or 'رکوردی پیدا نشد'}")
-    print(f"  IPv6 عمومی سرور: {server_v6 or 'قابل تشخیص نیست'}")
+    if dns_v6 or server_v6:
+        print(f"  Domain IPv6 : {', '.join(sorted(dns_v6)) or 'none'}")
+        print(f"  Server IPv6 : {server_v6 or 'unavailable'}")
     if dns_v6 and server_v6 and server_v6 not in dns_v6:
-        mismatches.append("رکوردهای IPv6 با IP عمومی سرور هم‌خوان نیستند")
-    elif dns_v6 and server_v6:
-        print("  نتیجهٔ IPv6: هم‌خوان")
+        mismatches.append("IPv6 records do not match this server's public IP")
 
     if mismatches:
-        print("هشدار: " + "؛ ".join(mismatches) + ".")
-        print("اگر از پراکسی DNS یا load balancer استفاده می‌کنید، اتصال آن به این VPS را جداگانه بررسی کنید.")
+        print("  Warning: " + "; ".join(mismatches) + ".")
+        print("  If you use a DNS proxy or load balancer, verify routing to this VPS.")
         return 1
     if (dns_v4 and not server_v4) or (dns_v6 and not server_v6):
-        print("هشدار: برای بخشی از رکوردها مقایسهٔ مستقیم ممکن نشد؛ ادامه را فقط پس از بررسی DNS انجام دهید.")
+        print("  Warning: could not verify public egress IP directly; confirm DNS manually.")
         return 1
     if not dns_v4 and not dns_v6:
-        print("هشدار: هیچ رکورد IP برای دامنه پیدا نشد.")
+        print("  Warning: no IPv4/IPv6 DNS records found for this domain.")
         return 1
 
-    print("رکوردهای قابل مقایسه به نشانی عمومی سرور می‌رسند.")
+    print("  DNS records match this server's public IP.")
     return 0
 
 
