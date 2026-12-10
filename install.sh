@@ -17,7 +17,7 @@ info() { if use_color 1; then printf '  \033[38;5;39mi\033[0m %s\n' "$1"; else p
 err()  { if use_color 2; then printf '  \033[38;5;196m✗\033[0m %s\n' "$1" >&2; else printf '  [ERROR] %s\n' "$1" >&2; fi; }
 
 usage() {
-  printf 'Usage: install.sh [--domain panel.yourdomain.tld] [--project-name nexora-reseller] [--api-base-url https://...] [--allow-coexist]\n'
+  printf 'Usage: install.sh [--domain panel.yourdomain.tld] [--project-name nexora-reseller] [--api-base-url https://...] [--allow-coexist] [--resume]\n'
 }
 
 if [[ -n "$script_file" && -f "$script_file" ]]; then
@@ -33,6 +33,7 @@ if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
 fi
 
 allow_coexist=false
+resume_mode=false
 forwarded_args=()
 while (($#)); do
   case "$1" in
@@ -46,6 +47,11 @@ while (($#)); do
       ;;
     --allow-coexist)
       allow_coexist=true
+      shift
+      ;;
+    --resume)
+      resume_mode=true
+      forwarded_args+=("--resume")
       shift
       ;;
     *)
@@ -66,13 +72,35 @@ if ! command -v python3 >/dev/null || ! command -v tar >/dev/null; then
 fi
 
 if [[ -e "$install_dir" && -f "$install_dir/.env" ]]; then
-  err "An active installation with .env already exists at $install_dir"
-  info "Manage it with: sudo nexora-reseller"
-  info "Or resume setup: cd $install_dir && sudo docker compose up -d"
-  exit 1
+  warn "An existing installation (.env) was found at $install_dir"
+  if [[ "$resume_mode" != true ]]; then
+    if [[ -t 0 ]] && (: </dev/tty) 2>/dev/null; then
+      printf '\n' >/dev/tty
+      printf '    1) Update code & resume installation (keeps existing .env & database)\n' >/dev/tty
+      printf '    2) Open management menu (nexora-reseller)\n' >/dev/tty
+      printf '    3) Cancel\n\n' >/dev/tty
+      read -r -p "  Choice [1-3]: " existing_choice </dev/tty
+      case "${existing_choice:-1}" in
+        1)
+          resume_mode=true
+          set -- "--resume" "$@"
+          ;;
+        2)
+          exec bash "$install_dir/scripts/nexora" menu
+          ;;
+        *)
+          info "Cancelled; existing installation at $install_dir was left untouched."
+          exit 0
+          ;;
+      esac
+    else
+      info "To update files and resume without touching .env, pass --resume"
+      exit 1
+    fi
+  fi
 fi
 
-if [[ -e "$legacy_install_dir" ]]; then
+if [[ -e "$legacy_install_dir" && "$resume_mode" != true ]]; then
   warn "Existing directory detected at $legacy_install_dir (left untouched)."
   info "Nexora Reseller Platform installs separately into $install_dir"
   if [[ -f "$legacy_install_dir/.env" && "$allow_coexist" != true ]]; then
@@ -151,10 +179,17 @@ tar -xzf "$tmp_dir/$archive_name" -C "$release_dir" --strip-components=1
   exit 1
 }
 
-if [[ -d "$install_dir" && ! -f "$install_dir/.env" ]]; then
-  warn "Refreshing incomplete directory $install_dir (no .env found)..."
-  rm -rf -- "$install_dir"
+if [[ "$resume_mode" == true && -d "$install_dir" && -f "$install_dir/.env" ]]; then
+  info "Updating application files in $install_dir (keeping existing .env untouched)..."
+  rm -f -- "$release_dir/.env"
+  cp -a "$release_dir/." "$install_dir/"
+  ok "Updated files to $tag while preserving .env"
+else
+  if [[ -d "$install_dir" && ! -f "$install_dir/.env" ]]; then
+    warn "Refreshing incomplete directory $install_dir (no .env found)..."
+    rm -rf -- "$install_dir"
+  fi
+  mv -- "$release_dir" "$install_dir"
 fi
 
-mv -- "$release_dir" "$install_dir"
 exec bash "$install_dir/scripts/install-server.sh" "$@"
