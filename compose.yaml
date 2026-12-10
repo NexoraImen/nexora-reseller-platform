@@ -73,12 +73,12 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/health/ready', headers={'X-Forwarded-Proto': 'https'}), timeout=3)",
+          "import json, os, urllib.request; r = urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/health/ready', headers={'Host': os.environ['NEXORA_DOMAIN'], 'X-Forwarded-Proto': 'https'}), timeout=3); assert json.load(r).get('status') == 'ok'",
         ]
-      interval: 15s
+      interval: 5s
       timeout: 5s
-      retries: 5
-      start_period: 30s
+      retries: 12
+      start_period: 10s
     depends_on:
       db:
         condition: service_healthy

@@ -481,3 +481,11 @@ def test_cli_reads_recorded_project_dir_config_for_git_clone_installs(project, m
     )
     assert res.returncode == 0, res.stderr
     assert "https://panel.example.org/" in res.stdout
+
+
+def test_compose_app_healthcheck_sends_allowed_host_header_and_checks_json_ok():
+    compose_text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    assert "NEXORA_DOMAIN" in compose_text
+    assert "'Host': os.environ['NEXORA_DOMAIN']" in compose_text
+    assert "'X-Forwarded-Proto': 'https'" in compose_text
+    assert "json.load(r).get('status') == 'ok'" in compose_text
