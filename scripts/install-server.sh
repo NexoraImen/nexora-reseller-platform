@@ -71,7 +71,7 @@ trap on_error ERR
 trap 'unset api_token || true' EXIT
 
 usage() {
-  printf 'استفاده: sudo bash install.sh [--domain your.public-domain.tld] [--project-name nexora-reseller]\n'
+  printf 'استفاده: sudo bash install.sh [--domain your.public-domain.tld] [--project-name nexora-reseller] [--api-base-url https://...]\n'
 }
 
 prompt() {
@@ -95,6 +95,7 @@ compose() {
 
 domain=""
 compose_project_name="${NEXORA_COMPOSE_PROJECT_NAME:-nexora-reseller}"
+api_base_url="${NEXORA_INSTALLER_API_BASE_URL:-https://seller-api.connectix.vip/externel/v1}"
 while (($#)); do
   case "$1" in
     --domain)
@@ -105,6 +106,11 @@ while (($#)); do
     --project-name)
       [[ $# -ge 2 ]] || { usage >&2; exit 2; }
       compose_project_name="$2"
+      shift 2
+      ;;
+    --api-base-url)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      api_base_url="$2"
       shift 2
       ;;
     -h|--help)
@@ -165,10 +171,6 @@ domain="$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')"
 prompt 'نام کاربری مدیر [admin]: ' admin_username
 admin_username="${admin_username:-admin}"
 [[ "$admin_username" =~ ^[a-zA-Z0-9._@+-]{1,150}$ ]] || die 'نام کاربری فقط می‌تواند شامل حروف لاتین، عدد و . _ @ + - باشد.'
-
-default_api_base_url="https://seller-api.connectix.vip/externel/v1"
-prompt "نشانی پایهٔ سرویس API بالادستی [$default_api_base_url]: " api_base_url
-api_base_url="${api_base_url:-$default_api_base_url}"
 [[ "$api_base_url" =~ ^https://[^[:space:]]+$ ]] || die 'نشانی پایهٔ API باید با https:// شروع شود و فاصله نداشته باشد.'
 
 while [[ -z "$api_token" || "$api_token" =~ [[:space:]] ]]; do
@@ -389,9 +391,10 @@ printf '  مدیر اولیه: %s (رمز نمایش داده نمی‌شود)\n
 printf '  مسیر نصب: %s\n' "$project_root"
 printf '  شناسهٔ پروژهٔ Compose: %s\n' "$compose_project_name"
 printf '  سلامت برنامه، پایگاه‌داده، API و گواهی HTTPS: تأیید شد\n'
-printf '\nفرمان‌های مدیریت روزانه:\n'
+printf '\nمنوی تعاملی مدیریت (دسترسی سریع به همه‌چیز):\n'
+printf '  sudo nexora-reseller\n'
+printf '\nفرمان‌های مستقیم:\n'
 printf '  sudo nexora-reseller status\n'
-printf '  sudo nexora-reseller doctor\n'
 printf '  sudo nexora-reseller logs [app|web|db]\n'
 printf '  sudo nexora-reseller backup\n'
 printf '  sudo nexora-reseller restore <backup-file>\n'

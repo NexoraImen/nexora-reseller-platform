@@ -411,3 +411,25 @@ def test_cli_multi_installation_isolation_targets_only_selected_project(project,
     assert "--project-directory " + second.as_posix() in commands
     assert "-d nexora_second" in commands
     assert "second-fixture-secret" not in res_backup.stdout + res_backup.stderr
+
+
+def test_cli_menu_requires_interactive_tty_and_is_listed_in_help(project, mocked_commands):
+    help_res = _cli(project, mocked_commands, "--help")
+    assert help_res.returncode == 0, help_res.stderr
+    assert "menu" in help_res.stdout
+
+    menu_res = _cli(project, mocked_commands, "menu")
+    assert menu_res.returncode != 0
+    assert "ترمینال فعال" in menu_res.stderr
+
+
+def test_readme_and_english_readme_reference_existing_visual_assets():
+    for doc_name in ("README.md", "README_EN.md"):
+        content = (ROOT / doc_name).read_text(encoding="utf-8")
+        for asset in (
+            "docs/assets/reseller-banner.svg",
+            "docs/assets/reseller-showcase.svg",
+            "docs/assets/architecture-flow.svg",
+        ):
+            assert asset in content, f"{doc_name} must reference {asset}"
+            assert (ROOT / asset).is_file(), f"Missing visual asset: {asset}"

@@ -7,7 +7,7 @@ legacy_install_dir="/opt/nexora-panel"
 script_file="${BASH_SOURCE[0]-}"
 
 usage() {
-  printf 'استفاده: install.sh [--domain your.public-domain.tld]\n'
+  printf 'استفاده: install.sh [--domain your.public-domain.tld] [--project-name nexora-reseller] [--api-base-url https://...]\n'
 }
 
 if [[ -n "$script_file" && -f "$script_file" ]]; then
@@ -21,11 +21,24 @@ if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
 fi
-if [[ $# -gt 0 && ( $# -ne 2 || "$1" != "--domain" || -z "$2" ) ]]; then
-  usage >&2
-  printf 'در bootstrap انتشار فقط گزینهٔ --domain پشتیبانی می‌شود.\n' >&2
-  exit 2
-fi
+forwarded_args=("$@")
+while (($#)); do
+  case "$1" in
+    --domain|--project-name|--api-base-url)
+      if (($# < 2)) || [[ -z "$2" ]]; then
+        usage >&2
+        exit 2
+      fi
+      shift 2
+      ;;
+    *)
+      usage >&2
+      printf 'گزینهٔ پشتیبانی‌نشده در bootstrap انتشار: %s\n' "$1" >&2
+      exit 2
+      ;;
+  esac
+done
+set -- "${forwarded_args[@]}"
 [[ "$EUID" -eq 0 ]] || { printf 'این bootstrap را با sudo اجرا کنید.\n' >&2; exit 1; }
 command -v curl >/dev/null || { printf 'برای دریافت انتشار، curl لازم است.\n' >&2; exit 1; }
 if ! command -v python3 >/dev/null || ! command -v tar >/dev/null; then

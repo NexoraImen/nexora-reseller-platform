@@ -13,6 +13,7 @@ usage() {
   cat <<'EOF'
 مدیریت پنل نمایندگی نکسورا
 
+  nexora-reseller [--project-dir DIR] menu                           بازکردن منوی تعاملی فارسی (پیش‌فرض در ترمینال)
   nexora-reseller [--project-dir DIR] status                         وضعیت کانتینرها و آمادگی HTTPS
   nexora-reseller [--project-dir DIR] url                            نشانی پنل
   nexora-reseller [--project-dir DIR] version                        نسخهٔ نصب‌شده
@@ -26,8 +27,12 @@ EOF
 }
 
 if (($# == 0)); then
-  usage
-  exit 0
+  if [[ -t 0 && -t 1 ]]; then
+    set -- menu
+  else
+    usage
+    exit 0
+  fi
 fi
 
 while (($#)); do
@@ -62,7 +67,7 @@ done
 
 [[ -n "$command_name" ]] || fail 'نام فرمان وارد نشده است.' 2
 case "$command_name" in
-  url|version|status|restart|backup|doctor|check)
+  menu|url|version|status|restart|backup|doctor|check)
     (($# == 0)) || fail "فرمان $command_name آرگومان نمی‌گیرد." 2
     ;;
   logs)
@@ -131,6 +136,37 @@ create_backup() {
 }
 
 case "$command_name" in
+  menu)
+    if [[ ! -t 0 || ! -t 1 ]]; then
+      fail 'منوی تعاملی به ترمینال فعال نیاز دارد. برای فهرست فرمان‌ها: nexora-reseller --help'
+    fi
+    while true; do
+      printf '\n╔══════════════════════════════════════════════════╗\n'
+      printf '║      منوی مدیریت پنل نمایندگی نکسورا (v%s)     ║\n' "$(<"$project_root/VERSION")"
+      printf '╚══════════════════════════════════════════════════╝\n'
+      printf '  دامنه: https://%s/\n\n' "${domain:-تنظیم‌نشده}"
+      printf '  1) وضعیت پنل و بررسی HTTPS (status)\n'
+      printf '  2) نمایش نشانی پنل (url)\n'
+      printf '  3) مشاهدهٔ لاگ‌های سرویس‌ها (logs)\n'
+      printf '  4) راه‌اندازی مجدد برنامه و وب‌سرور (restart)\n'
+      printf '  5) تهیهٔ پشتیبان پایگاه‌داده (backup)\n'
+      printf '  6) تعویض امن توکن / نشانی API\n'
+      printf '  7) گزارش تشخیصی بدون رازها (doctor)\n'
+      printf '  0) خروج\n\n'
+      read -r -p 'شمارهٔ گزینه را وارد کنید [0-7]: ' choice || break
+      case "$choice" in
+        1) "$0" --project-dir "$project_root" status || true ;;
+        2) "$0" --project-dir "$project_root" url || true ;;
+        3) "$0" --project-dir "$project_root" logs || true ;;
+        4) "$0" --project-dir "$project_root" restart || true ;;
+        5) "$0" --project-dir "$project_root" backup || true ;;
+        6) bash "$project_root/scripts/configure-api-token.sh" || true ;;
+        7) "$0" --project-dir "$project_root" doctor || true ;;
+        0|q|Q) break ;;
+        *) printf 'گزینهٔ نامعتبر؛ عددی بین 0 تا 7 وارد کنید.\n' ;;
+      esac
+    done
+    ;;
   url)
     (($# == 0)) || fail 'فرمان url آرگومان نمی‌گیرد.' 2
     [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail 'دامنه در تنظیمات معتبر نیست.'

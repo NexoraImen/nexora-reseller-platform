@@ -1,0 +1,225 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="480" viewBox="0 0 960 480" fill="none" role="img" aria-labelledby="sc-title sc-desc">
+  <title id="sc-title">Nexora Reseller Platform — Dashboard, Wallet &amp; Permissions Showcase</title>
+  <desc id="sc-desc">Visual overview of the Persian RTL Nexora Reseller Platform showing wallet balance, active subscriptions, double-entry ledger, 15 permission toggles, and Telegram bot integration.</desc>
+  <defs>
+    <linearGradient id="canvas" x1="0" y1="0" x2="960" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#070B14"/>
+      <stop offset="55%" stop-color="#0E1426"/>
+      <stop offset="100%" stop-color="#090D18"/>
+    </linearGradient>
+    <radialGradient id="glowTop" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(480 0) scale(480 200)">
+      <stop offset="0%" stop-color="#7C6CF0" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#070B14" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="windowBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#131A2E"/>
+      <stop offset="100%" stop-color="#0C1120"/>
+    </linearGradient>
+    <linearGradient id="walletGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4C4296"/>
+      <stop offset="55%" stop-color="#655FA6"/>
+      <stop offset="100%" stop-color="#8A6182"/>
+    </linearGradient>
+    <linearGradient id="cyanBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <filter id="ringGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="0" stdDeviation="5" flood-color="#38BDF8" flood-opacity="0.6"/>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect x="1" y="1" width="958" height="478" rx="24" fill="url(#canvas)" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1.5"/>
+  <rect x="1" y="1" width="958" height="478" rx="24" fill="url(#glowTop)"/>
+
+  <!-- ═══ LEFT: MAIN BROWSER PANEL MOCKUP ═══ -->
+  <g transform="translate(28 28)" filter="url(#shadow)">
+    <rect width="600" height="424" rx="20" fill="url(#windowBg)" stroke="#A5B4FC" stroke-opacity="0.2" stroke-width="1.2"/>
+
+    <!-- Window Top Chrome -->
+    <path d="M 0 20 Q 0 0 20 0 L 580 0 Q 600 0 600 20 L 600 42 L 0 42 Z" fill="#18213A"/>
+    <circle cx="22" cy="21" r="5" fill="#F87171"/>
+    <circle cx="38" cy="21" r="5" fill="#FBBF24"/>
+    <circle cx="54" cy="21" r="5" fill="#34D399"/>
+    <rect x="175" y="10" width="250" height="22" rx="11" fill="#0C1222" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="300" y="25" fill="#94A3B8" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">https://panel.yourdomain.tld</text>
+    <circle cx="574" cy="21" r="7" fill="#7C6CF0" fill-opacity="0.35" stroke="#A5B4FC" stroke-width="1.2"/>
+
+    <!-- Right RTL Sidebar inside Browser -->
+    <rect x="466" y="42" width="134" height="382" fill="#0F1526"/>
+    <line x1="466" y1="42" x2="466" y2="424" stroke="#FFFFFF" stroke-opacity="0.07"/>
+
+    <!-- Brand in Sidebar -->
+    <g transform="translate(486 58)">
+      <rect x="74" y="0" width="24" height="24" rx="7" fill="#655FA6"/>
+      <text x="86" y="17" fill="#FFFFFF" font-family="system-ui, sans-serif" font-size="13" font-weight="800" text-anchor="middle">N</text>
+      <text x="66" y="17" fill="#F8FAFC" font-family="system-ui, sans-serif" font-size="12" font-weight="800" text-anchor="end" letter-spacing="1">NEXORA</text>
+    </g>
+
+    <!-- Sidebar Nav Items (RTL) -->
+    <g transform="translate(476 98)" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="11">
+      <rect x="0" y="0" width="114" height="30" rx="9" fill="#7C6CF0" fill-opacity="0.22" stroke="#818CF8" stroke-opacity="0.45"/>
+      <text x="102" y="19" fill="#E0E7FF" font-weight="700" text-anchor="end">داشبورد نماینده</text>
+
+      <text x="102" y="54" fill="#94A3B8" text-anchor="end">مشتریان و سرویس‌ها</text>
+      <text x="102" y="84" fill="#94A3B8" text-anchor="end">پلن‌ها و قیمت‌گذاری</text>
+      <text x="102" y="114" fill="#94A3B8" text-anchor="end">کیف پول و شارژ</text>
+      <text x="102" y="144" fill="#94A3B8" text-anchor="end">سفارش‌ها</text>
+      <text x="102" y="174" fill="#94A3B8" text-anchor="end">گزارش مالی</text>
+      <text x="102" y="204" fill="#94A3B8" text-anchor="end">ربات تلگرام</text>
+
+      <!-- RLS Isolated Pill at Bottom -->
+      <rect x="4" y="264" width="106" height="44" rx="11" fill="#0B1220" stroke="#34D399" stroke-opacity="0.35"/>
+      <circle cx="94" cy="279" r="3.5" fill="#34D399"/>
+      <text x="84" y="283" fill="#6EE7B7" font-size="9.5" font-weight="700" text-anchor="end">داده ایزوله</text>
+      <text x="98" y="299" fill="#64748B" font-family="system-ui, sans-serif" font-size="8.5" text-anchor="end">PostgreSQL RLS</text>
+    </g>
+
+    <!-- Main Dashboard Content Area -->
+    <!-- Hero Wallet Card -->
+    <g transform="translate(18 58)">
+      <rect width="430" height="106" rx="16" fill="url(#walletGrad)" stroke="#FFFFFF" stroke-opacity="0.18"/>
+      <circle cx="62" cy="18" r="68" fill="#FFFFFF" fill-opacity="0.06"/>
+
+      <text x="410" y="28" fill="#E0E7FF" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="11.5" text-anchor="end">موجودی قابل برداشت کیف پول</text>
+      <text x="410" y="62" fill="#FFFFFF" font-family="system-ui, 'Segoe UI', sans-serif" font-size="27" font-weight="800" text-anchor="end">14,850,000 IRT</text>
+
+      <rect x="256" y="74" width="154" height="22" rx="11" fill="#0B1020" fill-opacity="0.38"/>
+      <text x="333" y="89" fill="#6EE7B7" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="10" font-weight="700" text-anchor="middle" direction="rtl" unicode-bidi="embed">سود این ماه: <tspan direction="ltr">+3,420,000</tspan></text>
+
+      <!-- Left Stat Inside Wallet Card -->
+      <rect x="18" y="22" width="146" height="62" rx="12" fill="#090D1A" fill-opacity="0.35" stroke="#FFFFFF" stroke-opacity="0.12"/>
+      <text x="152" y="42" fill="#CBD5E1" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="10" text-anchor="end">رزرو سفارش فعال</text>
+      <text x="152" y="68" fill="#7DD3FC" font-family="system-ui, sans-serif" font-size="16" font-weight="700" text-anchor="end">640,000 IRT</text>
+    </g>
+
+    <!-- 3 Mini Metric Cards -->
+    <g transform="translate(18 178)">
+      <!-- Metric 1 -->
+      <rect x="0" y="0" width="136" height="72" rx="14" fill="#141C31" stroke="#FFFFFF" stroke-opacity="0.07"/>
+      <text x="122" y="24" fill="#94A3B8" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="10" text-anchor="end">اشتراک‌های فعال</text>
+      <text x="122" y="52" fill="#F8FAFC" font-family="system-ui, sans-serif" font-size="22" font-weight="800" text-anchor="end">128</text>
+      <rect x="14" y="40" width="38" height="16" rx="8" fill="#34D399" fill-opacity="0.18"/>
+      <text x="33" y="52" fill="#34D399" font-family="system-ui, sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">+12%</text>
+
+      <!-- Metric 2 -->
+      <rect x="147" y="0" width="136" height="72" rx="14" fill="#141C31" stroke="#FFFFFF" stroke-opacity="0.07"/>
+      <text x="269" y="24" fill="#94A3B8" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="10" text-anchor="end">سهمیهٔ مشتری</text>
+      <text x="269" y="48" fill="#F8FAFC" font-family="system-ui, sans-serif" font-size="17" font-weight="800" text-anchor="end">128 / 200</text>
+      <rect x="161" y="56" width="108" height="5" rx="2.5" fill="#0B1020"/>
+      <rect x="198" y="56" width="71" height="5" rx="2.5" fill="url(#cyanBar)"/>
+
+      <!-- Metric 3 -->
+      <rect x="294" y="0" width="136" height="72" rx="14" fill="#141C31" stroke="#FFFFFF" stroke-opacity="0.07"/>
+      <text x="416" y="24" fill="#94A3B8" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="10" text-anchor="end">درخواست شارژ</text>
+      <text x="416" y="52" fill="#FBBF24" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="14.5" font-weight="700" text-anchor="end">در انتظار: ۲ مورد</text>
+    </g>
+
+    <!-- Double-Entry Ledger Table -->
+    <g transform="translate(18 264)">
+      <rect width="430" height="142" rx="14" fill="#11182B" stroke="#FFFFFF" stroke-opacity="0.07"/>
+      <text x="412" y="24" fill="#E2E8F0" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" text-anchor="end">آخرین گردش‌های دفترکل دوطرفه</text>
+      <text x="18" y="24" fill="#818CF8" font-family="system-ui, sans-serif" font-size="10" font-weight="600">DOUBLE-ENTRY</text>
+      <line x1="16" y1="35" x2="414" y2="35" stroke="#FFFFFF" stroke-opacity="0.06"/>
+
+      <!-- Row 1 -->
+      <rect x="16" y="44" width="66" height="20" rx="10" fill="#34D399" fill-opacity="0.16"/>
+      <text x="49" y="58" fill="#6EE7B7" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">تأییدشده</text>
+      <text x="96" y="58" fill="#34D399" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700">+5,000,000</text>
+      <text x="412" y="58" fill="#E2E8F0" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="11" text-anchor="end">شارژ دستی کیف پول — بررسی مدیر</text>
+
+      <!-- Row 2 -->
+      <rect x="16" y="76" width="66" height="20" rx="10" fill="#38BDF8" fill-opacity="0.16"/>
+      <text x="49" y="90" fill="#7DD3FC" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">صدور موفق</text>
+      <text x="96" y="90" fill="#F8FAFC" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700">-320,000</text>
+      <text x="412" y="90" fill="#CBD5E1" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="11" text-anchor="end">صدور پلن ۱۰۰ گیگ یک‌ماهه</text>
+
+      <!-- Row 3 -->
+      <rect x="16" y="108" width="66" height="20" rx="10" fill="#A855F7" fill-opacity="0.20"/>
+      <text x="49" y="122" fill="#D8B4FE" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">تمدید</text>
+      <text x="96" y="122" fill="#F8FAFC" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700">-195,000</text>
+      <text x="412" y="122" fill="#CBD5E1" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="11" text-anchor="end">تمدید اشتراک مشتری با سود نماینده</text>
+    </g>
+  </g>
+
+  <!-- ═══ RIGHT COLUMN: PERMISSIONS + TELEGRAM BOT + SUBSCRIPTION RING ═══ -->
+  <!-- Card A: 15 Independent Permissions Matrix -->
+  <g transform="translate(652 28)" filter="url(#shadow)">
+    <rect width="280" height="214" rx="20" fill="url(#windowBg)" stroke="#818CF8" stroke-opacity="0.25" stroke-width="1.2"/>
+    <text x="260" y="30" fill="#F8FAFC" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="13" font-weight="700" text-anchor="end">کنترل دقیق ۱۵ مجوز نماینده</text>
+    <text x="260" y="48" fill="#94A3B8" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="10" text-anchor="end">فعال‌سازی جداگانه برای هر نماینده توسط مدیر</text>
+
+    <!-- Permission Pills (2 columns x 4 rows, explicit right icon + RTL text) -->
+    <g transform="translate(18 66)" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="10">
+      <!-- Row 1 -->
+      <rect x="128" y="0" width="116" height="28" rx="9" fill="#34D399" fill-opacity="0.12" stroke="#34D399" stroke-opacity="0.35"/>
+      <text x="232" y="18" fill="#34D399" font-weight="700" text-anchor="middle">✓</text>
+      <text x="220" y="18" fill="#D1FAE5" text-anchor="end">صدور اشتراک</text>
+
+      <rect x="0" y="0" width="118" height="28" rx="9" fill="#34D399" fill-opacity="0.12" stroke="#34D399" stroke-opacity="0.35"/>
+      <text x="106" y="18" fill="#34D399" font-weight="700" text-anchor="middle">✓</text>
+      <text x="94" y="18" fill="#D1FAE5" text-anchor="end">تمدید سرویس</text>
+
+      <!-- Row 2 -->
+      <rect x="128" y="36" width="116" height="28" rx="9" fill="#34D399" fill-opacity="0.12" stroke="#34D399" stroke-opacity="0.35"/>
+      <text x="232" y="54" fill="#34D399" font-weight="700" text-anchor="middle">✓</text>
+      <text x="220" y="54" fill="#D1FAE5" text-anchor="end">قیمت‌گذاری خرده</text>
+
+      <rect x="0" y="36" width="118" height="28" rx="9" fill="#34D399" fill-opacity="0.12" stroke="#34D399" stroke-opacity="0.35"/>
+      <text x="106" y="54" fill="#34D399" font-weight="700" text-anchor="middle">✓</text>
+      <text x="94" y="54" fill="#D1FAE5" text-anchor="end">گزارش مالی</text>
+
+      <!-- Row 3 -->
+      <rect x="128" y="72" width="116" height="28" rx="9" fill="#34D399" fill-opacity="0.12" stroke="#34D399" stroke-opacity="0.35"/>
+      <text x="232" y="90" fill="#34D399" font-weight="700" text-anchor="middle">✓</text>
+      <text x="220" y="90" fill="#D1FAE5" text-anchor="end">درخواست شارژ</text>
+
+      <rect x="0" y="72" width="118" height="28" rx="9" fill="#34D399" fill-opacity="0.12" stroke="#34D399" stroke-opacity="0.35"/>
+      <text x="106" y="90" fill="#34D399" font-weight="700" text-anchor="middle">✓</text>
+      <text x="94" y="90" fill="#D1FAE5" text-anchor="end">ربات اختصاصی</text>
+
+      <!-- Row 4 -->
+      <rect x="128" y="108" width="116" height="28" rx="9" fill="#34D399" fill-opacity="0.12" stroke="#34D399" stroke-opacity="0.35"/>
+      <text x="232" y="126" fill="#34D399" font-weight="700" text-anchor="middle">✓</text>
+      <text x="220" y="126" fill="#D1FAE5" text-anchor="end">مدیریت مشتری</text>
+
+      <rect x="0" y="108" width="118" height="28" rx="9" fill="#F87171" fill-opacity="0.10" stroke="#F87171" stroke-opacity="0.32"/>
+      <text x="106" y="126" fill="#F87171" font-weight="700" text-anchor="middle">✕</text>
+      <text x="94" y="126" fill="#FECACA" text-anchor="end">بایگانی مشتری</text>
+    </g>
+  </g>
+
+  <!-- Card B: Customer Service Telemetry & Telegram Bot -->
+  <g transform="translate(652 260)" filter="url(#shadow)">
+    <rect width="280" height="192" rx="20" fill="url(#windowBg)" stroke="#38BDF8" stroke-opacity="0.25" stroke-width="1.2"/>
+    <text x="260" y="30" fill="#F8FAFC" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="13" font-weight="700" text-anchor="end">اشتراک مشتری و ربات تلگرام</text>
+
+    <!-- Usage Progress Ring -->
+    <g transform="translate(24 48)">
+      <circle cx="42" cy="42" r="34" fill="none" stroke="#1E293B" stroke-width="8"/>
+      <circle cx="42" cy="42" r="34" fill="none" stroke="url(#cyanBar)" stroke-width="8" stroke-linecap="round" stroke-dasharray="214" stroke-dashoffset="68" transform="rotate(-90 42 42)" filter="url(#ringGlow)"/>
+      <text x="42" y="40" fill="#F8FAFC" font-family="system-ui, sans-serif" font-size="15" font-weight="800" text-anchor="middle">68%</text>
+      <text x="42" y="54" fill="#94A3B8" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="9" text-anchor="middle">حجم مصرفی</text>
+    </g>
+
+    <!-- Service Details (clean spacing above bottom bar) -->
+    <g transform="translate(124 46)" font-family="Tahoma, 'Segoe UI', sans-serif">
+      <text x="136" y="16" fill="#F8FAFC" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" text-anchor="end">sara_vip_100g</text>
+      <text x="136" y="38" fill="#94A3B8" font-size="10.5" text-anchor="end">باقیمانده: ۳۲ گیگابایت</text>
+      <text x="136" y="58" fill="#94A3B8" font-size="10.5" text-anchor="end">اعتبار: ۲۱ روز دیگر</text>
+      <rect x="44" y="68" width="92" height="22" rx="11" fill="#34D399" fill-opacity="0.16"/>
+      <circle cx="122" cy="79" r="3.5" fill="#34D399"/>
+      <text x="112" y="83" fill="#6EE7B7" font-size="10" font-weight="700" text-anchor="end">سرویس فعال</text>
+    </g>
+
+    <!-- Telegram Webhook Security Bar -->
+    <g transform="translate(18 148)">
+      <rect width="244" height="30" rx="10" fill="#0B1120" stroke="#38BDF8" stroke-opacity="0.28"/>
+      <text x="122" y="19" fill="#7DD3FC" font-family="Tahoma, 'Segoe UI', sans-serif" font-size="10" font-weight="700" text-anchor="middle">ربات تلگرام اختصاصی با توکن رمزگذاری‌شده</text>
+    </g>
+  </g>
+</svg>
