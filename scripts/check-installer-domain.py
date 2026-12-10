@@ -30,7 +30,7 @@ def observed_public_address(url: str) -> str | None:
         with urlopen(url, timeout=5) as response:
             value = response.read(128).decode("ascii").strip()
         return str(ipaddress.ip_address(value))
-    except OSError, UnicodeError, ValueError:
+    except (OSError, UnicodeError, ValueError):
         return None
 
 

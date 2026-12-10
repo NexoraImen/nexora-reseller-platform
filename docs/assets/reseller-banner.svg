@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" fill="none" role="img" aria-labelledby="title description">
+  <title id="title">Nexora Reseller Platform</title>
+  <desc id="description">Product banner using Nexora's existing shield mark and lavender palette. This is branding artwork, not an application screenshot.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1280" y2="340" gradientUnits="userSpaceOnUse"><stop stop-color="#F4F3FA"/><stop offset="1" stop-color="#EAE7F3"/></linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1278" height="338" rx="30" fill="url(#background)" stroke="#655FA6" stroke-opacity=".2" stroke-width="2"/>
+  <path d="M993 1L1279 287M1080 1L1279 200M1167 1L1279 113" stroke="#655FA6" stroke-opacity=".08" stroke-width="2"/>
+  <circle cx="1160" cy="256" r="113" stroke="#655FA6" stroke-opacity=".08" stroke-width="35"/>
+  <rect x="81" y="65" width="210" height="210" rx="52" fill="#F4F3FA" stroke="#655FA6" stroke-opacity=".18" stroke-width="2"/>
+  <g transform="translate(81 65) scale(3.28125)">
+    <path d="M32 10L50 18V31C50 43.2 42.1 51.8 32 55C21.9 51.8 14 43.2 14 31V18L32 10Z" fill="#655FA6" fill-opacity=".14" stroke="#655FA6" stroke-width="2.75" stroke-linejoin="round"/>
+    <path d="M24 38.5V25.5L40 38.5V25.5" stroke="#554D99" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="40" cy="25.5" r="3" fill="#A3768B"/>
+  </g>
+  <text x="347" y="142" fill="#554D99" font-family="Segoe UI, Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="8">NEXORA</text>
+  <text x="351" y="189" fill="#655FA6" font-family="Segoe UI, Arial, sans-serif" font-size="26" font-weight="600" letter-spacing="2">RESELLER PLATFORM</text>
+  <path d="M351 217H877" stroke="#655FA6" stroke-opacity=".2"/>
+  <text x="351" y="252" fill="#655D79" font-family="Segoe UI, Arial, sans-serif" font-size="20">Customers · Subscriptions · Wallet</text>
+  <circle cx="1050" cy="111" r="7" fill="#A3768B" fill-opacity=".65"/>
+  <circle cx="1083" cy="111" r="7" fill="#655FA6" fill-opacity=".5"/>
+  <circle cx="1116" cy="111" r="7" fill="#655FA6" fill-opacity=".25"/>
+</svg>
