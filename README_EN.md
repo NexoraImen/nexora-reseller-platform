@@ -1,92 +1,139 @@
 <div align="center">
 
-<img src="docs/assets/reseller-banner.svg" width="100%" alt="Nexora Reseller Platform" />
-
-<br />
-
-<a href="https://github.com/NexoraImen/nexora-reseller-platform/releases/latest"><img src="https://img.shields.io/github/v/release/NexoraImen/nexora-reseller-platform?style=for-the-badge&amp;label=Release&amp;color=7C6CF0&amp;labelColor=0B1020" alt="Latest Release" /></a>
-<a href="https://github.com/NexoraImen/nexora-reseller-platform/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NexoraImen/nexora-reseller-platform/ci.yml?branch=main&amp;style=for-the-badge&amp;label=CI&amp;labelColor=0B1020" alt="CI Status" /></a>
-<img src="https://img.shields.io/badge/Stack-Django%20%2B%20React%20%2B%20PG18-38BDF8?style=for-the-badge&amp;labelColor=0B1020" alt="Tech Stack" />
-<a href="https://t.me/yanexoravpn"><img src="https://img.shields.io/badge/Channel-yanexoravpn-229ED9?style=for-the-badge&amp;logo=telegram&amp;logoColor=white&amp;labelColor=0B1020" alt="Telegram Channel" /></a>
-<a href="https://t.me/crm_nexoravpn"><img src="https://img.shields.io/badge/Support-crm__nexoravpn-E879A9?style=for-the-badge&amp;logo=telegram&amp;logoColor=white&amp;labelColor=0B1020" alt="Telegram Support" /></a>
+<img src="docs/assets/hero-banner.png" width="100%" alt="Nexora Reseller Platform" />
 
 <br /><br />
 
-**[🇮🇷 فارسی (Persian)](README.md)** ·
-**[🚀 Quick Install](#quick-install)** ·
-**[✨ Features](#key-features)** ·
-**[⚙️ CLI & Menu](#management-cli)** ·
-**[📚 Docs](docs/INSTALLATION.md)**
+<a href="https://github.com/NexoraImen/nexora-reseller-platform/releases/latest"><img src="https://img.shields.io/github/v/release/NexoraImen/nexora-reseller-platform?style=for-the-badge&amp;label=Release&amp;color=0088FF&amp;labelColor=050914" alt="Latest Release" /></a>
+<a href="https://github.com/NexoraImen/nexora-reseller-platform/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NexoraImen/nexora-reseller-platform/ci.yml?branch=main&amp;style=for-the-badge&amp;label=CI&amp;labelColor=050914" alt="CI Status" /></a>
+<img src="https://img.shields.io/badge/Stack-Django%20%2B%20React%20%2B%20PG18-38BDF8?style=for-the-badge&amp;labelColor=050914" alt="Stack" />
+<a href="https://t.me/yanexoravpn"><img src="https://img.shields.io/badge/Channel-yanexoravpn-00A8FF?style=for-the-badge&amp;logo=telegram&amp;logoColor=white&amp;labelColor=050914" alt="Telegram Channel" /></a>
+<a href="https://t.me/crm_nexoravpn"><img src="https://img.shields.io/badge/Support-crm__nexoravpn-0EA5E9?style=for-the-badge&amp;logo=telegram&amp;logoColor=white&amp;labelColor=050914" alt="Telegram Support" /></a>
 
-<br />
+<br /><br />
 
-<img src="docs/assets/reseller-showcase.svg" width="100%" alt="Nexora Reseller Platform Dashboard, Wallet, Permissions and Telegram Showcase" />
+**[🇮🇷 فارسی (Persian)](README.md)** &nbsp;·&nbsp;
+**[🚀 Quick Install](#quick-install)** &nbsp;·&nbsp;
+**[🛠 Manual Install](#manual-installation)** &nbsp;·&nbsp;
+**[✨ Features](#features)** &nbsp;·&nbsp;
+**[⚙️ CLI Menu](#management-cli)**
+
+<br /><br />
+
+<img src="docs/assets/dashboard-showcase.png" width="100%" alt="Nexora Reseller Platform Dashboard, Double-Entry Ledger, 15 Permissions, and Telegram Showcase" />
 
 </div>
 
----
+<br />
 
 ## Overview
 
-**Nexora Reseller Platform** is a self-hosted, Persian RTL multi-reseller management platform built with **Django REST Framework**, **React + TypeScript**, **PostgreSQL 18 (Row-Level Security)**, **Docker Compose**, and **Caddy (automatic HTTPS)**.
+**Nexora Reseller Platform** is a self-hosted, Persian RTL multi-reseller management platform powered by **Django REST Framework**, **React + TypeScript**, **PostgreSQL 18 (Row-Level Security)**, **Docker Compose**, and **Caddy (automatic HTTPS)**.
 
-Every independent operator can deploy the platform on their own VPS, domain, database, and authorized upstream API credentials — with zero hidden dependency on the original developer's server or secrets.
+Every operator deploys on their own VPS, domain, database, and authorized upstream API credentials — with zero hidden dependency on the original developer's server or secrets.
+
+<br />
+
+## Requirements
+
+- **OS:** Ubuntu 22.04 / 24.04 or Debian 11 / 12 (`amd64` / `arm64`)
+- **Resources:** 2 GB+ RAM, 5 GB+ free disk
+- **Network:** Public domain pointing to the server (`A` record), TCP ports `80` and `443` free and open
+- **Upstream API:** Your authorized seller API token
+
+<br />
 
 ## Quick Install
 
-On a fresh **Ubuntu (22.04 / 24.04)** or **Debian (11 / 12)** VPS (`amd64` / `arm64`, 2 GB+ RAM, 5 GB+ free disk, public DNS pointing to the server, TCP ports `80` and `443` open):
+### Option 1 — One-Command Install
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/NexoraImen/nexora-reseller-platform/main/install.sh | sudo bash
+bash <(curl -fsSL https://raw.githubusercontent.com/NexoraImen/nexora-reseller-platform/main/install.sh)
 ```
 
-The guided installer asks only for:
-1. Your public panel domain (DNS and port checks run automatically)
-2. Initial administrator username (default `admin`) and hidden password (12+ chars)
-3. Your authorized upstream API token (hidden input, stored server-side in `.env` with mode `0600`)
+### Option 2 — Install via `git clone`
 
-Docker/Compose, random application/database secrets, migrations, read-only API verification, and Caddy HTTPS certificates are provisioned automatically.
+```bash
+git clone https://github.com/NexoraImen/nexora-reseller-platform.git /opt/nexora-reseller-platform
+cd /opt/nexora-reseller-platform
+sudo bash install.sh
+```
 
-> **Release note:** The latest public release `v0.1.2` still uses `/opt/nexora-panel` and `nexora`. The isolated `/opt/nexora-reseller-platform` layout, `nexora-reseller` CLI, interactive menu, and safe `restore` command are prepared on this branch and will become available via the `main` one-liner once the next release is published. See [docs/LEGACY_INSTALLATIONS.md](docs/LEGACY_INSTALLATIONS.md) if `/opt/nexora-panel` already exists on your server.
+After installation, open the interactive management menu anytime with:
 
-## Key Features
+```bash
+sudo nexora-reseller
+```
 
-- **Administrator Control:** Create/manage resellers with **15 independent permissions**, customer quotas, wholesale pricing, central account inspection, and audit logs.
-- **Isolated Reseller Portals:** Persian RTL light/dark mobile-friendly UI backed by PostgreSQL 18 RLS isolation.
-- **Double-Entry Financial Ledger:** Immutable postings, no overdrafts, pre-dispatch credit reservations, automatic release on definitive failures, and admin review queue for uncertain upstream outcomes.
-- **Controlled Manual Recharges:** Submitting a recharge request never credits a wallet; credits happen atomically only upon explicit administrator approval.
-- **Optional Telegram Bots:** Fernet-encrypted server-side bot token custody, QR generation, and secret-verified HTTPS webhooks.
+<br />
+
+## Manual Installation
+
+```bash
+sudo git clone https://github.com/NexoraImen/nexora-reseller-platform.git /opt/nexora-reseller-platform
+cd /opt/nexora-reseller-platform
+
+read -r -s -p "Upstream API token: " API_TOKEN && echo
+sudo NEXORA_INSTALLER_API_TOKEN="$API_TOKEN" \
+  python3 scripts/write-installer-env.py --initialize panel.yourdomain.tld
+unset API_TOKEN
+
+sudo chmod +x deploy/postgres/01-create-roles.sh
+sudo docker compose build app web
+sudo docker compose up -d db
+sudo docker compose run --rm migrate
+sudo docker compose up -d app web
+sudo docker compose exec -it app python manage.py bootstrap_admin admin
+
+sudo install -d -m 0755 /etc/nexora-reseller
+printf '/opt/nexora-reseller-platform\n' | sudo tee /etc/nexora-reseller/project-dir >/dev/null
+sudo install -m 0755 scripts/nexora /usr/local/bin/nexora-reseller
+sudo nexora-reseller status
+```
+
+<br />
+
+## Features
+
+- **15 Independent Reseller Permissions** + customer quotas + full PostgreSQL 18 RLS isolation
+- **Immutable Double-Entry Wallet Ledger** with pre-dispatch credit reservations and no overdrafts
+- **Controlled Manual Recharges** requiring explicit atomic administrator approval
+- **Optional Dedicated Telegram Bots** with Fernet-encrypted token custody and QR generation
+
+<br />
 
 ## Architecture
 
 <p align="center">
-  <img src="docs/assets/architecture-flow.svg" width="100%" alt="Docker Compose, Caddy Auto-HTTPS, Django DRF, React and Private PostgreSQL 18 RLS Architecture" />
+  <img src="docs/assets/architecture-diagram.png" width="100%" alt="Nexora Reseller Platform Architecture" />
 </p>
+
+<br />
 
 ## Management CLI
 
-Run `sudo nexora-reseller` in SSH to open the interactive Persian menu, or call commands directly:
-
-| Command | Purpose |
+| Command | Action |
 |---|---|
-| `sudo nexora-reseller` | Open the interactive management menu (or print help non-interactively) |
-| `sudo nexora-reseller status` | Container status + verified HTTPS `/health/ready` check |
-| `sudo nexora-reseller url` | Print configured panel HTTPS URL |
-| `sudo nexora-reseller logs [app\|web\|db]` | View recent container logs |
-| `sudo nexora-reseller restart` | Restart `app` and `web` services |
-| `sudo nexora-reseller backup` | Create and validate (`pg_restore --list`) a restricted PostgreSQL dump |
-| `sudo nexora-reseller restore <file>` | Validated DB restore with explicit confirmation + automatic pre-restore safety backup |
-| `sudo nexora-reseller doctor` | Sanitized read-only diagnostics (never prints `.env` or secrets) |
-| `sudo bash scripts/configure-api-token.sh` | Safely rotate upstream API token or base URL without touching other secrets |
+| `sudo nexora-reseller` | Interactive management menu |
+| `sudo nexora-reseller status` | Container status + verified HTTPS `/health/ready` |
+| `sudo nexora-reseller url` | Print panel HTTPS URL |
+| `sudo nexora-reseller logs [app\|web\|db]` | View service logs |
+| `sudo nexora-reseller restart` | Restart `app` and `web` |
+| `sudo nexora-reseller backup` | Create and validate (`pg_restore --list`) restricted DB dump |
+| `sudo nexora-reseller restore <file>` | Confirmed restore with automatic pre-restore safety backup |
+| `sudo nexora-reseller doctor` | Sanitized diagnostics without exposing secrets |
+| `sudo bash scripts/configure-api-token.sh` | Safely rotate upstream API token or base URL |
 
-## Security & Support
+<br />
 
-- Keep an encrypted off-server backup of both your PostgreSQL dumps and `/opt/nexora-reseller-platform/.env`.
-- Never share `.env`, API tokens, private keys, or raw database dumps in issues or support chats.
-- Support: [Telegram Support](https://t.me/crm_nexoravpn) · [Telegram Channel](https://t.me/yanexoravpn) · [GitHub Issues](https://github.com/NexoraImen/nexora-reseller-platform/issues)
+## Support
+
+[Telegram Support](https://t.me/crm_nexoravpn) · [Telegram Channel](https://t.me/yanexoravpn) · [GitHub Issues](https://github.com/NexoraImen/nexora-reseller-platform/issues)
+
+<br />
 
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&amp;color=0:38BDF8,50:7C6CF0,100:070A14&amp;height=72&amp;section=footer" width="100%" alt="" />
+<img src="https://capsule-render.vercel.app/api?type=waving&amp;color=0:040710,50:0088FF,100:38BDF8&amp;height=72&amp;section=footer" width="100%" alt="" />
 
 </div>

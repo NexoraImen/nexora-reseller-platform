@@ -86,6 +86,10 @@ fi
 if [[ -z "$project_root" && -f "$script_project_root/compose.yaml" ]]; then
   project_root="$script_project_root"
 fi
+project_config_file="${NEXORA_PROJECT_CONFIG:-/etc/nexora-reseller/project-dir}"
+if [[ -z "$project_root" && -r "$project_config_file" ]]; then
+  project_root="$(head -n 1 "$project_config_file" | tr -d '\r\n')"
+fi
 project_root="${project_root:-/opt/nexora-reseller-platform}"
 
 [[ -d "$project_root" && -f "$project_root/compose.yaml" && -f "$project_root/.env" ]] || fail "نصب نمایندگی نکسورا در $project_root پیدا نشد."

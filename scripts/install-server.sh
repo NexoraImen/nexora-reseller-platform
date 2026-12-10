@@ -125,7 +125,15 @@ done
 [[ -f compose.yaml && -f Dockerfile && -f deploy/Caddyfile ]] || die 'نصب‌کننده باید از checkout کامل پروژه اجرا شود.'
 [[ -f scripts/write-installer-env.py ]] || die 'ابزار امن ساخت تنظیمات نصب پیدا نشد.'
 [[ -f scripts/installer-identity && "$(<scripts/installer-identity)" == "nexora-reseller-platform-v2" ]] || die 'این بسته نسخهٔ سازگار نصب پنل نمایندگی نیست.'
-[[ ! -e .env ]] || die 'فایل .env از قبل وجود دارد. رازهای آن را حفظ کنید و از راهنمای بازیابی استفاده کنید.'
+if [[ -e .env ]]; then
+  printf '\nخطا: فایل .env در %s از قبل وجود دارد و بازنویسی نمی‌شود.\n' "$project_root" >&2
+  printf 'اگر نصب قبلی نیمه‌تمام مانده است، از همین مسیر ادامه دهید:\n' >&2
+  printf '  1) sudo docker compose up -d && sudo docker compose run --rm migrate\n' >&2
+  printf '  2) sudo bash scripts/configure-api-token.sh   (در صورت نیاز به تغییر توکن)\n' >&2
+  printf '  3) sudo install -m 0755 scripts/nexora /usr/local/bin/nexora-reseller\n' >&2
+  printf '  4) sudo nexora-reseller --project-dir %q status\n' "$project_root" >&2
+  exit 1
+fi
 [[ "$compose_project_name" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || die 'نام پروژهٔ Compose باید با حروف کوچک لاتین، عدد، خط تیره یا زیرخط باشد.'
 if [[ -e /usr/local/bin/nexora-reseller || -L /usr/local/bin/nexora-reseller ]]; then
   cmp -s /usr/local/bin/nexora-reseller scripts/nexora || die 'فرمان /usr/local/bin/nexora-reseller از قبل وجود دارد؛ پیش از نصب آن را بررسی کنید.'
@@ -337,6 +345,9 @@ fi
 ok 'اتصال فقط‌خواندنی به سرویس API بالادستی تأیید شد.'
 
 step 8 'نصب ابزار مدیریت و تأیید واقعی گواهی HTTPS'
+install -d -m 0755 /etc/nexora-reseller
+printf '%s\n' "$project_root" >/etc/nexora-reseller/project-dir
+chmod 0644 /etc/nexora-reseller/project-dir
 if [[ ! -e /usr/local/bin/nexora-reseller && ! -L /usr/local/bin/nexora-reseller ]]; then
   install -m 0755 scripts/nexora /usr/local/bin/nexora-reseller
   ok 'ابزار مدیریت /usr/local/bin/nexora-reseller نصب شد.'

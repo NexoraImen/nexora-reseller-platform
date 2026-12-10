@@ -427,9 +427,56 @@ def test_readme_and_english_readme_reference_existing_visual_assets():
     for doc_name in ("README.md", "README_EN.md"):
         content = (ROOT / doc_name).read_text(encoding="utf-8")
         for asset in (
-            "docs/assets/reseller-banner.svg",
-            "docs/assets/reseller-showcase.svg",
-            "docs/assets/architecture-flow.svg",
+            "docs/assets/hero-banner.png",
+            "docs/assets/dashboard-showcase.png",
+            "docs/assets/architecture-diagram.png",
         ):
             assert asset in content, f"{doc_name} must reference {asset}"
             assert (ROOT / asset).is_file(), f"Missing visual asset: {asset}"
+
+
+def test_cli_reads_recorded_project_dir_config_for_git_clone_installs(project, mocked_commands, tmp_path):
+    cfg = tmp_path / "project-dir"
+    cfg.write_text(project.as_posix() + "\n", encoding="utf-8")
+    standalone_cli = tmp_path / "standalone-bin" / "nexora-reseller"
+    standalone_cli.parent.mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts/nexora", standalone_cli)
+
+    directory, log = mocked_commands
+    env = os.environ.copy()
+    for key in ("NEXORA_HOME", "NEXORA_RESELLER_HOME", "NEXORA_BACKUP_DIR"):
+        env.pop(key, None)
+    env.update(
+        PATH=str(directory) + os.pathsep + env.get("PATH", ""),
+        MOCK_DOCKER_LOG=log.as_posix(),
+        NO_COLOR="1",
+        TERM="dumb",
+        PYTHONIOENCODING="utf-8",
+        NEXORA_PROJECT_CONFIG=cfg.as_posix(),
+        NEXORA_TEST_BIN=(
+            f"/{directory.drive[0].lower()}{directory.as_posix()[2:]}"
+            if os.name == "nt"
+            else directory.as_posix()
+        ),
+    )
+    res = subprocess.run(
+        [
+            _bash(),
+            "--noprofile",
+            "--norc",
+            "-c",
+            'export PATH="$NEXORA_TEST_BIN:$PATH"; exec bash "$@"',
+            "fixture-cli",
+            standalone_cli.as_posix(),
+            "url",
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        timeout=20,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "https://panel.example.org/" in res.stdout

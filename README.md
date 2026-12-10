@@ -1,182 +1,241 @@
 <div align="center">
 
-<img src="docs/assets/reseller-banner.svg" width="100%" alt="Nexora Reseller Platform — پنل هوشمند مدیریت نمایندگی نکسورا" />
-
-<br />
-
-<a href="https://github.com/NexoraImen/nexora-reseller-platform/releases/latest"><img src="https://img.shields.io/github/v/release/NexoraImen/nexora-reseller-platform?style=for-the-badge&amp;label=Release&amp;color=7C6CF0&amp;labelColor=0B1020" alt="آخرین انتشار رسمی" /></a>
-<a href="https://github.com/NexoraImen/nexora-reseller-platform/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NexoraImen/nexora-reseller-platform/ci.yml?branch=main&amp;style=for-the-badge&amp;label=CI&amp;labelColor=0B1020" alt="وضعیت CI" /></a>
-<img src="https://img.shields.io/badge/Stack-Django%20%2B%20React%20%2B%20PG18-38BDF8?style=for-the-badge&amp;labelColor=0B1020" alt="تکنولوژی‌ها" />
-<a href="https://t.me/yanexoravpn"><img src="https://img.shields.io/badge/Channel-yanexoravpn-229ED9?style=for-the-badge&amp;logo=telegram&amp;logoColor=white&amp;labelColor=0B1020" alt="کانال تلگرام نکسورا" /></a>
-<a href="https://t.me/crm_nexoravpn"><img src="https://img.shields.io/badge/Support-crm__nexoravpn-E879A9?style=for-the-badge&amp;logo=telegram&amp;logoColor=white&amp;labelColor=0B1020" alt="پشتیبانی مشتریان" /></a>
+<img src="docs/assets/hero-banner.png" width="100%" alt="پنل هوشمند نمایندگی نکسورا — Nexora Reseller Platform" />
 
 <br /><br />
 
-**[🚀 نصب سریع](#نصب-سریع-با-یک-دستور)** ·
-**[✨ امکانات](#امکانات-کلیدی)** ·
-**[🖼 محیط پنل](#تصاویر-محیط-واقعی-پنل)** ·
-**[⚙️ مدیریت و CLI](#مدیریت-ساده-با-منوی-تعاملی-و-cli)** ·
-**[📚 مستندات](#فهرست-مستندات)** ·
+<a href="https://github.com/NexoraImen/nexora-reseller-platform/releases/latest"><img src="https://img.shields.io/github/v/release/NexoraImen/nexora-reseller-platform?style=for-the-badge&amp;label=Release&amp;color=0088FF&amp;labelColor=050914" alt="آخرین انتشار رسمی" /></a>
+<a href="https://github.com/NexoraImen/nexora-reseller-platform/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NexoraImen/nexora-reseller-platform/ci.yml?branch=main&amp;style=for-the-badge&amp;label=CI&amp;labelColor=050914" alt="وضعیت CI" /></a>
+<img src="https://img.shields.io/badge/Stack-Django%20%2B%20React%20%2B%20PG18-38BDF8?style=for-the-badge&amp;labelColor=050914" alt="تکنولوژی‌ها" />
+<a href="https://t.me/yanexoravpn"><img src="https://img.shields.io/badge/Channel-yanexoravpn-00A8FF?style=for-the-badge&amp;logo=telegram&amp;logoColor=white&amp;labelColor=050914" alt="کانال نکسورا" /></a>
+<a href="https://t.me/crm_nexoravpn"><img src="https://img.shields.io/badge/Support-crm__nexoravpn-0EA5E9?style=for-the-badge&amp;logo=telegram&amp;logoColor=white&amp;labelColor=050914" alt="پشتیبانی مشتریان" /></a>
+
+<br /><br />
+
+**[🚀 نصب سریع](#نصب-سریع)** &nbsp;·&nbsp;
+**[🛠 نصب دستی](#نصب-دستی-گامبهگام)** &nbsp;·&nbsp;
+**[✨ امکانات](#امکانات-پلتفرم)** &nbsp;·&nbsp;
+**[⚙️ مدیریت سرور](#مدیریت-روزانه-با-منوی-تعاملی)** &nbsp;·&nbsp;
+**[🚑 رفع خطاهای نصب](#رفع-سریع-مشکلات-رایج-نصب)** &nbsp;·&nbsp;
 **[🇬🇧 English](README_EN.md)**
 
-<br />
+<br /><br />
 
-<img src="docs/assets/reseller-showcase.svg" width="100%" alt="نمای کلی داشبورد، کیف پول دوطرفه، ۱۵ مجوز نماینده و ربات تلگرام در پنل نمایندگی نکسورا" />
+<img src="docs/assets/dashboard-showcase.png" width="100%" alt="نمای داشبورد فارسی، کیف پول دوطرفه، ۱۵ مجوز مستقل و پایش سرویس در پنل نمایندگی نکسورا" />
 
 </div>
 
-<div dir="rtl">
+<br />
 
----
+<div dir="rtl">
 
 ## نکسورا ریسلر چیست؟
 
-اگر فروشندهٔ اشتراک هستید و می‌خواهید به چند نماینده پنل مجزا بدهید — بدون اینکه مجبور شوید توکن اصلی سرویس را پخش کنید، حساب‌وکتاب دستی نگه دارید یا نگران دیده‌شدن مشتریان نماینده‌ها توسط یکدیگر باشید — **پنل نمایندگی نکسورا** دقیقاً برای همین ساخته شده است.
+**پنل نمایندگی نکسورا** یک پلتفرم کاملاً **خودمیزبان (Self-Hosted)**، فارسی و راست‌چین برای مدیریت نمایندگان، مشتریان، اشتراک‌ها و گردش مالی است که روی سرور، دامنه و حساب API اختصاصی خودتان نصب می‌شود.
 
-این پلتفرم کاملاً **مستقل و خودمیزبان (Self-Hosted)** روی VPS، دامنه و حساب API خودتان نصب می‌شود: هر نماینده پنل فارسی و راست‌چین، کیف پول با دفترکل دوطرفه، قیمت‌گذاری اختصاصی، ۱۵ مجوز قابل کنترل و ربات تلگرام مجزا دارد؛ در حالی که کل داده‌های هر نماینده در سطح پایگاه‌داده (`PostgreSQL 18 RLS`) ایزوله است.
-
----
-
-## نصب سریع با یک دستور
-
-روی یک VPS تازهٔ **Ubuntu (22.04 / 24.04)** یا **Debian (11 / 12)** با حداقل **۲ گیگابایت RAM**، **۵ گیگابایت دیسک آزاد** و دامنه‌ای که رکورد `A` آن به سرور شما اشاره می‌کند:
-
-</div>
-
-```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/NexoraImen/nexora-reseller-platform/main/install.sh | sudo bash
-```
-
-<div dir="rtl">
-
-### نصب فقط ۳ ورودی ساده می‌خواهد:
-
-| گام | چه می‌پرسد؟ | چه کاری خودکار انجام می‌شود؟ |
-|---|---|---|
-| **۱** | دامنهٔ عمومی پنل (مثلاً `panel.yourdomain.tld`) | تطبیق DNS با سرور، بررسی RAM، دیسک و آزادبودن پورت‌های `80` و `443` |
-| **۲** | نام کاربری مدیر (با Enter پیش‌فرض `admin`) و رمز مخفی | نصب Docker/Compose، تولید رازهای تصادفی `.env` با دسترسی `0600` و ساخت پایگاه‌داده |
-| **۳** | توکن API مجاز شما (ورودی مخفی) | بررسی فقط‌خواندنی اتصال، صدور گواهی رایگان **HTTPS** با Caddy و نصب ابزار `nexora-reseller` |
-
-بعد از اتمام نصب، هر وقت روی سرور خواستید به همه‌چیز دسترسی سریع داشته باشید کافی است بزنید:
-
-</div>
-
-```bash
-sudo nexora-reseller
-```
-
-<div dir="rtl">
-
-> منوی تعاملی فارسی باز می‌شود تا با یک کلید وضعیت پنل، نشانی، لاگ‌ها، ریستارت، بکاپ، تعویض توکن API یا گزارش تشخیصی را اجرا کنید.
-
-<details>
-<summary><b>📌 نکتهٔ مهم دربارهٔ نسخهٔ فعلی و نصب‌های قدیمی (برای مطالعه کلیک کنید)</b></summary>
+با این سامانه به هر نماینده یک پنل مستقل با **۱۵ مجوز قابل کنترل**، کیف پول دوطرفه بدون امکان برداشت منفی، قیمت‌گذاری اختصاصی و ربات تلگرام مجزا می‌دهید؛ در حالی که توکن اصلی سرویس هرگز در مرورگر یا در اختیار نمایندگان قرار نمی‌گیرد و داده‌های هر نماینده در سطح پایگاه‌داده (`PostgreSQL 18 RLS`) کاملاً از یکدیگر جداست.
 
 <br />
 
-- آخرین Release عمومی (`v0.1.2`) از مسیر قدیمی `/opt/nexora-panel` و فرمان `nexora` استفاده می‌کند. مسیر مستقل `/opt/nexora-reseller-platform` و فرمان `nexora-reseller` با منوی تعاملی در نسخهٔ جدید آماده شده‌اند و پس از انتشار Release بعدی از طریق فرمان `main` در دسترس خواهند بود.
-- اگر روی سرور شما از قبل نصبی در `/opt/nexora-panel` وجود دارد، نصب‌کنندهٔ جدید آن را دست‌نخورده نگه می‌دارد؛ پیش از نصب [راهنمای نصب‌های قبلی](docs/LEGACY_INSTALLATIONS.md) را بخوانید.
-- برای تنظیم نشانی سفارشی API یا نام پروژهٔ مجزای Compose (نصب‌های چندگانه): `sudo bash install.sh --domain panel.yourdomain.tld --project-name my-stack --api-base-url https://...`
-
-</details>
-
 ---
 
-## امکانات کلیدی
+<br />
 
-| بخش | قابلیت‌های پیاده‌سازی‌شده در پلتفرم |
+## پیش‌نیازهای سرور
+
+| مورد | حداقل نیاز |
 |---|---|
-| **👑 پنل مدیر سیستم** | ایجاد و مدیریت نمایندگان، کنترل **۱۵ مجوز مستقل** برای هر نماینده، تعیین سقف تعداد مشتری (`Quota`)، قیمت‌گذاری عمده (Wholesale)، بررسی حساب‌های مرکزی و گزارش ممیزی (`Audit Log`) |
-| **🤝 پنل اختصاصی نماینده** | رابط فارسی RTL با پوستهٔ روشن و تیره و چیدمان موبایل، جداسازی کامل داده در سطح PostgreSQL RLS، تعریف قیمت خرده (Retail) و مشاهدهٔ حاشیه سود |
-| **💳 کیف پول و دفترکل دوطرفه** | ثبت تغییرناپذیر تمام تراکنش‌ها (`Double-Entry`) بدون امکان برداشت منفی، رزرو خودکار اعتبار پیش از صدور اشتراک، آزادسازی خودکار در خطا و صف بررسی سفارش‌های مبهم |
-| **🧾 شارژ دستی کنترل‌شده** | ثبت درخواست شارژ توسط نماینده بدون افزایش خودکار موجودی؛ شارژ کیف پول فقط پس از بررسی و تأیید اتمی مدیر با ثبت سند متوازن |
-| **⚡ مدیریت مشتری و اشتراک** | صدور و تمدید اشتراک از مسیر سفارش امن، مشاهدهٔ حجم مصرفی، تاریخ انقضا و وضعیت سرویس بدون افشای توکن بالادستی در مرورگر |
-| **🤖 ربات تلگرام اختیاری** | ثبت توکن ربات اختصاصی هر نماینده با رمزگذاری **Fernet** سمت سرور، تولید QR و وب‌هوک HTTPS با هدر امنیتی تأییدشده |
+| **سیستم‌عامل** | Ubuntu 22.04 / 24.04 یا Debian 11 / 12 (معماری `amd64` یا `arm64`) |
+| **منابع سخت‌افزاری** | دست‌کم **۲ گیگابایت RAM** و **۵ گیگابایت** فضای آزاد دیسک |
+| **دامنه و DNS** | یک دامنهٔ عمومی که رکورد `A` آن به IP همین سرور متصل باشد |
+| **پورت‌های ورودی** | پورت‌های TCP `80` و `443` آزاد و در فایروال باز باشند (`443/udp` اختیاری) |
+| **دسترسی API** | توکن مجاز حساب فروشندهٔ بالادستی متعلق به خودتان |
+
+<br />
 
 ---
 
-## تصاویر محیط واقعی پنل
+<br />
 
-چهار تصویر زیر مستقیماً از محیط واقعی پروژه گرفته شده‌اند (مقادیر خصوصی پیش از انتشار پاک‌سازی شده‌اند):
+## نصب سریع
 
-<table>
-  <tr>
-    <td align="center" valign="top" width="50%">
-      <img src="docs/screenshots/reseller-permissions.png" width="380" alt="انتخاب ۱۵ مجوز مستقل نماینده در پنل نکسورا" />
-      <br /><sub><b>کنترل ۱۵ مجوز مستقل نماینده</b></sub>
-    </td>
-    <td align="center" valign="top" width="50%">
-      <img src="docs/screenshots/wallet-summary.png" width="520" alt="خلاصهٔ کیف پول و گردش مالی در پنل نکسورا" />
-      <br /><sub><b>خلاصهٔ کیف پول و گردش مالی</b></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" valign="top" width="50%">
-      <img src="docs/screenshots/service-fields.png" width="520" alt="مشخصات سرویس و اشتراک مشتری" />
-      <br /><sub><b>مشخصات سرویس و اشتراک مشتری</b></sub>
-    </td>
-    <td align="center" valign="top" width="50%">
-      <img src="docs/screenshots/recharge-request.png" width="520" alt="فرم ثبت و بررسی درخواست شارژ کیف پول" />
-      <br /><sub><b>فرم درخواست شارژ دستی کیف پول</b></sub>
-    </td>
-  </tr>
-</table>
+دو روش استاندارد برای نصب خودکار وجود دارد؛ هر دو روش **ویزارد تعاملی ۸ مرحله‌ای** را اجرا می‌کنند، فقط **۳ ورودی ساده** (دامنه، نام کاربری مدیر و توکن مخفی API) می‌گیرند و Docker، رازهای امن `.env`، پایگاه‌داده، گواهی **HTTPS رایگان** و ابزار `nexora-reseller` را خودکار آماده می‌کنند.
+
+### روش ۱ — نصب با یک دستور
+
+</div>
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/NexoraImen/nexora-reseller-platform/main/install.sh)
+```
+
+<div dir="rtl">
+
+### روش ۲ — نصب با `git clone`
+
+</div>
+
+```bash
+git clone https://github.com/NexoraImen/nexora-reseller-platform.git /opt/nexora-reseller-platform
+cd /opt/nexora-reseller-platform
+sudo bash install.sh
+```
+
+<div dir="rtl">
+
+> **همه‌چیز بعد از نصب در یک دستور:** هر زمان خواستید وضعیت، نشانی پنل، لاگ‌ها، بکاپ یا تعویض توکن را مدیریت کنید، کافی است در SSH بزنید:
+> ```bash
+> sudo nexora-reseller
+> ```
+
+<br />
 
 ---
+
+<br />
+
+## نصب دستی (گام‌به‌گام)
+
+اگر ترجیح می‌دهید هر مرحله را خودتان بدون ویزارد اجرا کنید یا روی سرور پیکربندی خاصی دارید، این مراحل دقیقاً همان معماری امن را می‌سازند:
+
+</div>
+
+```bash
+# ۱. دریافت کد در مسیر اختصاصی
+sudo git clone https://github.com/NexoraImen/nexora-reseller-platform.git /opt/nexora-reseller-platform
+cd /opt/nexora-reseller-platform
+
+# ۲. ساخت فایل .env با رازهای تصادفی و دسترسی محدود 0600 (توکن را در آرگومان ننویسید)
+read -r -s -p "توکن API بالادستی: " API_TOKEN && echo
+sudo NEXORA_INSTALLER_API_TOKEN="$API_TOKEN" \
+  python3 scripts/write-installer-env.py --initialize panel.yourdomain.tld
+unset API_TOKEN
+
+# ۳. ساخت imageها، راه‌اندازی پایگاه‌داده و اعمال migrationها
+sudo chmod +x deploy/postgres/01-create-roles.sh
+sudo docker compose build app web
+sudo docker compose up -d db
+sudo docker compose run --rm migrate
+
+# ۴. اجرای برنامه و وب‌سرور Caddy (صدور خودکار گواهی HTTPS)
+sudo docker compose up -d app web
+
+# ۵. ساخت حساب مدیر اولیه (رمز عبور حداقل ۱۲ نویسه)
+sudo docker compose exec -it app python manage.py bootstrap_admin admin
+
+# ۶. ثبت مسیر نصب و نصب دستور جهانی nexora-reseller
+sudo install -d -m 0755 /etc/nexora-reseller
+printf '/opt/nexora-reseller-platform\n' | sudo tee /etc/nexora-reseller/project-dir >/dev/null
+sudo install -m 0755 scripts/nexora /usr/local/bin/nexora-reseller
+
+# ۷. تأیید سلامت سرویس‌ها و گواهی HTTPS
+sudo nexora-reseller status
+```
+
+<div dir="rtl">
+
+<br />
+
+---
+
+<br />
+
+## امکانات پلتفرم
+
+| ماژول | توضیح قابلیت‌ها |
+|---|---|
+| **👑 کنترل کامل مدیر** | تعریف نمایندگان، کنترل **۱۵ مجوز مستقل**، سقف تعداد مشتری (`Quota`)، قیمت‌گذاری عمده، بررسی حساب‌های مرکزی و گزارش ممیزی (`Audit Log`) |
+| **🤝 پنل اختصاصی نماینده** | رابط فارسی RTL با پوستهٔ روشن و تیره، سازگار با موبایل، قیمت‌گذاری خرده (Retail)، مشاهدهٔ حاشیه سود و ایزوله‌سازی کامل داده (`RLS`) |
+| **💳 دفترکل مالی دوطرفه** | ثبت تغییرناپذیر تمام تراکنش‌ها (`Double-Entry`) بدون امکان برداشت منفی، رزرو اعتبار پیش از صدور و آزادسازی خودکار در خطا |
+| **🧾 شارژ دستی ایمن** | ثبت درخواست شارژ توسط نماینده بدون افزایش خودکار موجودی؛ واریز به کیف پول تنها پس از بررسی و تأیید اتمی مدیر |
+| **⚡ صدور و پایش اشتراک** | صدور و تمدید از مسیر سفارش امن، نمایش حجم مصرفی، اعتبار باقی‌مانده و وضعیت سرویس بدون افشای توکن در مرورگر |
+| **🤖 ربات تلگرام اختصاصی** | قابلیت اختیاری اتصال ربات هر نماینده با رمزگذاری **Fernet** سمت سرور، تولید QR و وب‌هوک تأییدشدهٔ HTTPS |
+
+<br />
+
+---
+
+<br />
 
 ## معماری امن و ایزوله
 
+<br />
+
 <p align="center">
-  <img src="docs/assets/architecture-flow.svg" width="100%" alt="معماری استقرار Docker Compose، Caddy HTTPS، Django DRF، React و PostgreSQL 18 RLS" />
+  <img src="docs/assets/architecture-diagram.png" width="100%" alt="معماری امن Docker Compose، Caddy Auto-HTTPS، Django DRF، React و PostgreSQL 18 RLS" />
 </p>
 
-- **پایگاه‌دادهٔ خصوصی (`internal: true`):** PostgreSQL 18 روی اینترنت باز نمی‌شود و با ۴ نقش تفکیک‌شده (`bootstrap`، `owner`، `runtime`، `control`) کار می‌کند.
-- **رازهای سمت سرور:** توکن API بالادستی، کلید Django و توکن ربات‌ها هرگز به کد مرورگر یا خروجی عیب‌یابی ارسال نمی‌شوند.
-- **نصب ایمن بدون دست‌کاری سیستم:** نصب‌کننده قوانین UFW یا SSH را خودکار تغییر نمی‌دهد و سرویس‌های دیگر سرور را متوقف نمی‌کند.
+<br />
 
 ---
 
-## مدیریت ساده با منوی تعاملی و CLI
+<br />
 
-برای بازکردن **منوی تعاملی فارسی** در SSH کافی است بنویسید: `sudo nexora-reseller` — یا هر دستور را مستقیم اجرا کنید:
+## مدیریت روزانه با منوی تعاملی
+
+اجرای `sudo nexora-reseller` در ترمینال **منوی تعاملی فارسی** را باز می‌کند؛ همچنین همهٔ دستورها مستقیم در دسترس‌اند:
 
 | دستور | عملکرد |
 |---|---|
-| `sudo nexora-reseller` | بازکردن منوی تعاملی فارسی با دسترسی سریع به تمام عملیات روزانه |
+| `sudo nexora-reseller` | بازکردن منوی تعاملی فارسی با دسترسی سریع به تمام عملیات |
 | `sudo nexora-reseller status` | وضعیت کانتینرها و بررسی واقعی آمادگی و گواهی HTTPS |
-| `sudo nexora-reseller url` | چاپ نشانی HTTPS پنل |
+| `sudo nexora-reseller url` | نمایش نشانی HTTPS پنل |
 | `sudo nexora-reseller logs [app\|web\|db]` | مشاهدهٔ ۱۰۰ خط آخر لاگ سرویس‌ها |
 | `sudo nexora-reseller restart` | راه‌اندازی مجدد برنامه و وب‌سرور |
-| `sudo nexora-reseller backup` | تهیهٔ dump پایگاه‌داده (دسترسی `0600`) و اعتبارسنجی ساختار آن |
-| `sudo nexora-reseller restore <file>` | بازیابی امن پایگاه‌داده با تأیید صریح و پشتیبان ایمنی خودکار پیش از بازیابی |
-| `sudo nexora-reseller doctor` | گزارش تشخیصی پاک‌سازی‌شده (بدون افشای `.env`، رمز یا توکن) |
-| `sudo bash scripts/configure-api-token.sh` | تعویض امن توکن یا نشانی API بالادستی بدون تغییر رازهای دیگر |
+| `sudo nexora-reseller backup` | تهیهٔ dump پایگاه‌داده (`0600`) و بررسی سلامت ساختار آن |
+| `sudo nexora-reseller restore <file>` | بازیابی امن با تأیید صریح و تهیهٔ بکاپ ایمنی خودکار قبل از بازگردانی |
+| `sudo nexora-reseller doctor` | گزارش تشخیصی پاک‌سازی‌شده (بدون چاپ `.env`، رمز یا توکن) |
+| `sudo bash scripts/configure-api-token.sh` | تعویض امن توکن یا نشانی API بالادستی بدون دست‌زدن به سایر رازها |
+
+<br />
 
 ---
 
-## فهرست مستندات
+<br />
 
-| راهنما | مناسب برای |
+## رفع سریع مشکلات رایج نصب
+
+| خطا یا نشانه | علت دقیق و راه‌حل فوری |
 |---|---|
-| **[📘 راهنمای نصب مرحله‌به‌مرحله](docs/INSTALLATION.md)** | پیش‌نیازهای VPS، تنظیم DNS، فایروال، ویزارد نصب و صدور گواهی HTTPS |
-| **[🧭 راهنمای اپراتور پس از نصب](docs/OPERATOR_GUIDE.md)** | ساخت نماینده، ۱۵ مجوز، قیمت‌گذاری عمده/خرده، کیف پول، شارژ دستی و ربات تلگرام |
-| **[🛠️ مدیریت، بکاپ، بازیابی و ارتقا](docs/OPERATIONS.md)** | کار با `nexora-reseller`، بکاپ و ریستور، رویهٔ امن به‌روزرسانی و عیب‌یابی |
-| **[🔀 راهنمای نصب‌های قبلی](docs/LEGACY_INSTALLATIONS.md)** | تشخیص نصب `/opt/nexora-panel` و جلوگیری از تداخل با سایر محصولات نکسورا |
-| **[🇬🇧 English Documentation](README_EN.md)** | معرفی کامل انگلیسی، پیش‌نیازها و دستورهای نصب و مدیریت |
+| `An installation directory already exists at /opt/nexora-panel` | روی سرور از قبل پوشهٔ `/opt/nexora-panel` وجود دارد. نسخهٔ جدید به‌جای تداخل، در `/opt/nexora-reseller-platform` نصب می‌شود؛ از **روش ۲ (`git clone`)** استفاده کنید یا گزینهٔ `--allow-coexist` بدهید و پورت‌های `80/443` را بررسی نمایید. |
+| `sudo: nexora-reseller: command not found` | نصب قبلی کامل نشده یا از نسخهٔ قدیمی بوده است. اگر پوشهٔ پروژه آماده است بزنید:<br />`sudo install -m 0755 /opt/nexora-reseller-platform/scripts/nexora /usr/local/bin/nexora-reseller` |
+| خطای اشغال‌بودن پورت `80` یا `443` | سرویس دیگری (مثل Nginx یا Apache) روی این پورت‌ها فعال است. با `sudo ss -ltnp 'sport = :80 or sport = :443'` آن را بررسی کنید؛ نصب‌کننده هیچ سرویس دیگری را متوقف نمی‌کند. |
+| گواهی HTTPS صادر نمی‌شود | رکورد `A` دامنه را با IP سرور تطبیق دهید، در فایروال ابری و UFW پورت‌های TCP `80` و `443` را باز کنید و `sudo nexora-reseller logs web` را ببینید. |
+| خطای تأیید اتصال API | توکن یا دسترسی شبکهٔ خروجی سرور مشکل دارد؛ بدون حذف فایل‌ها بزنید:<br />`cd /opt/nexora-reseller-platform && sudo bash scripts/configure-api-token.sh` |
+
+<br />
 
 ---
+
+<br />
+
+## مستندات کامل
+
+| راهنما | محتوا |
+|---|---|
+| **[📘 راهنمای نصب و TLS](docs/INSTALLATION.md)** | جزئیات DNS، فایروال، گواهی HTTPS، پراکسی Cloudflare و گزینه‌های پیشرفته |
+| **[🧭 راهنمای اپراتور](docs/OPERATOR_GUIDE.md)** | ساخت نماینده، ۱۵ مجوز، قیمت‌گذاری عمده/خرده، کیف پول، شارژ دستی و ربات تلگرام |
+| **[🛠️ مدیریت، بکاپ و بازیابی](docs/OPERATIONS.md)** | دستورهای CLI، بکاپ‌گیری، بازیابی ایمن، رویهٔ ارتقا و نگهداری سرور |
+| **[🔀 نصب‌های قدیمی](docs/LEGACY_INSTALLATIONS.md)** | تشخیص و مدیریت ایمن سرورهایی که از قبل `/opt/nexora-panel` دارند |
+
+<br />
+
+---
+
+<br />
 
 ## امنیت، پشتیبانی و مجوز
 
-- **بکاپ کامل = پایگاه‌داده + `.env`:** فایل `/opt/nexora-reseller-platform/.env` حاوی `DJANGO_SECRET_KEY` (لازم برای رمزگشایی توکن ربات‌ها) است؛ آن را جداگانه و رمزگذاری‌شده خارج از VPS نگه دارید.
-- **پشتیبانی:** [پشتیبانی تلگرام](https://t.me/crm_nexoravpn) · [کانال رسمی نکسورا](https://t.me/yanexoravpn) · [گزارش مشکل در گیت‌هاب](https://github.com/NexoraImen/nexora-reseller-platform/issues)
-  *(پیش از ارسال گزارش، فقط خروجی پاک‌سازی‌شدهٔ `sudo nexora-reseller check` را بررسی و ارسال کنید؛ هرگز `.env`، توکن یا dump خام نفرستید.)*
+- **پشتیبان‌گیری امن:** فایل `/opt/nexora-reseller-platform/.env` حاوی `DJANGO_SECRET_KEY` است و برای بازیابی کامل (به‌ویژه توکن‌های رمزگذاری‌شدهٔ ربات) ضروری است؛ آن را جداگانه و رمزگذاری‌شده خارج از VPS نگه دارید.
+- **ارتباط و پشتیبانی:** [پشتیبانی تلگرام](https://t.me/crm_nexoravpn) · [کانال رسمی نکسورا](https://t.me/yanexoravpn) · [گزارش مشکل در گیت‌هاب](https://github.com/NexoraImen/nexora-reseller-platform/issues)
 - **مجوز:** شرایط توزیع و استفادهٔ تجاری تابع تصمیم مالک مخزن است (در حال حاضر فایل `LICENSE` تعریف نشده است).
 
 </div>
 
+<br />
+
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&amp;color=0:38BDF8,50:7C6CF0,100:070A14&amp;height=72&amp;section=footer" width="100%" alt="" />
+<img src="https://capsule-render.vercel.app/api?type=waving&amp;color=0:040710,50:0088FF,100:38BDF8&amp;height=72&amp;section=footer" width="100%" alt="" />
 
 </div>
