@@ -105,7 +105,7 @@ function StatCard({
   const reducedMotion = useReducedMotion();
   return (
     <m.article
-      className={`metric-card stat-surface flex h-full min-h-[144px] min-w-0 flex-col gap-2 rounded-panel border p-4 transition-colors duration-150 hover:border-border-strong sm:p-4.5 ${
+      className={`metric-card stat-surface flex h-full min-h-[144px] min-w-0 overflow-hidden flex-col gap-2 rounded-panel border p-4 transition-colors duration-150 hover:border-border-strong sm:p-4.5 ${
         unavailable
           ? "unavailable border-dashed border-border-strong bg-surface-tertiary"
           : "border-border bg-surface"
@@ -143,7 +143,7 @@ function StatCard({
           </strong>
         </div>
       ) : (
-        <strong className="text-[28px] leading-[1.2] font-bold tracking-tight text-foreground tabular-nums sm:text-[30px]">
+        <strong className="max-w-full truncate text-[20px] leading-tight font-bold tracking-tight text-foreground tabular-nums sm:text-[26px] xl:text-[30px]">
           {typeof value === "number" ? <NumberTicker value={value} /> : value}
         </strong>
       )}
@@ -178,10 +178,18 @@ function GrowthChart({
 }) {
   const gradientId = useId();
   const reducedMotion = useReducedMotion();
-  const [selected, setSelected] = useState(data.growth.length - 1);
+  const [selected, setSelected] = useState(Math.max(0, data.growth.length - 1));
   const [tooltip, setTooltip] = useState(false);
   const [chartMode, setChartMode] = useState<"line" | "bars">("line");
   const [modeChanged, setModeChanged] = useState(false);
+
+  useEffect(() => {
+    setSelected((prev) =>
+      data.growth.length > 0
+        ? Math.max(0, Math.min(prev, data.growth.length - 1))
+        : 0,
+    );
+  }, [data.growth.length]);
 
   useEffect(() => {
     if (!tooltip) return;
@@ -193,33 +201,38 @@ function GrowthChart({
   }, [tooltip]);
 
   const points = data.growth;
-  const day = points[selected];
+  const maxIndex = Math.max(0, points.length - 1);
+  const safeSelected = points.length > 0 ? Math.max(0, Math.min(selected, maxIndex)) : 0;
+  const day = points[safeSelected];
   const total = points.reduce(
     (sum, point) => sum + point.customers + (point.resellers ?? 0),
     0,
   );
-  const ceiling =
-    Math.max(
-      1,
-      Math.ceil(
-        Math.max(
-          ...points.map((point) =>
-            Math.max(point.customers, point.resellers ?? 0),
-          ),
-        ) / 4,
-      ),
-    ) * 4;
+  const maxPointValue = points.length
+    ? Math.max(
+        ...points.map((point) =>
+          Math.max(point.customers, point.resellers ?? 0),
+        ),
+      )
+    : 0;
+  const ceiling = Math.max(1, Math.ceil(maxPointValue / 4)) * 4;
   const barCeiling = Math.max(
     ceiling,
     ...points.map((point) => point.customers + (admin ? (point.resellers ?? 0) : 0)),
   );
-  const x = (index: number) => (index / (points.length - 1)) * 640;
+  const xSpan = Math.max(1, points.length - 1);
+  const x = (index: number) => (index / xSpan) * 640;
   const y = (value: number) => 200 - (value / ceiling) * 184;
   const line = (key: "customers" | "resellers") =>
     points.map((point, index) => `${x(index)},${y(point[key] ?? 0)}`).join(" ");
-  const valueText = `${fullDate.format(asDate(day.date))}، ${digits(day.customers)} مشتری${
-    admin ? `، ${digits(day.resellers ?? 0)} نماینده` : ""
-  }`;
+  const valueText = day
+    ? `${fullDate.format(asDate(day.date))}، ${digits(day.customers)} مشتری${
+        admin ? `، ${digits(day.resellers ?? 0)} نماینده` : ""
+      }`
+    : "";
+  const axisTickIndices = points.length
+    ? Array.from(new Set([0, Math.floor(maxIndex / 2), maxIndex]))
+    : [];
 
   return (
     <>
@@ -261,7 +274,7 @@ function GrowthChart({
         )}
       </div>
 
-      {total === 0 ? (
+      {total === 0 || !day ? (
         <div className="chart-empty grid min-h-[210px] content-center justify-items-center rounded-control border border-dashed border-border-strong bg-surface-tertiary p-6 text-center text-muted">
           <Users size={26} className="mb-2.5 text-accent-ink" aria-hidden="true" />
           <strong className="text-sm font-semibold text-foreground">
@@ -298,14 +311,18 @@ function GrowthChart({
               className="plot-body relative min-w-0"
               onPointerMove={(event) => {
                 const box = event.currentTarget.getBoundingClientRect();
+                if (points.length <= 1 || box.width <= 0) {
+                  setSelected(0);
+                  setTooltip(true);
+                  return;
+                }
                 setSelected(
                   Math.max(
                     0,
                     Math.min(
-                      points.length - 1,
+                      maxIndex,
                       Math.round(
-                        ((event.clientX - box.left) / box.width) *
-                          (points.length - 1),
+                        ((event.clientX - box.left) / box.width) * maxIndex,
                       ),
                     ),
                   ),
@@ -356,7 +373,7 @@ function GrowthChart({
                     points={`0,200 ${line("customers")} 640,200`}
                   />
                   <m.polyline
-                    className="plot-line customers-line"
+                    className="plot-line customers customers-line"
                     points={line("customers")}
                     initial={reducedMotion ? false : { pathLength: 0 }}
                     animate={{ pathLength: 1 }}
@@ -367,7 +384,7 @@ function GrowthChart({
                   />
                   {admin && (
                     <m.polyline
-                      className="plot-line resellers-line"
+                      className="plot-line resellers resellers-line"
                       points={line("resellers")}
                       initial={reducedMotion ? false : { opacity: 0 }}
                       animate={{ opacity: 1 }}
@@ -381,20 +398,20 @@ function GrowthChart({
                 </m.g>
                 <line
                   className="plot-guide"
-                  x1={x(selected)}
-                  x2={x(selected)}
+                  x1={x(safeSelected)}
+                  x2={x(safeSelected)}
                   y1="16"
                   y2="200"
                 />
                 <circle
                   className="plot-point-halo"
-                  cx={x(selected)}
+                  cx={x(safeSelected)}
                   cy={y(day.customers)}
                   r="9"
                 />
                 <circle
                   className="plot-point"
-                  cx={x(selected)}
+                  cx={x(safeSelected)}
                   cy={y(day.customers)}
                   r="4"
                 />
@@ -414,7 +431,7 @@ function GrowthChart({
                       x: "-50%",
                       left: `${Math.max(
                         25,
-                        Math.min(75, (selected / (points.length - 1)) * 100),
+                        Math.min(75, (safeSelected / xSpan) * 100),
                       )}%`,
                     }}
                   >
@@ -433,11 +450,7 @@ function GrowthChart({
                 className="plot-x mt-2.5 flex justify-between gap-2 text-xs text-muted"
                 aria-hidden="true"
               >
-                {[
-                  0,
-                  Math.floor((points.length - 1) / 2),
-                  points.length - 1,
-                ].map((index) => (
+                {axisTickIndices.map((index) => (
                   <span key={index}>
                     {shortDate.format(asDate(points[index].date))}
                   </span>
@@ -467,7 +480,7 @@ function GrowthChart({
                         : 2;
                     const resellerShare =
                       totalDay > 0 ? Math.round((resellers / totalDay) * 100) : 0;
-                    const active = index === selected;
+                    const active = index === safeSelected;
                     return (
                       <button
                         key={point.date}
@@ -514,11 +527,7 @@ function GrowthChart({
                   className="plot-x mt-2.5 flex justify-between gap-2 text-xs text-muted"
                   aria-hidden="true"
                 >
-                  {[
-                    0,
-                    Math.floor((points.length - 1) / 2),
-                    points.length - 1,
-                  ].map((index) => (
+                  {axisTickIndices.map((index) => (
                     <span key={index}>
                       {shortDate.format(asDate(points[index].date))}
                     </span>
@@ -535,8 +544,8 @@ function GrowthChart({
               dir="ltr"
               aria-label="روز نمودار"
               min="0"
-              max={points.length - 1}
-              value={selected}
+              max={maxIndex}
+              value={safeSelected}
               aria-valuetext={valueText}
               aria-describedby="chart-selection"
               onChange={(event) => setSelected(Number(event.target.value))}
@@ -609,7 +618,6 @@ export function Overview({
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
-    setData(null);
     setError("");
     api<{ data: DashboardData }>(
       `/dashboard?days=${days}`,
@@ -765,20 +773,30 @@ export function Overview({
     {
       label: "اطلاعات محلی",
       icon: <Users size={16} aria-hidden="true" />,
-      status: loading ? "در حال دریافت…" : data ? "دریافت شد" : "دریافت نشد",
-      tone: data ? "ready" : "neutral",
-      nodeClass: data
+      status: loading ? "در حال دریافت…" : error ? "دریافت نشد" : data ? "دریافت شد" : "دریافت نشد",
+      tone: !error && data ? "ready" : "neutral",
+      nodeClass: !error && data
         ? "border-success-border bg-success-soft text-success"
         : "border-border-strong bg-surface-secondary text-muted",
     },
     {
       label: "اتصال سرور مرکزی",
       icon: <ShieldCheck size={16} aria-hidden="true" />,
-      status: data?.connectix.available ? "متصل" : "در انتظار پیکربندی",
-      tone: data?.connectix.available ? "ready" : "pending",
+      status: data?.connectix.available
+        ? "متصل"
+        : data?.connectix.reason === "connection_failed"
+          ? "خطای اتصال"
+          : "در انتظار پیکربندی",
+      tone: data?.connectix.available
+        ? "ready"
+        : data?.connectix.reason === "connection_failed"
+          ? "error"
+          : "pending",
       nodeClass: data?.connectix.available
         ? "border-success-border bg-success-soft text-success"
-        : "border-warning-border bg-warning-soft text-warning",
+        : data?.connectix.reason === "connection_failed"
+          ? "border-danger-border bg-danger-soft text-danger"
+          : "border-warning-border bg-warning-soft text-warning",
     },
     {
       label: "ربات تلگرام",
@@ -907,7 +925,7 @@ export function Overview({
             key={index}
           >
             <AnimatePresence initial={false}>
-              {loading ? (
+              {loading && !data ? (
                 <m.div
                   key="skeleton"
                   className="metric-card skeleton col-start-1 row-start-1 flex h-full min-h-[144px] min-w-0 flex-col justify-between gap-2 rounded-panel border border-border bg-surface p-4 sm:p-4.5"
@@ -1063,9 +1081,11 @@ export function Overview({
                   className={`status-value inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] font-medium ${
                     station.tone === "ready"
                       ? "ready bg-success-soft text-success"
-                      : station.tone === "pending"
-                        ? "pending bg-warning-soft text-warning"
-                        : "neutral bg-surface-secondary text-muted"
+                      : station.tone === "error"
+                        ? "bg-danger-soft text-danger"
+                        : station.tone === "pending"
+                          ? "pending bg-warning-soft text-warning"
+                          : "neutral bg-surface-secondary text-muted"
                   }`}
                 >
                   {station.tone === "ready" && <StatusPulse active={Boolean(data)} />}
@@ -1128,7 +1148,7 @@ export function Overview({
           </header>
 
           <AnimatePresence initial={false}>
-            {loading ? (
+            {loading && !data ? (
               <m.div
                 key="records-loading"
                 className="chart-loading skeleton flex min-h-[180px] flex-col justify-evenly gap-4"
@@ -1145,6 +1165,7 @@ export function Overview({
             ) : data?.recent_records.length ? (
               <m.div
                 key="records-table"
+                className="recent-table-scroll overflow-x-auto"
                 initial={reducedMotion ? false : { opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -1165,14 +1186,14 @@ export function Overview({
                     {data.recent_records.map((item) => (
                       <tr key={item.id}>
                         <td>
-                          <span className="record-name flex items-center gap-3 font-medium">
+                          <span className="record-name flex min-w-0 items-center gap-3 font-medium">
                             <span
                               className="record-avatar grid size-8 shrink-0 place-items-center rounded-md border border-accent-border bg-accent-soft text-xs font-bold text-accent-ink"
                               aria-hidden="true"
                             >
                               {item.name.charAt(0)}
                             </span>
-                            <bdi>{item.name}</bdi>
+                            <bdi className="truncate">{item.name}</bdi>
                           </span>
                         </td>
                         <td>
@@ -1180,7 +1201,7 @@ export function Overview({
                             وضعیت
                           </span>
                           <span className={`badge ${item.status}`}>
-                            {statusLabel[item.status]}
+                            {statusLabel[item.status] ?? item.status}
                           </span>
                         </td>
                         {admin && (

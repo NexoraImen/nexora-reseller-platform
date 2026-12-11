@@ -1234,6 +1234,8 @@ def get_admin_plans_overview():
         row["assigned_reseller_ids"] = [a["reseller_id"] for a in assigned]
         row["default_wholesale_price_toman"] = rule.default_wholesale_price_toman if rule else None
         row["is_archived"] = bool((meta or {}).get("is_archived", False))
+        row["is_displayed_in_panel"] = bool((meta or raw).get("is_displayed_in_panel", True))
+        row["is_displayed_in_robot"] = bool((meta or raw).get("is_displayed_in_robot", True))
         row["clients_count"] = cx._as_int((meta or {}).get("clients_count"))
         rows.append(row)
 
@@ -1300,7 +1302,7 @@ def save_admin_plan_rule(actor, plan_id, data):
             note=f"به‌روزرسانی قانون طرح ({rule.category_name or 'عمومی'})",
         )
 
-        if "assigned_reseller_ids" in data:
+        if "assigned_reseller_ids" in data and rule.restricted_to_assigned:
             target_ids = {str(uid) for uid in data["assigned_reseller_ids"]}
             base_wholesale = (
                 rule.default_wholesale_price_toman
@@ -1439,7 +1441,7 @@ def enrich_customer_service_details(customer: Customer, *, using="default"):
 
 
 def update_customer_service(user, customer_id, data):
-    tenant = require_permission(user, "subscriptions.manage", lock=True)
+    tenant = require_permission(user, "subscriptions.manage", lock=False)
     customer = Customer.objects.get(pk=customer_id, reseller=tenant)
     if not customer.connectix_client_id:
         raise ValidationError({"service": "این مشتری هنوز به اکانت سرویس متصل نیست."})

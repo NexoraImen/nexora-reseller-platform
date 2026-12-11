@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { AnimatePresence } from "motion/react";
 import { ArrowDownLeft, ArrowUpRight, Plus, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import {
@@ -16,7 +16,6 @@ import { AnimatedTabs, MotionButton, NumberTicker } from "./motion-ui";
 import { errorText, Field, Modal } from "./shared-ui";
 import RechargePanel from "./recharge";
 import {
-  AdornedInput,
   EmptyState,
   FormSection,
   MoneyInput,
@@ -63,9 +62,17 @@ function AdjustModal({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const numeric = Number(normalizeDigits(amount).replace(/[,_\s]/g, ""));
-    if (!Number.isInteger(numeric) || numeric < 1) {
-      setError("مبلغ باید یک عدد صحیح مثبت به تومان باشد.");
+    const numeric = Number(normalizeDigits(amount).replace(/[,٬_\s]/g, ""));
+    if (!Number.isSafeInteger(numeric) || numeric < 1 || numeric > 10_000_000_000) {
+      setError("مبلغ باید یک عدد صحیح بین ۱ تا ۱۰ میلیارد تومان باشد.");
+      return;
+    }
+    if (reason.trim().length < 2) {
+      setError("شرح سند باید حداقل ۲ نویسه باشد.");
+      return;
+    }
+    if (reference.trim().length < 2) {
+      setError("شناسهٔ مرجع یکتا باید حداقل ۲ نویسه باشد.");
       return;
     }
     setBusy(true);
@@ -170,7 +177,7 @@ function AdjustModal({
             disabled={busy}
             type="submit"
           >
-            {direction === "credit" ? "ثبت شارژ" : "ثبت کسر"}
+            {busy ? "در حال ثبت…" : direction === "credit" ? "ثبت شارژ" : "ثبت کسر"}
           </button>
           <button
             className="secondary"
@@ -226,6 +233,10 @@ export default function WalletPage({ me }: { me: Me }) {
   const availableAmount = admin ? (summary?.total_available ?? 0) : (summary?.available ?? 0);
   const heldAmount = admin ? (summary?.total_held ?? 0) : (summary?.held ?? 0);
   const journals = admin ? (adminData?.journals ?? []) : (resellerData?.journals ?? []);
+  const resellerNames = useMemo(
+    () => new Map((adminData?.resellers ?? []).map((r) => [r.reseller_id, r.name])),
+    [adminData?.resellers],
+  );
 
   return (
     <section className="mx-auto min-w-0 max-w-[1280px]" aria-label="کیف پول و دفترکل">
@@ -372,12 +383,21 @@ export default function WalletPage({ me }: { me: Me }) {
               </table>
             </div>
           ) : (
-            <p className="m-0 text-xs text-muted">هنوز نماینده‌ای ثبت نشده است.</p>
+            <EmptyState
+              icon={<Wallet size={24} aria-hidden="true" />}
+              title="هنوز نماینده‌ای ثبت نشده است"
+              description="پس از ثبت نماینده، موجودی کیف پول هر نماینده اینجا نمایش داده می‌شود."
+            />
           )}
         </section>
       )}
 
-      <RechargePanel admin={admin} canRequest={me.reseller?.permissions.includes("wallet.recharge") ?? false} onChange={() => setRevision((v) => v + 1)} />
+      <RechargePanel
+        admin={admin}
+        canRequest={me.reseller?.permissions.includes("wallet.recharge") ?? false}
+        refreshKey={revision}
+        onChange={() => setRevision((v) => v + 1)}
+      />
 
       <section className="panel" aria-label="دفترکل تراکنش‌ها">
         <header className="mb-4">
@@ -390,12 +410,13 @@ export default function WalletPage({ me }: { me: Me }) {
         </header>
 
         {loading ? (
-          <p className="m-0 py-4 text-sm text-muted">در حال دریافت…</p>
+          <SkeletonRows rows={4} />
         ) : journals.length ? (
           <div className="table-scroll overflow-x-auto">
             <table className="w-full border-collapse text-start text-[13px]">
               <thead>
                 <tr>
+                  {admin && <th>نماینده</th>}
                   <th>نوع سند</th>
                   <th>مبلغ</th>
                   <th>شناسهٔ مرجع</th>
@@ -406,6 +427,12 @@ export default function WalletPage({ me }: { me: Me }) {
               <tbody>
                 {journals.map((item) => (
                   <tr key={item.id}>
+                    {admin && (
+                      <td className="font-medium text-foreground">
+                        <span className="mobile-label" aria-hidden="true">نماینده</span>
+                        {resellerNames.get(item.reseller_id) ?? "—"}
+                      </td>
+                    )}
                     <td>
                       <span className="mobile-label" aria-hidden="true">نوع</span>
                       <span
@@ -446,7 +473,11 @@ export default function WalletPage({ me }: { me: Me }) {
             </table>
           </div>
         ) : (
-          <p className="m-0 py-4 text-xs text-muted">هنوز سندی در دفترکل ثبت نشده است.</p>
+          <EmptyState
+            icon={<Wallet size={24} aria-hidden="true" />}
+            title="هنوز سندی در دفترکل ثبت نشده است"
+            description="با شارژ کیف پول یا ثبت سفارش، اسناد دوطرفه اینجا درج می‌شوند."
+          />
         )}
       </section>
 

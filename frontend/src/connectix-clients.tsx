@@ -11,6 +11,7 @@ import { AnimatedSelect } from "./animated-select";
 import { MotionButton } from "./motion-ui";
 import { errorText, Field, Modal } from "./shared-ui";
 import {
+  ConfirmDialog,
   EmptyState,
   PaginationBar,
   SkeletonRows,
@@ -44,6 +45,12 @@ function LinkClientModal({
   const [customerName, setCustomerName] = useState(client.name || client.username);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!resellerId && resellers.length > 0) {
+      setResellerId(resellers[0].id);
+    }
+  }, [resellers, resellerId]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -138,15 +145,19 @@ export default function ConnectixClientsPage() {
   const [message, setMessage] = useState("");
   const [revision, setRevision] = useState(0);
   const [linking, setLinking] = useState<ConnectixUpstreamClient | null>(null);
+  const [unlinking, setUnlinking] = useState<ConnectixUpstreamClient | null>(null);
   const [busyUnlink, setBusyUnlink] = useState(false);
+  const [unlinkError, setUnlinkError] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
     api<{ data: Reseller[] }>("/admin/resellers?per_page=100", "GET", undefined, controller.signal)
       .then((res) => setResellers(res.data))
-      .catch(() => {});
+      .catch((err) => {
+        if (err.name !== "AbortError") setError(errorText(err));
+      });
     return () => controller.abort();
-  }, []);
+  }, [revision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -172,15 +183,18 @@ export default function ConnectixClientsPage() {
     if (!client.mapping) return;
     setBusyUnlink(true);
     setError("");
+    setUnlinkError("");
+    setMessage("");
     try {
       await api("/admin/connectix/clients/unlink", "POST", {
         customer_id: client.mapping.customer_id,
         expected_version: client.mapping.version,
       });
+      setUnlinking(null);
       setMessage(`اتصال «${client.username}» از نماینده جدا شد.`);
       setRevision((v) => v + 1);
     } catch (err) {
-      setError(errorText(err));
+      setUnlinkError(errorText(err));
     } finally {
       setBusyUnlink(false);
     }
@@ -251,6 +265,7 @@ export default function ConnectixClientsPage() {
             <input
               type="search"
               value={draft}
+              maxLength={120}
               onChange={(e) => setDraft(e.target.value)}
               placeholder="جست‌وجوی نام کاربری یا نام مشتری…"
             />
@@ -276,6 +291,17 @@ export default function ConnectixClientsPage() {
 
         {loading ? (
           <SkeletonRows rows={5} />
+        ) : error ? (
+          <EmptyState
+            icon={<ShieldAlert size={26} className="text-danger" aria-hidden="true" />}
+            title="دریافت فهرست اکانت‌ها ناموفق بود"
+            description={error}
+            action={
+              <MotionButton className="secondary" onClick={() => setRevision((v) => v + 1)}>
+                تلاش دوباره
+              </MotionButton>
+            }
+          />
         ) : !result?.meta.available ? (
           <EmptyState
             icon={<ShieldAlert size={26} className="text-warning" aria-hidden="true" />}
@@ -304,17 +330,19 @@ export default function ConnectixClientsPage() {
                     <tr key={row.id}>
                       <td className="font-medium text-foreground">
                         <span className="mobile-label" aria-hidden="true">کاربر</span>
-                        <bdi dir="ltr">{row.username}</bdi>
-                        {row.name && (
-                          <span className="mt-0.5 block text-xs font-normal text-muted">
-                            {row.name}
-                          </span>
-                        )}
+                        <div className="min-w-0 text-end md:text-start">
+                          <bdi dir="ltr" className="block truncate">{row.username}</bdi>
+                          {row.name && (
+                            <span className="mt-0.5 block text-xs font-normal text-muted">
+                              {row.name}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="text-muted">
                         <span className="mobile-label" aria-hidden="true">طرح</span>
                         {row.active_plan ? (
-                          <div>
+                          <div className="min-w-0 text-end md:text-start">
                             <span className="block text-foreground">{row.active_plan.title}</span>
                             <span className="text-[11.5px] tabular-nums">
                               مصرف: {digits(Number(row.active_plan.used_traffic.toFixed(2)))} از{" "}
@@ -357,7 +385,10 @@ export default function ConnectixClientsPage() {
                             <MotionButton
                               className="danger px-3 py-1.5 text-xs"
                               disabled={busyUnlink}
-                              onClick={() => unlink(row)}
+                              onClick={() => {
+                                setUnlinkError("");
+                                setUnlinking(row);
+                              }}
                             >
                               <Unlink size={14} aria-hidden="true" />
                               قطع اتصال
@@ -379,26 +410,14 @@ export default function ConnectixClientsPage() {
               </table>
             </div>
 
-            <nav className="pager mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
-              <span className="me-auto text-xs text-muted tabular-nums">
-                {digits(result.meta.total)} اکانت · صفحهٔ {digits(page)} از{" "}
-                {digits(result.meta.total_pages)}
-              </span>
-              <MotionButton
-                className="secondary px-3.5 text-xs"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
-              >
-                قبلی
-              </MotionButton>
-              <MotionButton
-                className="secondary px-3.5 text-xs"
-                disabled={page >= result.meta.total_pages}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                بعدی
-              </MotionButton>
-            </nav>
+            <PaginationBar
+              page={page}
+              totalPages={result.meta.total_pages}
+              totalCount={result.meta.total}
+              onPrev={() => setPage((p) => p - 1)}
+              onNext={() => setPage((p) => p + 1)}
+              unit="اکانت"
+            />
           </>
         ) : (
           <p className="m-0 py-6 text-center text-sm text-muted">اکانتی در سرور مرکزی یافت نشد.</p>
@@ -416,6 +435,25 @@ export default function ConnectixClientsPage() {
               setRevision((v) => v + 1);
             }}
             close={() => setLinking(null)}
+          />
+        )}
+        {unlinking && (
+          <ConfirmDialog
+            title="قطع اتصال اکانت سرویس"
+            description={`آیا از قطع اتصال اکانت «${unlinking.username}» از نماینده «${unlinking.mapping?.reseller_name ?? ""}» اطمینان دارید؟`}
+            details="پس از قطع اتصال، اکانت در سرور مرکزی حذف نمی‌شود و به وضعیت قرنطینه (نگاشت‌نشده) بازمی‌گردد."
+            confirmLabel="قطع اتصال"
+            busyLabel="در حال قطع اتصال…"
+            tone="danger"
+            busy={busyUnlink}
+            error={unlinkError}
+            onConfirm={() => unlink(unlinking)}
+            onClose={() => {
+              if (!busyUnlink) {
+                setUnlinking(null);
+                setUnlinkError("");
+              }
+            }}
           />
         )}
       </AnimatePresence>

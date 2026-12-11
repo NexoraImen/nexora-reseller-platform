@@ -641,6 +641,39 @@ def set_upstream_plan_visibility(
         }
 
 
+def _as_optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def _normalize_coupon(raw: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **raw,
+        "amount": _as_optional_int(raw.get("amount")),
+        "per_cent": _as_optional_int(raw.get("per_cent")),
+        "using_count": _as_optional_int(raw.get("using_count")),
+        "used_count": _as_optional_int(raw.get("used_count")),
+        "is_active": _as_bool(raw.get("is_active"), default=False),
+        "is_applied_to_all_plans": _as_bool(raw.get("is_applied_to_all_plans"), default=False),
+    }
+
+
 def list_coupons(*, transport: httpx.BaseTransport | None = None) -> list[dict] | None:
     """Fetch upstream Connectix seller coupons (GET /coupons)."""
     payload = _fetch_json("coupons_raw", "coupons", ttl=20, transport=transport)
@@ -648,9 +681,9 @@ def list_coupons(*, transport: httpx.BaseTransport | None = None) -> list[dict] 
         return None
     coupons = payload.get("coupons")
     if isinstance(coupons, list):
-        return [c for c in coupons if isinstance(c, dict)]
+        return [_normalize_coupon(c) for c in coupons if isinstance(c, dict)]
     if isinstance(coupons, dict) and isinstance(coupons.get("data"), list):
-        return [c for c in coupons["data"] if isinstance(c, dict)]
+        return [_normalize_coupon(c) for c in coupons["data"] if isinstance(c, dict)]
     return []
 
 

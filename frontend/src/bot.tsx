@@ -2,8 +2,6 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   Activity,
   Bot,
-  Check,
-  Copy,
   KeyRound,
   Power,
   RefreshCw,
@@ -45,12 +43,10 @@ export default function BotPage({ me }: { me: Me }) {
   const [botToken, setBotToken] = useState("");
   const [ownerTelegramId, setOwnerTelegramId] = useState("");
   const [pairingCode, setPairingCode] = useState("");
-  const [copiedPair, setCopiedPair] = useState(false);
   const [welcomeMessage, setWelcomeMessage] = useState("");
   const [supportUsername, setSupportUsername] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [copiedSecret, setCopiedSecret] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [revision, setRevision] = useState(0);
@@ -96,16 +92,34 @@ export default function BotPage({ me }: { me: Me }) {
 
   async function saveResellerBot(event: FormEvent) {
     event.preventDefault();
+    if (!bot?.has_token && !botToken.trim()) {
+      setError("وارد کردن توکن ربات تلگرام برای ثبت اولیه الزامی است.");
+      return;
+    }
+    const rawOwner = ownerTelegramId.trim();
+    let parsedOwnerId: number | null = null;
+    if (rawOwner) {
+      const cleanOwner = normalizeDigits(rawOwner).replace(/\s/g, "");
+      if (!/^\d+$/.test(cleanOwner)) {
+        setError("شناسهٔ عددی تلگرام مدیر باید یک عدد صحیح مثبت باشد.");
+        return;
+      }
+      const numericOwner = Number(cleanOwner);
+      if (!Number.isSafeInteger(numericOwner) || numericOwner < 1) {
+        setError("شناسهٔ عددی تلگرام مدیر باید عددی صحیح و بزرگ‌تر از صفر باشد.");
+        return;
+      }
+      parsedOwnerId = numericOwner;
+    }
     setBusy(true);
     setError("");
     setMessage("");
     setWebhookSecret("");
     try {
-      const cleanOwner = normalizeDigits(ownerTelegramId).replace(/\D/g, "");
       const payload: Record<string, unknown> = {
         welcome_message: welcomeMessage,
         support_username: supportUsername,
-        owner_telegram_id: cleanOwner ? Number(cleanOwner) : null,
+        owner_telegram_id: parsedOwnerId,
       };
       if (botToken.trim()) payload.bot_token = botToken.trim();
       const res = await api<{
@@ -145,6 +159,7 @@ export default function BotPage({ me }: { me: Me }) {
   async function toggleAdminBot(row: AdminBotRow) {
     setBusy(true);
     setError("");
+    setMessage("");
     try {
       const next = row.bot.status === "active" ? "disabled" : "active";
       await api(`/admin/resellers/${row.reseller_id}/bot/status`, "POST", { status: next });
@@ -154,16 +169,6 @@ export default function BotPage({ me }: { me: Me }) {
       setError(errorText(err));
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function copySecret() {
-    try {
-      await navigator.clipboard.writeText(webhookSecret);
-      setCopiedSecret(true);
-      setTimeout(() => setCopiedSecret(false), 2000);
-    } catch {
-      setError("کپی خودکار انجام نشد.");
     }
   }
 
@@ -181,16 +186,6 @@ export default function BotPage({ me }: { me: Me }) {
       setError(errorText(err));
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function copyPairing() {
-    try {
-      await navigator.clipboard.writeText(pairingCode);
-      setCopiedPair(true);
-      setTimeout(() => setCopiedPair(false), 2000);
-    } catch {
-      setError("کپی خودکار انجام نشد.");
     }
   }
 
@@ -287,17 +282,25 @@ export default function BotPage({ me }: { me: Me }) {
                       </td>
                       <td>
                         <span className="mobile-label" aria-hidden="true">وضعیت</span>
-                        <span
-                          className={`badge ${
-                            row.bot.status === "active"
-                              ? "active"
-                              : row.bot.status === "error"
-                                ? "suspended"
-                                : "inactive"
-                          }`}
-                        >
-                          {botStatusLabels[row.bot.status] ?? row.bot.status}
-                        </span>
+                        <div className="min-w-0 text-end md:text-start">
+                          <span
+                            className={`badge ${
+                              row.bot.status === "active"
+                                ? "active"
+                                : row.bot.status === "error" || (row.bot.status as string) === "failed"
+                                  ? "archived"
+                                  : "inactive"
+                            }`}
+                          >
+                            {botStatusLabels[row.bot.status] ?? row.bot.status}
+                          </span>
+                          {(row.bot.status === "error" || (row.bot.status as string) === "failed") &&
+                            row.bot.last_error && (
+                              <span className="mt-1 block max-w-[240px] break-words text-[11px] text-danger">
+                                {row.bot.last_error}
+                              </span>
+                            )}
+                        </div>
                       </td>
                       <td className="tabular-nums text-muted">
                         <span className="mobile-label" aria-hidden="true">رویدادها</span>
@@ -354,6 +357,7 @@ export default function BotPage({ me }: { me: Me }) {
                   onChange={setBotToken}
                   placeholder="123456:ABC-DEF..."
                   autoComplete="off"
+                  required={!bot?.has_token}
                   showLabel="نمایش توکن"
                   hideLabel="مخفی‌سازی توکن"
                 />
@@ -442,10 +446,25 @@ export default function BotPage({ me }: { me: Me }) {
             </div>
             <div className="flex items-center justify-between rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs">
               <span className="text-muted">وضعیت ربات</span>
-              <span className={`badge ${bot?.status === "active" ? "active" : bot?.status === "error" ? "suspended" : "inactive"}`}>
-                {botStatusLabels[bot?.status ?? "unconfigured"]}
+              <span
+                className={`badge ${
+                  bot?.status === "active"
+                    ? "active"
+                    : bot?.status === "error" || (bot?.status as string) === "failed"
+                      ? "archived"
+                      : "inactive"
+                }`}
+              >
+                {botStatusLabels[bot?.status ?? "unconfigured"] ?? bot?.status}
               </span>
             </div>
+            {(bot?.status === "error" || (bot?.status as string) === "failed") &&
+              bot?.last_error && (
+                <StatusBanner tone="error" className="text-xs">
+                  <span className="block font-medium">آخرین خطای اتصال:</span>
+                  <span className="mt-0.5 block break-words">{bot.last_error}</span>
+                </StatusBanner>
+              )}
             <div className="flex items-center justify-between rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs">
               <span className="text-muted">شناسهٔ ربات</span>
               <strong dir="ltr" className="text-foreground">

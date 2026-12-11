@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useIsPresent, useReducedMotion } from "motion/react";
 import * as m from "motion/react-m";
@@ -6,10 +6,81 @@ import { X } from "lucide-react";
 import { ApiError } from "./api";
 import { MotionButton } from "./motion-ui";
 
+export async function copyToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below when Clipboard API is blocked or unavailable
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function extractFieldErrors(fields: unknown, baseMessage: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string) => {
+    const text = raw.trim();
+    if (!text || text === baseMessage || seen.has(text)) return;
+    seen.add(text);
+    out.push(text);
+  };
+  const visit = (node: unknown, depth: number) => {
+    if (depth > 3 || node == null || out.length >= 2) return;
+    if (typeof node === "string") {
+      push(node);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        visit(item, depth + 1);
+        if (out.length >= 2) break;
+      }
+      return;
+    }
+    if (typeof node === "object") {
+      for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+        if (key === "order") continue;
+        if (key === "detail" && typeof value === "string" && value.trim() === baseMessage) {
+          continue;
+        }
+        visit(value, depth + 1);
+        if (out.length >= 2) break;
+      }
+    }
+  };
+  visit(fields, 0);
+  return out;
+}
+
 export function errorText(error: unknown) {
-  return error instanceof ApiError
-    ? error.message
-    : "ارتباط برقرار نشد؛ دوباره تلاش کنید.";
+  if (!(error instanceof ApiError)) {
+    return "ارتباط برقرار نشد؛ دوباره تلاش کنید.";
+  }
+  const base = (error.message || "").trim();
+  const details = extractFieldErrors(error.fields, base);
+  if (details.length > 0) {
+    return details.join(" — ");
+  }
+  return base || "درخواست انجام نشد؛ دوباره تلاش کنید.";
 }
 
 export function Field({
@@ -28,7 +99,7 @@ export function Field({
   children: ReactNode;
 }) {
   const labelClasses = `text-[12.5px] font-medium text-muted ${
-    required ? "after:mr-1 after:text-danger after:content-['*']" : ""
+    required ? "after:ms-1 after:text-danger after:content-['*']" : ""
   }`.trim();
 
   const feedback = error ? (
@@ -76,21 +147,27 @@ export function Modal({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   const isPresent = useIsPresent();
   const reducedMotion = useReducedMotion();
 
   useEffect(() => {
+    const dialog = ref.current;
     const previous = document.activeElement as HTMLElement | null;
-    ref.current?.showModal();
-    ref.current
-      ?.querySelector<HTMLInputElement>("input, select, textarea")
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+    }
+    dialog
+      ?.querySelector<HTMLElement>(
+        'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="combobox"]:not([disabled])',
+      )
       ?.focus();
     const backdropFrame = requestAnimationFrame(() =>
-      ref.current?.setAttribute("data-backdrop-visible", "true"),
+      dialog?.setAttribute("data-backdrop-visible", "true"),
     );
     return () => {
       cancelAnimationFrame(backdropFrame);
-      ref.current?.close();
+      if (dialog?.open) dialog.close();
       previous?.focus();
     };
   }, []);
@@ -107,8 +184,8 @@ export function Modal({
       inert={!isPresent}
       className={
         drawer
-          ? "app-dialog drawer fixed inset-y-0 start-0 m-0 h-dvh max-h-dvh w-[min(320px,calc(100vw-32px))] rounded-none border-y-0 border-s-0 border-e border-border bg-shell p-5 open:flex open:flex-col"
-          : `app-dialog m-auto max-h-[90dvh] rounded-panel border border-border-strong bg-surface p-5 sm:p-6 ${
+          ? "app-dialog drawer w-[min(320px,calc(100vw-32px))] bg-shell"
+          : `app-dialog bg-surface ${
               wide ? "w-[min(760px,calc(100vw-24px))]" : "w-[min(460px,calc(100vw-32px))]"
             }`
       }
@@ -123,27 +200,30 @@ export function Modal({
           : {
               opacity: 0,
               x: drawer && !reducedMotion ? 5 : 0,
-              y: reducedMotion ? 0 : 4,
+              y: drawer || reducedMotion ? 0 : 4,
             }
       }
       exit={
         reducedMotion
           ? { opacity: 0 }
-          : { opacity: 0, x: drawer ? 5 : 0, y: 4 }
+          : { opacity: 0, x: drawer ? 5 : 0, y: drawer ? 0 : 4 }
       }
       transition={{
         duration: reducedMotion ? 0 : 0.22,
         ease: [0.16, 1, 0.3, 1],
       }}
+      onClick={(event) => {
+        if (event.target === ref.current) close();
+      }}
       onCancel={(event) => {
         event.preventDefault();
         close();
       }}
-      aria-labelledby="modal-title"
+      aria-labelledby={titleId}
     >
-      <header className="mb-4 flex items-center justify-between gap-3 border-b border-border pb-3.5">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-4 sm:px-6">
         <h2
-          id="modal-title"
+          id={titleId}
           className="m-0 min-w-0 text-base font-semibold text-foreground"
         >
           {title}
@@ -157,7 +237,9 @@ export function Modal({
           <X size={18} aria-hidden="true" />
         </MotionButton>
       </header>
-      {children}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4 sm:px-6">
+        {children}
+      </div>
     </m.dialog>,
     document.body,
   );

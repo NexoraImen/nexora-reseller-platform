@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, BarChart3, RefreshCw, TrendingUp } from "lucide-react";
+import { BarChart3, RefreshCw, TrendingUp } from "lucide-react";
 import { api, digits, type Me, type ReportsSummaryData } from "./api";
 import { AnimatedSelect } from "./animated-select";
 import { MotionButton, NumberTicker } from "./motion-ui";
 import { errorText } from "./shared-ui";
-import { StatusBanner } from "./ui-primitives";
+import { SkeletonRows, StatusBanner } from "./ui-primitives";
 
 const dateFmt = new Intl.DateTimeFormat("fa-IR", {
   month: "short",
@@ -94,12 +94,26 @@ export default function ReportsPage({ me }: { me: Me }) {
         </StatusBanner>
       )}
 
-      {data && (
+      {loading && !data ? (
+        <div className="panel">
+          <SkeletonRows rows={5} />
+        </div>
+      ) : data && (
         <>
           {!admin && data.low_balance_alert?.is_low && (
             <StatusBanner tone="warning" className="mb-4 text-xs">
               <span>
                 موجودی فعلی شما ({digits(data.low_balance_alert.available_toman)} تومان) کمتر از آستانهٔ هشدار ({digits(data.low_balance_alert.threshold_toman)} تومان) است.
+              </span>
+            </StatusBanner>
+          )}
+          {admin && data.low_balance_alerts && data.low_balance_alerts.length > 0 && (
+            <StatusBanner tone="warning" className="mb-4 text-xs">
+              <span>
+                <strong>هشدار کمبود موجودی ({digits(data.low_balance_alerts.length)} نماینده):</strong>{" "}
+                {data.low_balance_alerts
+                  .map((item) => `${item.reseller_name} (${digits(item.wallet_available_toman)} تومان)`)
+                  .join("، ")}
               </span>
             </StatusBanner>
           )}
@@ -228,7 +242,7 @@ export default function ReportsPage({ me }: { me: Me }) {
           )}
 
           <div className="grid gap-5 lg:grid-cols-2">
-            <section className="panel">
+            <section className="panel min-w-0">
               <h2 className="m-0 mb-3 text-base font-semibold text-foreground">
                 پرفروش‌ترین طرح‌ها در بازهٔ انتخابی
               </h2>
@@ -246,12 +260,27 @@ export default function ReportsPage({ me }: { me: Me }) {
                     </thead>
                     <tbody>
                       {data.per_plan.map((p) => (
-                        <tr key={p.plan_id}>
-                          <td className="font-medium text-foreground">{p.plan_title}</td>
-                          <td className="tabular-nums">{digits(p.orders)}</td>
-                          <td className="tabular-nums">{digits(p.wholesale_toman)}</td>
-                          <td className="tabular-nums">{digits(p.retail_toman)}</td>
-                          <td className="font-semibold text-success tabular-nums">{digits(p.profit_toman)}</td>
+                        <tr key={`${p.plan_id}-${p.plan_title}`}>
+                          <td className="font-medium text-foreground">
+                            <span className="mobile-label" aria-hidden="true">طرح</span>
+                            {p.plan_title}
+                          </td>
+                          <td className="tabular-nums">
+                            <span className="mobile-label" aria-hidden="true">تعداد</span>
+                            {digits(p.orders)}
+                          </td>
+                          <td className="tabular-nums">
+                            <span className="mobile-label" aria-hidden="true">همکاری</span>
+                            {digits(p.wholesale_toman)}
+                          </td>
+                          <td className="tabular-nums">
+                            <span className="mobile-label" aria-hidden="true">فروش</span>
+                            {digits(p.retail_toman)}
+                          </td>
+                          <td className="font-semibold text-success tabular-nums">
+                            <span className="mobile-label" aria-hidden="true">سود</span>
+                            {digits(p.profit_toman)}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -262,7 +291,7 @@ export default function ReportsPage({ me }: { me: Me }) {
               )}
             </section>
 
-            <section className="panel">
+            <section className="panel min-w-0">
               <h2 className="m-0 mb-3 text-base font-semibold text-foreground">
                 خطاهای عملیاتی و وضعیت سرویس‌ها
               </h2>
@@ -273,8 +302,15 @@ export default function ReportsPage({ me }: { me: Me }) {
                       key={errItem.id}
                       className="rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5 text-xs"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <strong className="font-semibold text-foreground">{errItem.title}</strong>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <strong className="font-semibold text-foreground">{errItem.title}</strong>
+                          {admin && errItem.reseller_name && (
+                            <span className="ms-2 text-[11px] text-muted">
+                              ({errItem.reseller_name})
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[11px] text-muted tabular-nums">
                           {dateFmt.format(new Date(errItem.created_at))}
                         </span>

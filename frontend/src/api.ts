@@ -16,15 +16,27 @@ export async function api<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   if (method !== "GET") {
-    const response = await fetch("/api/v1/auth/csrf", {
+    const csrfResponse = await fetch("/api/v1/auth/csrf", {
       credentials: "same-origin",
+      signal,
     });
-    if (!response.ok)
+    if (!csrfResponse.ok)
       throw new ApiError(
-        response.status,
+        csrfResponse.status,
         "نشست فرم دریافت نشد؛ دوباره تلاش کنید.",
       );
-    csrfToken = (await response.json()).data.csrf_token;
+    let csrfPayload: { data?: { csrf_token?: string } } | null = null;
+    try {
+      csrfPayload = (await csrfResponse.json()) as {
+        data?: { csrf_token?: string };
+      };
+    } catch {
+      throw new ApiError(
+        csrfResponse.status,
+        "پاسخ سرور برای نشست فرم معتبر نیست؛ دوباره تلاش کنید.",
+      );
+    }
+    csrfToken = csrfPayload?.data?.csrf_token ?? "";
   }
   const response = await fetch(`/api/v1${path}`, {
     method,
@@ -36,7 +48,21 @@ export async function api<T>(
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  const payload = response.status === 204 ? null : await response.json();
+  let payload: {
+    error?: { message_fa?: string; fields?: unknown };
+  } | null = null;
+  if (response.status !== 204) {
+    try {
+      payload = await response.json();
+    } catch {
+      throw new ApiError(
+        response.status,
+        response.status >= 500
+          ? "سرور موقتاً در دسترس نیست؛ کمی بعد دوباره تلاش کنید."
+          : "پاسخ سرور قابل خواندن نیست؛ دوباره تلاش کنید.",
+      );
+    }
+  }
   if (!response.ok)
     throw new ApiError(
       response.status,
@@ -259,6 +285,8 @@ export type PlanPolicyRow = {
   assigned_reseller_ids?: string[];
   clients_count?: number;
   is_archived?: boolean;
+  is_displayed_in_panel?: boolean;
+  is_displayed_in_robot?: boolean;
 };
 export type PlanPriceHistoryItem = {
   id: string;
@@ -408,6 +436,9 @@ export const auditLabels: Record<string, string> = {
   "customer.connectix_extended": "تمدید زمانی اشتراک",
   "wallet.credited": "شارژ کیف پول",
   "wallet.debited": "کسر از کیف پول",
+  "wallet.recharge_requested": "ثبت درخواست شارژ کیف پول",
+  "wallet.recharge_approved": "تأیید درخواست شارژ کیف پول",
+  "wallet.recharge_rejected": "رد درخواست شارژ کیف پول",
   "subscription.purchased": "خرید اشتراک سرویس",
   "subscription.purchase_failed": "رد خرید سرویس",
   "subscription.purchase_unknown": "سفارش نیازمند بررسی دستی",
@@ -439,7 +470,11 @@ export const statusLabel: Record<string, string> = {
   inactive: "غیرفعال",
   archived: "بایگانی‌شده",
 };
-export const digits = (value: number) => value.toLocaleString("fa-IR");
+export const digits = (value: number | string | null | undefined) => {
+  if (value === null || value === undefined || value === "") return "—";
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString("fa-IR") : "—";
+};
 export const normalizeDigits = (value: string) =>
   value.replace(/[۰-۹٠-٩]/g, (char) =>
     String(

@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { AnimatePresence } from "motion/react";
 import { api, digits, normalizeDigits } from "./api";
 import { MotionButton } from "./motion-ui";
 import { errorText, Field, Modal } from "./shared-ui";
@@ -15,8 +16,30 @@ type Recharge = {
   created_at: string;
 };
 const labels = { pending: "در انتظار بررسی", approved: "تأییدشده", rejected: "ردشده" };
+const statusBadge: Record<Recharge["status"], string> = {
+  pending: "suspended",
+  approved: "active",
+  rejected: "archived",
+};
+const dateFmt = new Intl.DateTimeFormat("fa-IR", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "Asia/Tehran",
+});
 
-export default function RechargePanel({ admin, canRequest, onChange }: { admin: boolean; canRequest: boolean; onChange: () => void }) {
+export default function RechargePanel({
+  admin,
+  canRequest,
+  onChange,
+  refreshKey,
+}: {
+  admin: boolean;
+  canRequest: boolean;
+  onChange: () => void;
+  refreshKey?: number;
+}) {
   const [rows, setRows] = useState<Recharge[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -32,18 +55,23 @@ export default function RechargePanel({ admin, canRequest, onChange }: { admin: 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    setError("");
     api<{ data: Recharge[] }>("/wallet/recharge-requests", "GET", undefined, controller.signal)
       .then((res) => setRows(res.data))
       .catch((err) => { if (err.name !== "AbortError") setError(errorText(err)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [revision]);
+  }, [revision, refreshKey]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     const value = Number(normalizeDigits(amount).replace(/[,٬_\s]/g, ""));
     if (!Number.isSafeInteger(value) || value < 1 || value > 10_000_000_000) {
       setError("مبلغ صحیح بین ۱ تا ۱۰ میلیارد تومان وارد کنید.");
+      return;
+    }
+    if (reference.trim().length < 4) {
+      setError("شناسهٔ پیگیری واریز باید حداقل ۴ نویسه باشد.");
       return;
     }
     setBusy(true); setError(""); setMessage("");
@@ -58,6 +86,10 @@ export default function RechargePanel({ admin, canRequest, onChange }: { admin: 
   async function review(event: FormEvent) {
     event.preventDefault();
     if (!reviewing) return;
+    if (reviewNote.trim().length < 4) {
+      setError("شرح بررسی باید حداقل ۴ نویسه باشد.");
+      return;
+    }
     setBusy(true); setError(""); setMessage("");
     try {
       await api(`/admin/recharge-requests/${reviewing.row.id}/review`, "POST", { outcome: reviewing.outcome, review_note: reviewNote.trim() });
@@ -68,10 +100,10 @@ export default function RechargePanel({ admin, canRequest, onChange }: { admin: 
   }
 
   return <section className="panel mb-5" aria-label="درخواست‌های شارژ">
-    <header className="mb-4 flex items-center justify-between gap-3">
+    <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
       <div><h2 className="m-0 text-base font-semibold text-foreground">درخواست‌های شارژ</h2>
         <p className="mt-1 mb-0 text-xs text-muted">۱۰۰ درخواست اخیر · تأیید دستی پس از احراز واریز؛ درگاه پرداختی فعال نیست.</p></div>
-      <MotionButton className="secondary" disabled={loading || busy} onClick={() => setRevision((v) => v + 1)}>تازه‌سازی درخواست‌ها</MotionButton>
+      <MotionButton className="secondary shrink-0" disabled={loading || busy} onClick={() => setRevision((v) => v + 1)}>تازه‌سازی درخواست‌ها</MotionButton>
     </header>
     {error && !reviewing && <StatusBanner tone="error" className="mb-3">{error}</StatusBanner>}
     {message && <StatusBanner tone="success" className="mb-3">{message}</StatusBanner>}
@@ -100,7 +132,7 @@ export default function RechargePanel({ admin, canRequest, onChange }: { admin: 
         />
       </Field>
       <div className="flex items-end">
-        <MotionButton className="w-full" type="submit" disabled={busy}>
+        <MotionButton className="primary w-full" type="submit" disabled={busy}>
           {busy ? "در حال ثبت…" : "ثبت درخواست شارژ"}
         </MotionButton>
       </div>
@@ -108,24 +140,48 @@ export default function RechargePanel({ admin, canRequest, onChange }: { admin: 
     {loading ? <SkeletonRows rows={2} /> : !rows.length ? <p className="text-sm text-muted">درخواست شارژی ثبت نشده است.</p> :
       <div className="grid gap-3">{rows.map((row) => <article key={row.id} className="rounded-control border border-border p-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div><strong className="text-sm text-foreground">{admin ? `${row.reseller_name} · ` : ""}{digits(row.amount_toman)} تومان</strong>
-            <p className="my-1 break-all text-xs text-muted">مرجع: <bdi>{row.reference}</bdi> · {labels[row.status]}</p>
+          <div className="min-w-0">
+            <strong className="text-sm text-foreground">{admin ? `${row.reseller_name} · ` : ""}{digits(row.amount_toman)} تومان</strong>
+            <p className="my-1 flex flex-wrap items-center gap-x-2 gap-y-1 break-all text-xs text-muted">
+              <span>مرجع: <bdi>{row.reference}</bdi></span>
+              <span className={`badge ${statusBadge[row.status] ?? "inactive"}`}>
+                {labels[row.status] ?? row.status}
+              </span>
+              {row.created_at && (
+                <time className="tabular-nums" dateTime={row.created_at}>
+                  · {dateFmt.format(new Date(row.created_at))}
+                </time>
+              )}
+            </p>
             {row.note && <p className="my-1 break-words text-xs text-muted">{row.note}</p>}
-            {row.review_note && <p className="my-1 break-words text-xs text-muted">نتیجهٔ بررسی: {row.review_note}</p>}</div>
-          {admin && row.status === "pending" && <div className="flex gap-2">
+            {row.review_note && <p className="my-1 break-words text-xs text-muted">نتیجهٔ بررسی: {row.review_note}</p>}
+          </div>
+          {admin && row.status === "pending" && <div className="flex flex-wrap gap-2">
             <MotionButton disabled={busy} className="secondary" onClick={() => { setReviewing({ row, outcome: "rejected" }); setError(""); }}>رد درخواست</MotionButton>
-            <MotionButton disabled={busy} onClick={() => { setReviewing({ row, outcome: "approved" }); setError(""); }}>بررسی و تأیید</MotionButton>
+            <MotionButton disabled={busy} className="primary" onClick={() => { setReviewing({ row, outcome: "approved" }); setError(""); }}>بررسی و تأیید</MotionButton>
           </div>}
         </div>
       </article>)}</div>}
-    {reviewing && <Modal title={reviewing.outcome === "approved" ? "تأیید واریز و شارژ کیف پول" : "رد درخواست شارژ"} close={() => { if (!busy) { setReviewing(null); setReviewNote(""); setError(""); } }}>
-      <form onSubmit={review}>
-        <p className="text-sm text-foreground">{reviewing.row.reseller_name} · {digits(reviewing.row.amount_toman)} تومان</p>
-        <p className="text-xs text-muted">{reviewing.outcome === "approved" ? "فقط پس از احراز مستقل واریز تأیید کنید. ثبت شناسه توسط نماینده، اثبات پرداخت نیست." : "رد درخواست اثری بر موجودی ندارد."}</p>
-        {error && <StatusBanner tone="error" className="mb-3">{error}</StatusBanner>}
-        <AdornedInput label="شرح بررسی / دلیل تصمیم" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} minLength={4} maxLength={255} required />
-        <MotionButton className="mt-4" type="submit" disabled={busy}>{busy ? "در حال ثبت…" : "ثبت تصمیم"}</MotionButton>
-      </form>
-    </Modal>}
+    <AnimatePresence initial={false}>
+      {reviewing && <Modal title={reviewing.outcome === "approved" ? "تأیید واریز و شارژ کیف پول" : "رد درخواست شارژ"} close={() => { if (!busy) { setReviewing(null); setReviewNote(""); setError(""); } }}>
+        <form onSubmit={review}>
+          <p className="text-sm text-foreground">{reviewing.row.reseller_name} · {digits(reviewing.row.amount_toman)} تومان</p>
+          <p className="text-xs text-muted">{reviewing.outcome === "approved" ? "فقط پس از احراز مستقل واریز تأیید کنید. ثبت شناسه توسط نماینده، اثبات پرداخت نیست." : "رد درخواست اثری بر موجودی ندارد."}</p>
+          {error && <StatusBanner tone="error" className="mb-3">{error}</StatusBanner>}
+          <AdornedInput label="شرح بررسی / دلیل تصمیم" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} minLength={4} maxLength={255} required />
+          <footer className="mt-4 flex flex-wrap gap-2 border-t border-border pt-4">
+            <MotionButton className="primary" type="submit" disabled={busy}>{busy ? "در حال ثبت…" : "ثبت تصمیم"}</MotionButton>
+            <button
+              className="secondary"
+              type="button"
+              disabled={busy}
+              onClick={() => { setReviewing(null); setReviewNote(""); setError(""); }}
+            >
+              انصراف
+            </button>
+          </footer>
+        </form>
+      </Modal>}
+    </AnimatePresence>
   </section>;
 }

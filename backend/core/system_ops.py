@@ -53,7 +53,7 @@ def read_installed_version() -> str:
             val = path.read_text(encoding="utf-8").strip()
             if val:
                 return val
-    return "0.3.0"
+    return "0.3.1"
 
 
 def _parse_semver(version_text: str) -> tuple[int, ...]:
