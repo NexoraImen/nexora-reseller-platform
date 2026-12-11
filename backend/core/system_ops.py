@@ -28,12 +28,12 @@ from .models import (
     Customer,
     PlanRule,
     PurchaseOrder,
-    RechargeRequest,
     Reseller,
     ResellerPlanPolicy,
     WalletAccount,
     WalletEntry,
     WalletJournal,
+    WalletRechargeRequest,
 )
 
 GITHUB_REPO = "NexoraImen/nexora-reseller-platform"
@@ -130,7 +130,9 @@ class AdminSystemStatus(APIView):
             "customers": Customer.objects.using("control").exclude(status="archived").count(),
             "orders": PurchaseOrder.objects.using("control").count(),
             "journals": WalletJournal.objects.using("control").count(),
-            "pending_recharges": RechargeRequest.objects.using("control").filter(status="pending").count(),
+            "pending_recharges": WalletRechargeRequest.objects.using("control")
+            .filter(status="pending")
+            .count(),
         }
 
         return Response(
@@ -193,25 +195,23 @@ class AdminSystemBackupExport(APIView):
             "plan_rules": [
                 {
                     "id": str(pr.id),
-                    "upstream_plan_id": pr.upstream_plan_id,
+                    "plan_id": str(pr.plan_id),
                     "category_name": pr.category_name,
-                    "default_wholesale_toman": pr.default_wholesale_toman,
-                    "default_retail_toman": pr.default_retail_toman,
-                    "is_enabled": pr.is_enabled,
+                    "custom_title": pr.custom_title,
+                    "default_wholesale_price_toman": pr.default_wholesale_price_toman,
+                    "enabled": pr.enabled,
                 }
-                for pr in PlanRule.objects.using("control").order_by("upstream_plan_id")
+                for pr in PlanRule.objects.using("control").order_by("plan_id")
             ],
             "reseller_plan_policies": [
                 {
                     "reseller_id": str(p.reseller_id),
-                    "upstream_plan_id": p.upstream_plan_id,
-                    "is_enabled": p.is_enabled,
-                    "wholesale_price_toman": p.wholesale_price_toman,
+                    "plan_id": str(p.plan_id),
+                    "enabled": p.enabled,
+                    "reseller_price_toman": p.reseller_price_toman,
                     "retail_price_toman": p.retail_price_toman,
                 }
-                for p in ResellerPlanPolicy.objects.using("control").order_by(
-                    "reseller_id", "upstream_plan_id"
-                )
+                for p in ResellerPlanPolicy.objects.using("control").order_by("reseller_id", "plan_id")
             ],
             "wallet_accounts": [
                 {
@@ -261,7 +261,7 @@ class AdminSystemBackupExport(APIView):
                     "reference": rr.reference,
                     "created_at": rr.created_at.isoformat(),
                 }
-                for rr in RechargeRequest.objects.using("control").order_by("-created_at")[:1000]
+                for rr in WalletRechargeRequest.objects.using("control").order_by("-created_at")[:1000]
             ],
             "audit_logs_recent": [
                 {
