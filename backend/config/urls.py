@@ -1,4 +1,4 @@
-from core import views
+from core import system_ops, views
 from core.health import live as health_live
 from core.health import ready as health_ready
 from core.recharge import RechargeRequests, RechargeReview
@@ -36,6 +36,21 @@ urlpatterns = [
     path("api/v1/admin/orders", views.AdminOrders.as_view()),
     path("api/v1/admin/orders/<uuid:pk>/resolve", views.AdminOrderResolve.as_view()),
     path("api/v1/admin/audit-logs", views.Audit.as_view()),
+    path("api/v1/admin/system/status", system_ops.AdminSystemStatus.as_view()),
+    path("api/v1/admin/system/backup-export", system_ops.AdminSystemBackupExport.as_view()),
+    path(
+        "api/v1/admin/connectix/plans/<str:plan_id>/visibility",
+        system_ops.AdminUpstreamPlanVisibility.as_view(),
+    ),
+    path("api/v1/admin/connectix/coupons", system_ops.AdminConnectixCoupons.as_view()),
+    path(
+        "api/v1/admin/connectix/coupons/<str:coupon_id>/status",
+        system_ops.AdminConnectixCouponStatus.as_view(),
+    ),
+    path(
+        "api/v1/admin/connectix/coupons/<str:coupon_id>/delete",
+        system_ops.AdminConnectixCouponDelete.as_view(),
+    ),
     path("api/v1/wallet", views.ResellerWallet.as_view()),
     path("api/v1/plans", views.ResellerPlans.as_view()),
     path("api/v1/plans/retail-pricing", views.ResellerRetailPricing.as_view()),

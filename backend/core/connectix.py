@@ -606,6 +606,152 @@ def extend_client_plan(
         }
 
 
+def set_upstream_plan_visibility(
+    *,
+    plan_id: str,
+    target: str,
+    value: bool,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Toggle official v1.2.0 Connectix plan panel/robot visibility or archive state."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    routes = {
+        "panel": ("plans/update-is-displayed-in-panel", {"id": str(plan_id), "is_displayed": bool(value)}),
+        "robot": ("plans/update-is-displayed-in-robot", {"id": str(plan_id), "is_displayed": bool(value)}),
+        "archive": ("plans/update-is-archived", {"id": str(plan_id), "is_archived": bool(value)}),
+    }
+    if target not in routes:
+        return {"outcome": "rejected", "status_code": 400, "data": None, "message": "Invalid target"}
+    path, body = routes[target]
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post(path, json=body)
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        logger.warning("Connectix %s failed", path, exc_info=True)
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def list_coupons(*, transport: httpx.BaseTransport | None = None) -> list[dict] | None:
+    """Fetch upstream Connectix seller coupons (GET /coupons)."""
+    payload = _fetch_json("coupons_raw", "coupons", ttl=20, transport=transport)
+    if payload is None:
+        return None
+    coupons = payload.get("coupons")
+    if isinstance(coupons, list):
+        return [c for c in coupons if isinstance(c, dict)]
+    if isinstance(coupons, dict) and isinstance(coupons.get("data"), list):
+        return [c for c in coupons["data"] if isinstance(c, dict)]
+    return []
+
+
+def create_coupon(
+    *,
+    coupon_code: str,
+    is_applied_to_all_plans: bool = True,
+    seller_plans_ids: list[str] | None = None,
+    amount: int | None = None,
+    per_cent: int | None = None,
+    using_count: int | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Create a Connectix seller coupon via POST /coupons/store."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    body: dict[str, Any] = {
+        "coupon_code": coupon_code.strip(),
+        "is_applied_to_all_plans": bool(is_applied_to_all_plans),
+    }
+    if not is_applied_to_all_plans and seller_plans_ids:
+        body["seller_plans_ids"] = [str(pid) for pid in seller_plans_ids]
+    if amount is not None and amount > 0:
+        body["amount"] = int(amount)
+    if per_cent is not None and per_cent > 0:
+        body["per_cent"] = int(per_cent)
+    if using_count is not None and using_count > 0:
+        body["using_count"] = int(using_count)
+    if start_date and start_date.strip():
+        body["start_date"] = start_date.strip()
+    if end_date and end_date.strip():
+        body["end_date"] = end_date.strip()
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post("coupons/store", json=body)
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        logger.warning("Connectix coupons/store failed", exc_info=True)
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def update_coupon_status(
+    *,
+    coupon_id: str,
+    is_active: bool,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    """Enable or disable a Connectix coupon via POST /coupons/update-status."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post(
+                "coupons/update-status",
+                json={"id": str(coupon_id), "is_active": bool(is_active)},
+            )
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        logger.warning("Connectix coupons/update-status failed", exc_info=True)
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
+def delete_coupon(*, coupon_id: str, transport: httpx.BaseTransport | None = None) -> dict:
+    """Delete a Connectix coupon via POST /coupons/delete."""
+    if not is_configured():
+        return {"outcome": "rejected", "status_code": None, "data": None, "message": "not_configured"}
+    try:
+        with _client(transport=transport) as client:
+            resp = client.post("coupons/delete", json={"id": str(coupon_id)})
+            outcome, payload, msg = _classify_write_response(resp)
+            if outcome == "succeeded":
+                invalidate_cache()
+            return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
+    except Exception:
+        logger.warning("Connectix coupons/delete failed", exc_info=True)
+        return {
+            "outcome": "ambiguous",
+            "status_code": None,
+            "data": None,
+            "message": "Upstream timeout or network error",
+        }
+
+
 def build_dashboard_info(is_admin: bool) -> dict:
     """Build the ``connectix`` section for the dashboard API response."""
     if not is_configured():

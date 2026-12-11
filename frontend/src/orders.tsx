@@ -5,8 +5,11 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Plus,
+  QrCode,
   RefreshCw,
+  Send,
   ShoppingBag,
   XCircle,
 } from "lucide-react";
@@ -40,13 +43,222 @@ const dateFmt = new Intl.DateTimeFormat("fa-IR", {
   timeZone: "Asia/Tehran",
 });
 
+type ProvisionPayload = {
+  client_id?: string;
+  customer_id?: string;
+  customer_name?: string;
+  username?: string;
+  subscription_link?: string;
+  qr_svg_data_uri?: string;
+  expire_date?: string | null;
+  count_of_devices?: number;
+  active_plan?: {
+    title?: string;
+    traffic_amount?: number | string | null;
+    used_traffic?: number;
+    expire_date?: string | null;
+  } | null;
+  text_to_copy?: string;
+};
+
 type ProvisionResponse = {
   data: {
     order: PurchaseOrderItem;
     replayed: boolean;
-    provisioning?: { client_id?: string; text_to_copy?: string };
+    provisioning?: ProvisionPayload;
   };
 };
+
+function InstantDeliveryModal({
+  order,
+  provisioning,
+  onNewOrder,
+  close,
+}: {
+  order: PurchaseOrderItem;
+  provisioning: ProvisionPayload;
+  onNewOrder?: () => void;
+  close: () => void;
+}) {
+  const [copiedKey, setCopiedKey] = useState<"" | "link" | "msg" | "raw">("");
+  const [copyErr, setCopyErr] = useState("");
+
+  const subLink = provisioning.subscription_link || "";
+  const customerLabel = provisioning.customer_name || order.customer_name || "مشتری";
+  const serviceUsername = provisioning.username || "";
+  const planTitle = provisioning.active_plan?.title || order.plan_title;
+  const expireText = provisioning.expire_date
+    ? new Date(provisioning.expire_date).toLocaleDateString("fa-IR")
+    : "";
+  const trafficRaw = provisioning.active_plan?.traffic_amount;
+  const trafficText =
+    trafficRaw === "Unlimited" || trafficRaw === null
+      ? "نامحدود"
+      : typeof trafficRaw === "number"
+        ? `${digits(trafficRaw)} گیگابایت`
+        : "";
+
+  const readyMessage = [
+    `اشتراک شما آماده شد ✅`,
+    `طرح: ${planTitle}`,
+    serviceUsername ? `نام کاربری: ${serviceUsername}` : "",
+    trafficText ? `حجم: ${trafficText}` : "",
+    provisioning.count_of_devices ? `تعداد دستگاه: ${digits(provisioning.count_of_devices)}` : "",
+    expireText ? `تاریخ انقضا: ${expireText}` : "",
+    subLink ? `\nلینک اتصال (ساب):\n${subLink}` : "",
+    !subLink && provisioning.text_to_copy ? `\n${provisioning.text_to_copy}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  async function copyText(text: string, key: "link" | "msg" | "raw") {
+    setCopyErr("");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 2200);
+    } catch {
+      setCopyErr("مرورگر اجازهٔ کپی خودکار را نداد؛ متن را دستی انتخاب کنید.");
+    }
+  }
+
+  return (
+    <Modal title="تحویل فوری اشتراک" wide close={close}>
+      <div className="grid gap-4">
+        <StatusBanner tone="success" className="text-[13px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              اشتراک <strong>«{planTitle}»</strong> برای <strong>{customerLabel}</strong> با موفقیت صادر شد و همین الان آمادهٔ ارسال است.
+            </span>
+          </div>
+        </StatusBanner>
+
+        {copyErr && (
+          <p role="alert" className="error m-0 text-xs">
+            {copyErr}
+          </p>
+        )}
+
+        <div className="grid gap-4 md:grid-cols-[210px_minmax(0,1fr)]">
+          <div className="flex flex-col items-center justify-center gap-3 rounded-control border border-border bg-surface-tertiary p-4">
+            {provisioning.qr_svg_data_uri ? (
+              <img
+                src={provisioning.qr_svg_data_uri}
+                alt={`کد QR اشتراک ${serviceUsername || customerLabel}`}
+                className="size-44 rounded-control border border-border bg-white p-2"
+              />
+            ) : (
+              <div className="grid size-44 place-items-center rounded-control border border-dashed border-border-strong bg-surface text-center text-xs text-muted">
+                <span className="grid place-items-center gap-1.5">
+                  <QrCode size={26} aria-hidden="true" />
+                  QR در دسترس نیست
+                </span>
+              </div>
+            )}
+            {provisioning.qr_svg_data_uri && (
+              <a
+                href={provisioning.qr_svg_data_uri}
+                download={`${serviceUsername || "subscription"}-qr.svg`}
+                className="secondary inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control border border-border px-3 text-xs font-medium text-foreground no-underline"
+              >
+                <Download size={14} aria-hidden="true" />
+                ذخیرهٔ تصویر QR
+              </a>
+            )}
+          </div>
+
+          <div className="grid content-start gap-3">
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                <span className="block text-[11px] text-muted">مشتری</span>
+                <strong className="mt-0.5 block truncate text-foreground">{customerLabel}</strong>
+              </div>
+              <div className="rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                <span className="block text-[11px] text-muted">نام کاربری سرویس</span>
+                <strong className="mt-0.5 block truncate text-foreground" dir="ltr">
+                  {serviceUsername || "—"}
+                </strong>
+              </div>
+              <div className="rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                <span className="block text-[11px] text-muted">حجم و دستگاه</span>
+                <strong className="mt-0.5 block text-foreground tabular-nums">
+                  {trafficText || "مطابق طرح"}
+                  {provisioning.count_of_devices ? ` · ${digits(provisioning.count_of_devices)} دستگاه` : ""}
+                </strong>
+              </div>
+              <div className="rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                <span className="block text-[11px] text-muted">تاریخ انقضا</span>
+                <strong className="mt-0.5 block text-foreground tabular-nums">
+                  {expireText || "پس از اولین اتصال"}
+                </strong>
+              </div>
+            </div>
+
+            {subLink && <CopyValueField label="لینک اشتراک (Subscription Link)" value={subLink} />}
+
+            <div className="flex flex-wrap gap-2">
+              <MotionButton
+                type="button"
+                className="primary flex-1 text-xs"
+                onClick={() => copyText(readyMessage, "msg")}
+              >
+                {copiedKey === "msg" ? (
+                  <Check size={15} aria-hidden="true" />
+                ) : (
+                  <Send size={15} aria-hidden="true" />
+                )}
+                {copiedKey === "msg" ? "پیام آماده کپی شد" : "کپی پیام آماده برای ارسال به مشتری"}
+              </MotionButton>
+              {subLink && (
+                <MotionButton
+                  type="button"
+                  className="secondary text-xs"
+                  onClick={() => copyText(subLink, "link")}
+                >
+                  {copiedKey === "link" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  {copiedKey === "link" ? "لینک کپی شد" : "کپی لینک ساب"}
+                </MotionButton>
+              )}
+            </div>
+
+            {provisioning.text_to_copy && (
+              <div className="grid gap-1.5 rounded-control border border-border bg-surface-tertiary p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground">متن تحویلی سرور مرکزی:</span>
+                  <button
+                    type="button"
+                    className="secondary min-h-8 px-2.5 py-1 text-xs"
+                    onClick={() => copyText(provisioning.text_to_copy!, "raw")}
+                  >
+                    {copiedKey === "raw" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                    {copiedKey === "raw" ? "کپی شد" : "کپی"}
+                  </button>
+                </div>
+                <pre dir="ltr" className="m-0 max-h-28 overflow-auto whitespace-pre-wrap text-[11.5px] text-foreground">
+                  {provisioning.text_to_copy}
+                </pre>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+          {onNewOrder ? (
+            <MotionButton type="button" className="secondary text-xs" onClick={onNewOrder}>
+              <Plus size={15} aria-hidden="true" />
+              ثبت مشتری / اشتراک بعدی
+            </MotionButton>
+          ) : (
+            <span />
+          )}
+          <button type="button" className="primary text-xs" onClick={close}>
+            بستن
+          </button>
+        </footer>
+      </div>
+    </Modal>
+  );
+}
 
 function PurchaseModal({
   plans,
@@ -64,7 +276,7 @@ function PurchaseModal({
   canCreate: boolean;
   canRenew: boolean;
   lowBalanceThreshold?: number;
-  completed: (msg: string, textToCopy?: string) => void;
+  completed: (msg: string, order?: PurchaseOrderItem, provisioning?: ProvisionPayload) => void;
   close: () => void;
 }) {
   const linkedCustomers = customers.filter(
@@ -134,7 +346,8 @@ function PurchaseModal({
           operation === "create_client"
             ? "مشتری ساخته شد و اشتراک «" + order.plan_title + "» آمادهٔ تحویل است."
             : "سفارش «" + order.plan_title + "» با موفقیت انجام شد.",
-          res.data.provisioning?.text_to_copy,
+          order,
+          res.data.provisioning,
         );
       }
     } catch (err) {
@@ -461,6 +674,10 @@ export default function OrdersPage({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [credentialsText, setCredentialsText] = useState("");
+  const [delivered, setDelivered] = useState<{
+    order: PurchaseOrderItem;
+    provisioning: ProvisionPayload;
+  } | null>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
   const [buying, setBuying] = useState(false);
   const [resolving, setResolving] = useState<PurchaseOrderItem | null>(null);
@@ -586,7 +803,7 @@ export default function OrdersPage({
         >
           <div className="grid gap-2">
             <span>{message}</span>
-            {credentialsText && (
+            {credentialsText && !delivered && (
               <div className="grid gap-2 rounded-control border border-border bg-surface p-3 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-foreground">اطلاعات تحویلی اشتراک:</span>
@@ -769,13 +986,28 @@ export default function OrdersPage({
             canCreate={canCreate}
             canRenew={canRenew}
             lowBalanceThreshold={lowBalanceThreshold}
-            completed={(msg, creds) => {
+            completed={(msg, order, prov) => {
               setBuying(false);
               setMessage(msg);
-              if (creds) setCredentialsText(creds);
+              if (prov?.text_to_copy) setCredentialsText(prov.text_to_copy);
+              if (order && prov) {
+                setDelivered({ order, provisioning: prov });
+              }
               setRevision((v) => v + 1);
             }}
             close={() => setBuying(false)}
+          />
+        )}
+        {delivered && (
+          <InstantDeliveryModal
+            order={delivered.order}
+            provisioning={delivered.provisioning}
+            onNewOrder={() => {
+              setDelivered(null);
+              setCredentialsText("");
+              setBuying(true);
+            }}
+            close={() => setDelivered(null)}
           />
         )}
         {resolving && (

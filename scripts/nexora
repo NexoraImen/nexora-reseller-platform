@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 umask 077
 
+repo="NexoraImen/nexora-reseller-platform"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 script_project_root="$(cd -- "$script_dir/.." && pwd)"
 project_root=""
@@ -33,19 +34,20 @@ fail() { printf 'Error: %s\n' "$1" >&2; exit "${2:-1}"; }
 
 usage() {
   cat <<'EOF'
-Nexora Reseller Platform — Management CLI
+Nexora Reseller Platform — Server Management CLI
 
-  nexora-reseller [--project-dir DIR] menu                            Interactive management menu (default in TTY)
-  nexora-reseller [--project-dir DIR] status                          Container status and HTTPS readiness check
-  nexora-reseller [--project-dir DIR] url                             Print configured panel HTTPS URL
-  nexora-reseller [--project-dir DIR] version                         Print installed version
-  nexora-reseller [--project-dir DIR] logs [app|web|db]               Show recent service logs
-  nexora-reseller [--project-dir DIR] restart                         Restart app and web containers
-  nexora-reseller [--project-dir DIR] backup                          Create and validate PostgreSQL dump
-  nexora-reseller [--project-dir DIR] restore <file> [--confirm-restore]  Validated DB restore with safety backup
-  nexora-reseller [--project-dir DIR] token                           Update upstream API token / base URL securely
-  nexora-reseller [--project-dir DIR] doctor                          Sanitized read-only diagnostics
-  nexora-reseller [--project-dir DIR] check                           Sanitized diagnostics report (no secrets)
+  nexora-reseller [--project-dir DIR] menu                               Interactive server control menu (default in TTY)
+  nexora-reseller [--project-dir DIR] status                             Check Docker containers, DB health, and live HTTPS
+  nexora-reseller [--project-dir DIR] url                                Display the panel's public HTTPS address
+  nexora-reseller [--project-dir DIR] version                            Display the currently installed release version
+  nexora-reseller [--project-dir DIR] logs [app|web|db]                  Show the last 100 log lines for a service (or all)
+  nexora-reseller [--project-dir DIR] restart                            Gracefully restart the app and Caddy web proxy
+  nexora-reseller [--project-dir DIR] backup                             Create and verify a PostgreSQL custom backup (.dump)
+  nexora-reseller [--project-dir DIR] restore <file> [--confirm-restore] Restore a verified backup (auto-saves current DB first)
+  nexora-reseller [--project-dir DIR] update [--force]                   Upgrade to the latest GitHub release (SHA-256 + backup)
+  nexora-reseller [--project-dir DIR] token                              Rotate upstream API token or base URL securely
+  nexora-reseller [--project-dir DIR] doctor                             Run a sanitized health report (excludes all secrets)
+  nexora-reseller [--project-dir DIR] check                              Alias for doctor (safe to share with support)
 EOF
 }
 
@@ -98,6 +100,12 @@ case "$command_name" in
     ;;
   restore)
     (($# >= 1 && $# <= 2)) || fail "Usage: nexora-reseller restore <backup-file> [--confirm-restore]" 2
+    ;;
+  update)
+    (($# <= 1)) || fail "Usage: nexora-reseller update [--force]" 2
+    if (($# == 1)) && [[ "$1" != "--force" ]]; then
+      fail "Usage: nexora-reseller update [--force]" 2
+    fi
     ;;
   *)
     fail "Unknown command: '$command_name'. Run: nexora-reseller --help" 2
@@ -171,20 +179,22 @@ case "$command_name" in
     while true; do
       ver="$(<"$project_root/VERSION")"
       printf '\n'
-      printf '  %s╔══════════════════════════════════════════════════╗%s\n' "$C_BLUE" "$C_RESET"
-      printf '  %s║%s     %sN E X O R A%s   %s│%s   %sReseller CLI v%-10s%s   %s║%s\n' \
+      printf '  %s╔══════════════════════════════════════════════════════════════╗%s\n' "$C_BLUE" "$C_RESET"
+      printf '  %s║%s      %sN E X O R A%s   %s│%s   %sReseller Server CLI  v%-12s%s   %s║%s\n' \
         "$C_BLUE" "$C_RESET" "$C_BOLD$C_LBLUE" "$C_RESET" "$C_GRAY" "$C_RESET" "$C_BOLD$C_WHITE" "$ver" "$C_RESET" "$C_BLUE" "$C_RESET"
-      printf '  %s╚══════════════════════════════════════════════════╝%s\n' "$C_BLUE" "$C_RESET"
-      printf '  %sPanel:%s https://%s/   %sPath:%s %s\n\n' "$C_GRAY" "$C_RESET" "${domain:-unset}" "$C_GRAY" "$C_RESET" "$project_root"
-      printf '    %s1%s)  Status & HTTPS health check\n' "$C_LBLUE" "$C_RESET"
-      printf '    %s2%s)  Show panel URL\n' "$C_LBLUE" "$C_RESET"
-      printf '    %s3%s)  View service logs\n' "$C_LBLUE" "$C_RESET"
-      printf '    %s4%s)  Restart app & web\n' "$C_LBLUE" "$C_RESET"
-      printf '    %s5%s)  Backup PostgreSQL database\n' "$C_LBLUE" "$C_RESET"
-      printf '    %s6%s)  Update upstream API token / URL\n' "$C_LBLUE" "$C_RESET"
-      printf '    %s7%s)  Run sanitized diagnostics (doctor)\n' "$C_LBLUE" "$C_RESET"
-      printf '    %s0%s)  Exit\n\n' "$C_GRAY" "$C_RESET"
-      read -r -p "  Select option [0-7]: " choice || break
+      printf '  %s╚══════════════════════════════════════════════════════════════╝%s\n' "$C_BLUE" "$C_RESET"
+      printf '  %sPanel:%s https://%s/   %sDir:%s %s\n\n' "$C_GRAY" "$C_RESET" "${domain:-unset}" "$C_GRAY" "$C_RESET" "$project_root"
+      printf '    %s1%s)  %sStatus%s     %s— Live container health & HTTPS readiness%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s2%s)  %sPanel URL%s  %s— Print public HTTPS address%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s3%s)  %sLogs%s       %s— View recent app, Caddy & database logs%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s4%s)  %sRestart%s    %s— Restart application & web proxy containers%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s5%s)  %sBackup%s     %s— Create & verify a PostgreSQL dump file%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s6%s)  %sRestore%s    %s— Restore a saved backup (auto safety snapshot)%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s7%s)  %sUpdate%s     %s— Upgrade to latest GitHub release (SHA-256)%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s8%s)  %sAPI Token%s  %s— Rotate upstream Connectix token or base URL%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s9%s)  %sDoctor%s     %s— Sanitized diagnostics report (no secrets)%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s0%s)  %sExit%s\n\n' "$C_GRAY" "$C_RESET" "$C_GRAY" "$C_RESET"
+      read -r -p "  Select option [0-9]: " choice || break
       printf '\n'
       case "$choice" in
         1) "$0" --project-dir "$project_root" status || true ;;
@@ -192,10 +202,27 @@ case "$command_name" in
         3) "$0" --project-dir "$project_root" logs || true ;;
         4) "$0" --project-dir "$project_root" restart || true ;;
         5) "$0" --project-dir "$project_root" backup || true ;;
-        6) bash "$project_root/scripts/configure-api-token.sh" || true ;;
-        7) "$0" --project-dir "$project_root" doctor || true ;;
+        6)
+          backup_root="${NEXORA_BACKUP_DIR:-/var/backups/nexora-reseller-platform}"
+          mapfile -t dumps < <(find "$backup_root" -maxdepth 1 -type f -name '*.dump' 2>/dev/null | sort -r)
+          if ((${#dumps[@]} == 0)); then
+            printf '  No .dump backup files found in %s\n' "$backup_root"
+          else
+            printf '  Available backups in %s:\n' "$backup_root"
+            for idx in "${!dumps[@]}"; do
+              printf '    %s%d%s) %s\n' "$C_LBLUE" "$((idx + 1))" "$C_RESET" "$(basename "${dumps[$idx]}")"
+            done
+            read -r -p "  Pick backup number (0 to cancel): " pick || true
+            if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= ${#dumps[@]} )); then
+              "$0" --project-dir "$project_root" restore "${dumps[$((pick - 1))]}" || true
+            fi
+          fi
+          ;;
+        7) "$0" --project-dir "$project_root" update || true ;;
+        8) bash "$project_root/scripts/configure-api-token.sh" || true ;;
+        9) "$0" --project-dir "$project_root" doctor || true ;;
         0|q|Q) break ;;
-        *) printf '  Invalid choice. Enter a number between 0 and 7.\n' ;;
+        *) printf '  Invalid choice. Enter a number between 0 and 9.\n' ;;
       esac
     done
     ;;
@@ -276,6 +303,69 @@ case "$command_name" in
       printf '  %s✓%s Database restored and HTTPS readiness verified.\n' "$C_GREEN" "$C_RESET"
     else
       fail "Database restored, but HTTPS readiness check failed; run: nexora-reseller doctor"
+    fi
+    ;;
+  update)
+    force_update=false
+    if (($# == 1)) && [[ "$1" == "--force" ]]; then
+      force_update=true
+    fi
+    command -v curl >/dev/null || fail "curl is required to check and download releases."
+    command -v tar >/dev/null || fail "tar is required to unpack releases."
+    command -v sha256sum >/dev/null || fail "sha256sum is required to verify release integrity."
+    current_version="$(<"$project_root/VERSION")"
+    printf '  Checking latest release (installed: v%s)...\n' "$current_version"
+    metadata="$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$repo/releases/latest")" || fail "Could not fetch release metadata from GitHub."
+    tag="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name", ""))' <<<"$metadata")"
+    [[ -n "$tag" && "$tag" =~ ^[[:alnum:]._-]+$ ]] || fail "Invalid latest release tag from GitHub."
+    if [[ "$tag" == "v$current_version" && "$force_update" != true ]]; then
+      printf '  %s✓%s Already running the latest release (%s). Use --force to reinstall.\n' "$C_GREEN" "$C_RESET" "$tag"
+      exit 0
+    fi
+    archive_name="nexora-reseller-platform-$tag.tar.gz"
+    mapfile -t release_urls < <(python3 -c '
+import json,sys
+assets = {item.get("name"): item.get("browser_download_url", "") for item in json.load(sys.stdin).get("assets", [])}
+for name in (sys.argv[1], sys.argv[1] + ".sha256"):
+    print(assets.get(name, ""))
+' "$archive_name" <<<"$metadata")
+    unset metadata
+    [[ ${#release_urls[@]} -eq 2 && -n "${release_urls[0]}" && -n "${release_urls[1]}" ]] || fail "Release $tag is missing expected archive or .sha256 assets."
+    for asset_url in "${release_urls[@]}"; do
+      [[ "$asset_url" == "https://github.com/$repo/releases/download/$tag/"* ]] || fail "Unexpected download URL in release $tag."
+    done
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf -- "$tmp_dir"' EXIT
+    release_dir="$tmp_dir/source"
+    mkdir -m 0755 "$release_dir"
+    printf '  Downloading %s and verifying SHA-256...\n' "$tag"
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "${release_urls[0]}" -o "$tmp_dir/$archive_name"
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "${release_urls[1]}" -o "$tmp_dir/$archive_name.sha256"
+    checksum_hash="$(awk 'NR == 1 {print $1}' "$tmp_dir/$archive_name.sha256")"
+    checksum_name="$(awk 'NR == 1 {print $2}' "$tmp_dir/$archive_name.sha256")"
+    [[ "$checksum_hash" =~ ^[[:xdigit:]]{64}$ && "$checksum_name" == "$archive_name" && "$(wc -l < "$tmp_dir/$archive_name.sha256")" -eq 1 ]] || fail "Malformed SHA-256 file in release $tag."
+    (cd "$tmp_dir" && sha256sum --check --status "$archive_name.sha256") || fail "SHA-256 verification failed; update aborted."
+    tar -xzf "$tmp_dir/$archive_name" -C "$release_dir" --strip-components=1
+    [[ -f "$release_dir/compose.yaml" && -f "$release_dir/scripts/installer-identity" && "$(<"$release_dir/scripts/installer-identity")" == "nexora-reseller-platform-v2" ]] || fail "Release $tag failed compatibility identity verification."
+
+    LAST_BACKUP_PATH=""
+    create_backup "nexora-pre-update"
+    printf '  %s✓%s Pre-update safety backup saved: %s\n' "$C_GREEN" "$C_RESET" "$LAST_BACKUP_PATH"
+
+    rm -f -- "$release_dir/.env"
+    cp -a "$release_dir/." "$project_root/"
+    chmod +x "$project_root/deploy/postgres/01-create-roles.sh" || true
+    if [[ -w /usr/local/bin && -f "$project_root/scripts/nexora" ]]; then
+      install -m 0755 "$project_root/scripts/nexora" /usr/local/bin/nexora-reseller || true
+    fi
+    printf '  Rebuilding containers and applying migrations for %s...\n' "$tag"
+    compose build app web
+    compose run --rm migrate
+    compose up -d --force-recreate app web
+    if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && ready_check; then
+      printf '  %s✓%s Updated to %s and verified live HTTPS readiness.\n' "$C_GREEN" "$C_RESET" "$tag"
+    else
+      fail "Updated files to $tag, but HTTPS readiness check failed; inspect: nexora-reseller doctor & logs (safety backup: $LAST_BACKUP_PATH)"
     fi
     ;;
   doctor|check)
