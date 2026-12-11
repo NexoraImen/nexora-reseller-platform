@@ -1,9 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence } from "motion/react";
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   Plus,
@@ -11,21 +13,26 @@ import {
   RefreshCw,
   Send,
   ShoppingBag,
+  Sparkles,
   XCircle,
 } from "lucide-react";
 import {
   api,
+  ApiError,
   digits,
   orderStatusLabels,
   type ConnectixPlan,
   type Customer,
+  type CustomerConnectixDetail,
   type DashboardData,
   type Me,
+  type PlanPolicyRow,
   type PurchaseOrderItem,
+  type WalletSummary,
 } from "./api";
 import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
-import { errorText, Field, Modal } from "./shared-ui";
+import { copyToClipboard, errorText, Field, Modal } from "./shared-ui";
 import {
   CopyValueField,
   EmptyState,
@@ -34,6 +41,30 @@ import {
   SkeletonRows,
   StatusBanner,
 } from "./ui-primitives";
+
+function newIdempotencyKey(): string {
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function isDefinitiveClientError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.status === 400 || err.status === 409 || err.status === 422)
+  );
+}
+
+function generateVpnPassword(length = 6): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+}
 
 const dateFmt = new Intl.DateTimeFormat("fa-IR", {
   month: "short",
@@ -80,17 +111,34 @@ function InstantDeliveryModal({
   onNewOrder?: () => void;
   close: () => void;
 }) {
+  const [prov, setProv] = useState<ProvisionPayload>(provisioning);
   const [copiedKey, setCopiedKey] = useState<"" | "link" | "msg" | "raw">("");
   const [copyErr, setCopyErr] = useState("");
+  const [showReadyText, setShowReadyText] = useState(false);
+  const [hydrating, setHydrating] = useState(false);
+  const [hydrateErr, setHydrateErr] = useState("");
+  const copyTimerRef = useRef<number | null>(null);
 
-  const subLink = provisioning.subscription_link || "";
-  const customerLabel = provisioning.customer_name || order.customer_name || "مشتری";
-  const serviceUsername = provisioning.username || "";
-  const planTitle = provisioning.active_plan?.title || order.plan_title;
-  const expireText = provisioning.expire_date
-    ? new Date(provisioning.expire_date).toLocaleDateString("fa-IR")
+  useEffect(() => {
+    setProv(provisioning);
+  }, [provisioning]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const subLink = prov.subscription_link || "";
+  const hasDeliveryPayload = Boolean(subLink || prov.text_to_copy);
+  const targetCustomerId = prov.customer_id || order.customer_id || "";
+  const customerLabel = prov.customer_name || order.customer_name || "مشتری";
+  const serviceUsername = prov.username || "";
+  const planTitle = prov.active_plan?.title || order.plan_title;
+  const expireText = prov.expire_date
+    ? new Date(prov.expire_date).toLocaleDateString("fa-IR")
     : "";
-  const trafficRaw = provisioning.active_plan?.traffic_amount;
+  const trafficRaw = prov.active_plan?.traffic_amount;
   const trafficText =
     trafficRaw === "Unlimited" || trafficRaw === null
       ? "نامحدود"
@@ -103,22 +151,61 @@ function InstantDeliveryModal({
     `طرح: ${planTitle}`,
     serviceUsername ? `نام کاربری: ${serviceUsername}` : "",
     trafficText ? `حجم: ${trafficText}` : "",
-    provisioning.count_of_devices ? `تعداد دستگاه: ${digits(provisioning.count_of_devices)}` : "",
+    prov.count_of_devices ? `تعداد دستگاه: ${digits(prov.count_of_devices)}` : "",
     expireText ? `تاریخ انقضا: ${expireText}` : "",
     subLink ? `\nلینک اتصال (ساب):\n${subLink}` : "",
-    !subLink && provisioning.text_to_copy ? `\n${provisioning.text_to_copy}` : "",
+    !subLink && prov.text_to_copy ? `\n${prov.text_to_copy}` : "",
   ]
     .filter(Boolean)
     .join("\n");
 
   async function copyText(text: string, key: "link" | "msg" | "raw") {
     setCopyErr("");
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    if (ok) {
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(""), 2200);
-    } catch {
-      setCopyErr("مرورگر اجازهٔ کپی خودکار را نداد؛ متن را دستی انتخاب کنید.");
+      copyTimerRef.current = window.setTimeout(() => setCopiedKey(""), 2200);
+    } else {
+      setCopiedKey("");
+      setCopyErr("مرورگر اجازهٔ کپی خودکار را نداد؛ متن زیر را دستی انتخاب و کپی کنید.");
+      if (key === "msg") setShowReadyText(true);
+    }
+  }
+
+  async function retryHydrate() {
+    if (!targetCustomerId || hydrating) return;
+    setHydrating(true);
+    setHydrateErr("");
+    try {
+      const res = await api<{ data: CustomerConnectixDetail }>(
+        `/customers/${targetCustomerId}/connectix`,
+      );
+      const cx = res.data.connectix;
+      if (cx && (cx.subscription_link || cx.qr_svg_data_uri)) {
+        setProv((prev) => ({
+          ...prev,
+          username: cx.username || prev.username,
+          subscription_link: cx.subscription_link || prev.subscription_link,
+          qr_svg_data_uri: cx.qr_svg_data_uri || prev.qr_svg_data_uri,
+          expire_date: cx.expire_date ?? prev.expire_date,
+          count_of_devices: cx.count_of_devices || prev.count_of_devices,
+          active_plan: cx.active_plan
+            ? {
+                title: cx.active_plan.title,
+                traffic_amount: cx.active_plan.traffic_amount,
+                used_traffic: cx.active_plan.used_traffic,
+                expire_date: cx.active_plan.expire_date,
+              }
+            : prev.active_plan,
+        }));
+      } else {
+        setHydrateErr("لینک اشتراک هنوز از سرور مرکزی دریافت نشد؛ چند لحظه دیگر دوباره تلاش کنید.");
+      }
+    } catch (err) {
+      setHydrateErr(errorText(err));
+    } finally {
+      setHydrating(false);
     }
   }
 
@@ -133,6 +220,36 @@ function InstantDeliveryModal({
           </div>
         </StatusBanner>
 
+        {!hasDeliveryPayload && (
+          <StatusBanner
+            tone="warning"
+            className="text-xs"
+            action={
+              targetCustomerId ? (
+                <MotionButton
+                  type="button"
+                  className="secondary min-h-8 px-2.5 py-1 text-xs"
+                  disabled={hydrating}
+                  onClick={() => {
+                    void retryHydrate();
+                  }}
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  {hydrating ? "در حال دریافت…" : "تلاش مجدد برای دریافت لینک و QR"}
+                </MotionButton>
+              ) : undefined
+            }
+          >
+            اطلاعات اتصال (لینک و QR) بلافاصله از سرور مرکزی دریافت نشد. اشتراک ثبت شده است؛ می‌توانید دریافت مجدد را امتحان کنید یا از پروندهٔ مشتری مشاهده نمایید.
+          </StatusBanner>
+        )}
+
+        {hydrateErr && (
+          <p role="alert" className="error m-0 text-xs">
+            {hydrateErr}
+          </p>
+        )}
+
         {copyErr && (
           <p role="alert" className="error m-0 text-xs">
             {copyErr}
@@ -141,9 +258,9 @@ function InstantDeliveryModal({
 
         <div className="grid gap-4 md:grid-cols-[210px_minmax(0,1fr)]">
           <div className="flex flex-col items-center justify-center gap-3 rounded-control border border-border bg-surface-tertiary p-4">
-            {provisioning.qr_svg_data_uri ? (
+            {prov.qr_svg_data_uri ? (
               <img
-                src={provisioning.qr_svg_data_uri}
+                src={prov.qr_svg_data_uri}
                 alt={`کد QR اشتراک ${serviceUsername || customerLabel}`}
                 className="size-44 rounded-control border border-border bg-white p-2"
               />
@@ -155,9 +272,9 @@ function InstantDeliveryModal({
                 </span>
               </div>
             )}
-            {provisioning.qr_svg_data_uri && (
+            {prov.qr_svg_data_uri && (
               <a
-                href={provisioning.qr_svg_data_uri}
+                href={prov.qr_svg_data_uri}
                 download={`${serviceUsername || "subscription"}-qr.svg`}
                 className="secondary inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control border border-border px-3 text-xs font-medium text-foreground no-underline"
               >
@@ -183,7 +300,7 @@ function InstantDeliveryModal({
                 <span className="block text-[11px] text-muted">حجم و دستگاه</span>
                 <strong className="mt-0.5 block text-foreground tabular-nums">
                   {trafficText || "مطابق طرح"}
-                  {provisioning.count_of_devices ? ` · ${digits(provisioning.count_of_devices)} دستگاه` : ""}
+                  {prov.count_of_devices ? ` · ${digits(prov.count_of_devices)} دستگاه` : ""}
                 </strong>
               </div>
               <div className="rounded-control border border-border bg-surface-tertiary px-3 py-2">
@@ -200,6 +317,7 @@ function InstantDeliveryModal({
               <MotionButton
                 type="button"
                 className="primary flex-1 text-xs"
+                disabled={!hasDeliveryPayload}
                 onClick={() => copyText(readyMessage, "msg")}
               >
                 {copiedKey === "msg" ? (
@@ -221,21 +339,49 @@ function InstantDeliveryModal({
               )}
             </div>
 
-            {provisioning.text_to_copy && (
+            {hasDeliveryPayload && (
+              <div className="grid gap-1.5">
+                <button
+                  type="button"
+                  className="text-button inline-flex items-center gap-1 self-start text-xs text-muted hover:text-foreground"
+                  aria-expanded={showReadyText}
+                  onClick={() => setShowReadyText((v) => !v)}
+                >
+                  {showReadyText ? (
+                    <ChevronUp size={14} aria-hidden="true" />
+                  ) : (
+                    <ChevronDown size={14} aria-hidden="true" />
+                  )}
+                  {showReadyText ? "بستن متن پیام آماده" : "مشاهده و کپی دستی پیام آماده"}
+                </button>
+                {showReadyText && (
+                  <textarea
+                    readOnly
+                    rows={5}
+                    aria-label="متن پیام آماده برای ارسال به مشتری"
+                    value={readyMessage}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="w-full resize-none rounded-control border border-border bg-surface-tertiary p-2.5 text-xs leading-5 text-foreground"
+                  />
+                )}
+              </div>
+            )}
+
+            {prov.text_to_copy && (
               <div className="grid gap-1.5 rounded-control border border-border bg-surface-tertiary p-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">متن تحویلی سرور مرکزی:</span>
                   <button
                     type="button"
                     className="secondary min-h-8 px-2.5 py-1 text-xs"
-                    onClick={() => copyText(provisioning.text_to_copy!, "raw")}
+                    onClick={() => copyText(prov.text_to_copy!, "raw")}
                   >
                     {copiedKey === "raw" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                     {copiedKey === "raw" ? "کپی شد" : "کپی"}
                   </button>
                 </div>
                 <pre dir="ltr" className="m-0 max-h-28 overflow-auto whitespace-pre-wrap text-[11.5px] text-foreground">
-                  {provisioning.text_to_copy}
+                  {prov.text_to_copy}
                 </pre>
               </div>
             )}
@@ -272,7 +418,7 @@ function PurchaseModal({
 }: {
   plans: ConnectixPlan[];
   customers: Customer[];
-  walletAvailable: number;
+  walletAvailable: number | null;
   canCreate: boolean;
   canRenew: boolean;
   lowBalanceThreshold?: number;
@@ -289,25 +435,57 @@ function PurchaseModal({
   const [customerId, setCustomerId] = useState(linkedCustomers[0]?.id ?? "");
   const [customerName, setCustomerName] = useState("");
   const [vpnPassword, setVpnPassword] = useState("");
+  const [vpnPasswordRevealed, setVpnPasswordRevealed] = useState(false);
   const [phone, setPhone] = useState("");
-  const [idempotencyKey] = useState(() =>
-    typeof crypto !== "undefined" && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-  );
+  const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
+  const [hadError, setHadError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (plans.length && (!planId || !plans.some((p) => p.id === planId))) {
+      setPlanId(plans[0].id);
+    }
+  }, [plans, planId]);
+
+  useEffect(() => {
+    const linked = customers.filter(
+      (c) => c.connectix_client_id && c.status !== "archived",
+    );
+    if (linked.length && (!customerId || !linked.some((c) => c.id === customerId))) {
+      setCustomerId(linked[0].id);
+    }
+  }, [customers, customerId]);
+
+  function rotateIfErrored() {
+    if (hadError) {
+      setIdempotencyKey(newIdempotencyKey());
+      setHadError(false);
+    }
+  }
+
+  function fillVpnPassword() {
+    rotateIfErrored();
+    setVpnPassword(generateVpnPassword(6));
+    setVpnPasswordRevealed(true);
+  }
 
   const selectedPlan = plans.find((p) => p.id === planId);
   const price = selectedPlan?.reseller_price_toman ?? selectedPlan?.sell_price ?? 0;
   const retail = selectedPlan?.retail_price_toman ?? price;
   const expectedProfit = retail - price;
-  const remainingAfter = walletAvailable - price;
+  const remainingAfter = walletAvailable !== null ? walletAvailable - price : null;
+  const insufficientBalance = walletAvailable !== null && price > walletAvailable;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (busy) return;
     if (!planId) {
       setError("یک طرح فعال انتخاب کنید.");
+      return;
+    }
+    if (operation === "create_client" && !customerName.trim()) {
+      setError("نام مشتری را وارد کنید.");
       return;
     }
     if (operation === "add_plan" && !customerId) {
@@ -352,6 +530,12 @@ function PurchaseModal({
       }
     } catch (err) {
       setError(errorText(err));
+      if (isDefinitiveClientError(err)) {
+        setIdempotencyKey(newIdempotencyKey());
+        setHadError(false);
+      } else {
+        setHadError(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -365,11 +549,17 @@ function PurchaseModal({
       }}
     >
       <form onSubmit={submit}>
-        <div className="mb-4 flex items-center justify-between rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5 text-xs">
+        <div className="mb-4 flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5 text-xs">
           <span className="text-muted">موجودی کیف پول شما:</span>
-          <strong className="font-bold text-foreground tabular-nums">
-            {digits(walletAvailable)} تومان
-          </strong>
+          {walletAvailable === null ? (
+            <span className="font-medium text-muted">
+              موجودی: دسترسی مشاهده غیرفعال است
+            </span>
+          ) : (
+            <strong className="font-bold text-foreground tabular-nums">
+              {digits(walletAvailable)} تومان
+            </strong>
+          )}
         </div>
 
         <div className="mb-4">
@@ -380,7 +570,10 @@ function PurchaseModal({
             layoutPrefix="purchase-op-tabs"
             label="نوع عملیات خرید"
             value={operation}
-            onChange={setOperation}
+            onChange={(next) => {
+              if (next !== operation) rotateIfErrored();
+              setOperation(next);
+            }}
             items={[
               { id: "create_client" as const, label: "ساخت کاربر جدید" },
               { id: "add_plan" as const, label: "افزودن پلن به مشتری" },
@@ -397,7 +590,10 @@ function PurchaseModal({
               name="plan"
               label="طرح اشتراک"
               value={planId}
-              onChange={setPlanId}
+              onChange={(next) => {
+                if (next !== planId) rotateIfErrored();
+                setPlanId(next);
+              }}
               options={plans.map((p) => ({
                 value: p.id,
                 label: `${p.title} (${digits(p.reseller_price_toman ?? p.sell_price)} تومان)`,
@@ -411,26 +607,52 @@ function PurchaseModal({
               <Field label="نام مشتری در نکسورا (الزامی)" required>
                 <input
                   value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
+                  onChange={(e) => {
+                    rotateIfErrored();
+                    setCustomerName(e.target.value);
+                  }}
                   required
                   maxLength={120}
                   placeholder="مثلاً علی احمدی"
                 />
               </Field>
               <div className="grid gap-3">
-                <PasswordInput
-                  label="گذرواژهٔ سرویس (۵ تا ۸ نویسه)"
-                  value={vpnPassword}
-                  onChange={setVpnPassword}
-                  required
-                  minLength={5}
-                  placeholder="12345"
-                  hint="۵ تا ۸ نویسه؛ فقط حروف و اعداد"
-                />
+                <div className="grid gap-1.5">
+                  <PasswordInput
+                    label="گذرواژهٔ سرویس (۵ تا ۸ نویسه)"
+                    value={vpnPassword}
+                    onChange={(next) => {
+                      rotateIfErrored();
+                      setVpnPassword(next);
+                    }}
+                    required
+                    minLength={5}
+                    maxLength={8}
+                    pattern="[a-zA-Z0-9]{5,8}"
+                    autoComplete="new-password"
+                    revealed={vpnPasswordRevealed}
+                    onRevealedChange={setVpnPasswordRevealed}
+                    placeholder="12345"
+                    hint="۵ تا ۸ نویسه؛ فقط حروف انگلیسی و اعداد"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      className="secondary min-h-8 px-2.5 py-1 text-xs"
+                      onClick={fillVpnPassword}
+                    >
+                      <Sparkles size={13} aria-hidden="true" />
+                      تولید گذرواژهٔ تصادفی
+                    </button>
+                  </div>
+                </div>
                 <Field label="تلفن (اختیاری)">
                   <input
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => {
+                      rotateIfErrored();
+                      setPhone(e.target.value);
+                    }}
                     maxLength={32}
                     dir="ltr"
                     placeholder="09123456789"
@@ -445,7 +667,10 @@ function PurchaseModal({
                   name="customer"
                   label="مشتری هدف"
                   value={customerId}
-                  onChange={setCustomerId}
+                  onChange={(next) => {
+                    if (next !== customerId) rotateIfErrored();
+                    setCustomerId(next);
+                  }}
                   options={linkedCustomers.map((c) => ({
                     value: c.id,
                     label: `${c.name}${c.connectix_username ? ` (${c.connectix_username})` : ""}`,
@@ -483,18 +708,20 @@ function PurchaseModal({
                 {digits(expectedProfit)} تومان
               </strong>
             </div>
-            <div className="flex items-center justify-between text-[11.5px]">
-              <span className="text-muted">موجودی پس از خرید:</span>
-              <span className="text-muted tabular-nums">
-                {remainingAfter >= 0 ? `${digits(remainingAfter)} تومان` : "کسری موجودی"}
-              </span>
-            </div>
-            {price > walletAvailable && (
+            {remainingAfter !== null && (
+              <div className="flex items-center justify-between text-[11.5px]">
+                <span className="text-muted">موجودی پس از خرید:</span>
+                <span className="text-muted tabular-nums">
+                  {remainingAfter >= 0 ? `${digits(remainingAfter)} تومان` : "کسری موجودی"}
+                </span>
+              </div>
+            )}
+            {insufficientBalance && (
               <StatusBanner tone="error" className="mt-1 py-2 text-xs">
                 موجودی کیف پول برای این طرح کافی نیست.
               </StatusBanner>
             )}
-            {price <= walletAvailable && remainingAfter < lowBalanceThreshold && (
+            {remainingAfter !== null && !insufficientBalance && remainingAfter < lowBalanceThreshold && (
               <span className="mt-1 block text-warning">
                 پس از این خرید موجودی شما به کمتر از حد آستانه ({digits(lowBalanceThreshold)} تومان) می‌رسد.
               </span>
@@ -515,7 +742,7 @@ function PurchaseModal({
             disabled={
               busy ||
               !plans.length ||
-              price > walletAvailable ||
+              insufficientBalance ||
               (operation === "add_plan" && !linkedCustomers.length)
             }
           >
@@ -655,21 +882,32 @@ function ResolveOrderModal({
 export default function OrdersPage({
   me,
   createCustomerIntent = 0,
+  onCustomerIntentHandled,
 }: {
   me: Me;
   createCustomerIntent?: number;
+  onCustomerIntentHandled?: () => void;
 }) {
   const admin = me.role === "admin";
-  const canCreate = Boolean(me.reseller?.permissions.includes("subscriptions.create") && me.reseller.permissions.includes("customers.create"));
-  const canRenew = Boolean(me.reseller?.permissions.includes("subscriptions.renew"));
+  const permissions = me.reseller?.permissions ?? [];
+  const canReadOrders = admin || permissions.includes("orders.read");
+  const canReadCustomers = !admin && permissions.includes("customers.read");
+  const canReadPlans = !admin && permissions.includes("plans.read");
+  const canReadWallet = !admin && permissions.includes("wallet.read");
+  const canCreate = Boolean(
+    permissions.includes("subscriptions.create") &&
+      permissions.includes("customers.create"),
+  );
+  const canRenew = Boolean(permissions.includes("subscriptions.renew"));
   const [orders, setOrders] = useState<PurchaseOrderItem[]>([]);
   const [plans, setPlans] = useState<ConnectixPlan[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [walletAvailable, setWalletAvailable] = useState(0);
+  const [walletAvailable, setWalletAvailable] = useState<number | null>(null);
   const [lowBalanceThreshold, setLowBalanceThreshold] = useState(200000);
   const [lowBalance, setLowBalance] = useState(false);
   const [statusFilter, setStatusFilter] = useState<"all" | "succeeded" | "unknown" | "failed">("all");
   const [connectixReady, setConnectixReady] = useState(false);
+  const [connectixReason, setConnectixReason] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -683,44 +921,170 @@ export default function OrdersPage({
   const [resolving, setResolving] = useState<PurchaseOrderItem | null>(null);
   const [revision, setRevision] = useState(0);
   const [handledCustomerIntent, setHandledCustomerIntent] = useState(0);
+  const copyCredsTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyCredsTimerRef.current) window.clearTimeout(copyCredsTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError("");
     const ordersPath = admin ? "/admin/orders" : "/orders";
-    Promise.all([
-      api<{ data: PurchaseOrderItem[] }>(ordersPath, "GET", undefined, controller.signal),
-      api<{ data: DashboardData }>("/dashboard?days=30", "GET", undefined, controller.signal),
-      ...(admin
-        ? []
-        : [
-            api<{ data: Customer[] }>("/customers?per_page=100", "GET", undefined, controller.signal),
-          ]),
-    ])
-      .then(([ordRes, dashRes, custRes]) => {
-        setOrders(ordRes.data);
-        setConnectixReady(dashRes.data.connectix.available);
-        setPlans(dashRes.data.connectix.enabled_plans ?? []);
-        setWalletAvailable(dashRes.data.wallet?.available ?? 0);
-        setLowBalance(Boolean(dashRes.data.alerts?.low_balance));
-        setLowBalanceThreshold(dashRes.data.alerts?.low_balance_threshold_toman ?? 200000);
-        if (custRes) setCustomers(custRes.data as Customer[]);
-      })
-      .catch((err) => {
-        if (err.name !== "AbortError") setError(errorText(err));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
+    const ordersPromise = canReadOrders
+      ? api<{ data: PurchaseOrderItem[] }>(ordersPath, "GET", undefined, controller.signal)
+      : null;
+
+    if (admin) {
+      const dashPromise = api<{ data: DashboardData }>(
+        "/dashboard?days=30",
+        "GET",
+        undefined,
+        controller.signal,
+      );
+      Promise.allSettled([ordersPromise, dashPromise])
+        .then(([ordResult, dashResult]) => {
+          if (controller.signal.aborted) return;
+          if (ordResult.status === "fulfilled" && ordResult.value) {
+            setOrders(ordResult.value.data);
+          } else if (ordResult.status === "rejected" && ordResult.reason?.name !== "AbortError") {
+            setError(errorText(ordResult.reason));
+          }
+          if (dashResult.status === "fulfilled") {
+            setConnectixReady(dashResult.value.data.connectix.available);
+            setConnectixReason(dashResult.value.data.connectix.reason ?? "");
+            setPlans(dashResult.value.data.connectix.enabled_plans ?? []);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    } else if (canReadCustomers) {
+      const dashPromise = api<{ data: DashboardData }>(
+        "/dashboard?days=30",
+        "GET",
+        undefined,
+        controller.signal,
+      );
+      const custPromise = api<{ data: Customer[] }>(
+        "/customers?per_page=100",
+        "GET",
+        undefined,
+        controller.signal,
+      );
+      Promise.allSettled([ordersPromise, dashPromise, custPromise])
+        .then(([ordResult, dashResult, custResult]) => {
+          if (controller.signal.aborted) return;
+          if (ordResult.status === "fulfilled" && ordResult.value) {
+            setOrders(ordResult.value.data);
+          } else if (ordResult.status === "rejected" && ordResult.reason?.name !== "AbortError") {
+            setError(errorText(ordResult.reason));
+          }
+          if (dashResult.status === "fulfilled") {
+            setConnectixReady(dashResult.value.data.connectix.available);
+            setConnectixReason(dashResult.value.data.connectix.reason ?? "");
+            setPlans(dashResult.value.data.connectix.enabled_plans ?? []);
+            setWalletAvailable(dashResult.value.data.wallet?.available ?? null);
+            setLowBalance(Boolean(dashResult.value.data.alerts?.low_balance));
+            setLowBalanceThreshold(
+              dashResult.value.data.alerts?.low_balance_threshold_toman ?? 200000,
+            );
+          } else if (dashResult.status === "rejected" && dashResult.reason?.name !== "AbortError") {
+            if (dashResult.reason instanceof ApiError && dashResult.reason.status === 403) {
+              setConnectixReason("permission_denied");
+            } else if (!canReadOrders) {
+              setError(errorText(dashResult.reason));
+            }
+          }
+          if (custResult.status === "fulfilled") {
+            setCustomers(custResult.value.data);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    } else {
+      const plansPromise = canReadPlans
+        ? api<{ data: PlanPolicyRow[]; meta?: { available?: boolean } }>(
+            "/plans",
+            "GET",
+            undefined,
+            controller.signal,
+          )
+        : null;
+      const walletPromise = canReadWallet
+        ? api<{ data: { summary?: WalletSummary } }>(
+            "/wallet",
+            "GET",
+            undefined,
+            controller.signal,
+          )
+        : null;
+      Promise.allSettled([ordersPromise, plansPromise, walletPromise])
+        .then(([ordResult, plansResult, walletResult]) => {
+          if (controller.signal.aborted) return;
+          if (ordResult.status === "fulfilled" && ordResult.value) {
+            setOrders(ordResult.value.data);
+          } else if (ordResult.status === "rejected" && ordResult.reason?.name !== "AbortError") {
+            setError(errorText(ordResult.reason));
+          }
+
+          if (!canReadPlans) {
+            setConnectixReady(false);
+            setConnectixReason("permission_denied");
+            setPlans([]);
+          } else if (plansResult.status === "fulfilled" && plansResult.value) {
+            const enabled: ConnectixPlan[] = plansResult.value.data
+              .filter((p) => p.enabled)
+              .map((p) => ({
+                ...p,
+                sell_price: p.reseller_price_toman,
+              }));
+            setConnectixReady(Boolean(plansResult.value.meta?.available));
+            setConnectixReason("");
+            setPlans(enabled);
+          } else if (plansResult.status === "rejected" && plansResult.reason?.name !== "AbortError") {
+            setConnectixReady(false);
+            setPlans([]);
+            if (plansResult.reason instanceof ApiError && plansResult.reason.status === 403) {
+              setConnectixReason("permission_denied");
+            }
+          }
+
+          if (!canReadWallet) {
+            setWalletAvailable(null);
+            setLowBalance(false);
+          } else if (walletResult.status === "fulfilled" && walletResult.value) {
+            const summary = walletResult.value.data.summary;
+            setWalletAvailable(summary?.available ?? null);
+            setLowBalance(Boolean(summary?.low_balance));
+            setLowBalanceThreshold(summary?.low_balance_threshold_toman ?? 200000);
+          } else {
+            setWalletAvailable(null);
+            setLowBalance(false);
+          }
+          setCustomers([]);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    }
     return () => controller.abort();
-  }, [admin, revision]);
+  }, [admin, canReadOrders, canReadCustomers, canReadPlans, canReadWallet, revision]);
 
   useEffect(() => {
     if (admin || createCustomerIntent <= handledCustomerIntent || loading) return;
     setHandledCustomerIntent(createCustomerIntent);
+    onCustomerIntentHandled?.();
     if (!canCreate || !connectixReady || !plans.length) {
-      setError("صدور اشتراک فعلاً در دسترس نیست؛ تنظیم سرویس یا دسترسی حساب را با مدیر بررسی کنید.");
+      setError(
+        connectixReason === "permission_denied"
+          ? "دسترسی مشاهدهٔ طرح‌ها یا صدور اشتراک برای حساب شما فعال نیست."
+          : "صدور اشتراک فعلاً در دسترس نیست؛ تنظیم سرویس یا دسترسی حساب را با مدیر بررسی کنید.",
+      );
       return;
     }
     setError("");
@@ -730,21 +1094,28 @@ export default function OrdersPage({
     admin,
     canCreate,
     connectixReady,
+    connectixReason,
     createCustomerIntent,
     handledCustomerIntent,
     loading,
+    onCustomerIntentHandled,
     plans.length,
   ]);
 
   async function copyCreds() {
-    try {
-      await navigator.clipboard.writeText(credentialsText);
+    const ok = await copyToClipboard(credentialsText);
+    if (copyCredsTimerRef.current) window.clearTimeout(copyCredsTimerRef.current);
+    if (ok) {
       setCopiedCreds(true);
-      setTimeout(() => setCopiedCreds(false), 2000);
-    } catch {
+      copyCredsTimerRef.current = window.setTimeout(() => setCopiedCreds(false), 2000);
+    } else {
       setError("کپی خودکار انجام نشد؛ متن را دستی انتخاب کنید.");
     }
   }
+
+  const filteredOrders = orders.filter(
+    (o) => statusFilter === "all" || o.status === statusFilter,
+  );
 
   return (
     <section className="mx-auto min-w-0 max-w-[1280px]" aria-label="سفارش‌ها و خرید">
@@ -839,7 +1210,7 @@ export default function OrdersPage({
         </StatusBanner>
       )}
 
-      {!admin && lowBalance && (
+      {!admin && lowBalance && walletAvailable !== null && (
         <StatusBanner tone="warning" className="mb-4 text-xs">
           موجودی کیف پول شما ({digits(walletAvailable)} تومان) کمتر از حد آستانه ({digits(lowBalanceThreshold)} تومان) است.
         </StatusBanner>
@@ -865,7 +1236,13 @@ export default function OrdersPage({
             <span className="sr-only">در حال دریافت سفارش‌ها…</span>
             <SkeletonRows rows={4} />
           </div>
-        ) : orders.filter((o) => statusFilter === "all" || o.status === statusFilter).length ? (
+        ) : !canReadOrders ? (
+          <EmptyState
+            icon={<ShoppingBag size={24} aria-hidden="true" />}
+            title="دسترسی مشاهدهٔ سفارش‌ها فعال نیست"
+            description="برای مشاهدهٔ تاریخچهٔ سفارش‌ها، مجوز مربوطه باید از مدیر سامانه فعال شود."
+          />
+        ) : filteredOrders.length ? (
           <div className="table-scroll overflow-x-auto">
             <table className="w-full border-collapse text-start text-[13px]">
               <thead>
@@ -880,88 +1257,130 @@ export default function OrdersPage({
                 </tr>
               </thead>
               <tbody>
-                {orders
-                  .filter((o) => statusFilter === "all" || o.status === statusFilter)
-                  .map((order) => (
-                  <tr key={order.id}>
-                    {admin && (
-                      <td className="font-medium text-foreground">
-                        <span className="mobile-label" aria-hidden="true">نماینده</span>
-                        {order.reseller_name ?? "—"}
-                      </td>
-                    )}
-                    <td>
-                      <span className="mobile-label" aria-hidden="true">مشتری</span>
-                      {order.customer_name ?? "—"}
-                    </td>
-                    <td>
-                      <span className="mobile-label" aria-hidden="true">طرح</span>
-                      <span className="block font-medium text-foreground">{order.plan_title}</span>
-                      <span className="text-xs text-muted">
-                        {order.operation === "create_client" ? "ساخت کاربر جدید" : "افزودن پلن"}
-                      </span>
-                    </td>
-                    <td className="tabular-nums">
-                      <span className="mobile-label" aria-hidden="true">مبلغ</span>
-                      <strong className="block font-semibold text-foreground">
-                        {digits(order.wholesale_price_toman || order.amount_toman)} تومان
-                      </strong>
-                      <span className="text-[11px] text-success">
-                        فروش {digits(order.retail_price_toman || order.amount_toman)} · سود {digits(order.profit_toman ?? 0)}
-                      </span>
-                    </td>
-                    <td>
-                      <span className="mobile-label" aria-hidden="true">وضعیت</span>
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium ${
-                          order.status === "succeeded"
-                            ? "bg-success-soft text-success"
-                            : order.status === "failed"
-                              ? "bg-danger-soft text-danger"
-                              : "bg-warning-soft text-warning"
-                        }`}
-                      >
-                        {order.status === "succeeded" ? (
-                          <CheckCircle2 size={13} aria-hidden="true" />
-                        ) : order.status === "failed" ? (
-                          <XCircle size={13} aria-hidden="true" />
-                        ) : (
-                          <AlertTriangle size={13} aria-hidden="true" />
-                        )}
-                        {orderStatusLabels[order.status] ?? order.status}
-                      </span>
-                      {order.error_message && order.status !== "succeeded" && (
-                        <span className="mt-1 block max-w-[240px] truncate text-[11px] text-muted" title={order.error_message}>
-                          {order.error_message}
-                        </span>
+                {filteredOrders.map((order) => {
+                  const wholesale = order.wholesale_price_toman ?? order.amount_toman;
+                  const retail = order.retail_price_toman ?? order.amount_toman;
+                  const profit = order.profit_toman ?? 0;
+                  return (
+                    <tr key={order.id}>
+                      {admin && (
+                        <td className="font-medium text-foreground">
+                          <span className="mobile-label" aria-hidden="true">نماینده</span>
+                          <span className="min-w-0 truncate">{order.reseller_name ?? "—"}</span>
+                        </td>
                       )}
-                    </td>
-                    <td className="text-xs text-muted tabular-nums">
-                      <span className="mobile-label" aria-hidden="true">زمان</span>
-                      {dateFmt.format(new Date(order.created_at))}
-                    </td>
-                    {admin && (
                       <td>
-                        <span className="mobile-label" aria-hidden="true">بررسی</span>
-                        <div className="row-actions flex justify-end">
-                          {order.status === "unknown" ? (
-                            <MotionButton
-                              className="secondary px-3 py-1.5 text-xs"
-                              onClick={() => setResolving(order)}
-                            >
-                              تعیین تکلیف
-                            </MotionButton>
+                        <span className="mobile-label" aria-hidden="true">مشتری</span>
+                        <span className="min-w-0 truncate">{order.customer_name ?? "—"}</span>
+                      </td>
+                      <td>
+                        <span className="mobile-label" aria-hidden="true">طرح</span>
+                        <div className="min-w-0 flex flex-col items-end gap-0.5 text-end md:items-start md:text-start">
+                          <span className="max-w-full truncate font-medium text-foreground">
+                            {order.plan_title}
+                          </span>
+                          <span className="text-xs text-muted">
+                            {order.operation === "create_client" ? "ساخت کاربر جدید" : "افزودن پلن"}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="tabular-nums">
+                        <span className="mobile-label" aria-hidden="true">مبلغ</span>
+                        <div className="min-w-0 flex flex-col items-end gap-0.5 text-end md:items-start md:text-start">
+                          <strong className="font-semibold text-foreground">
+                            {digits(wholesale)} تومان
+                          </strong>
+                          {order.status !== "failed" ? (
+                            <span className="text-[11px] text-muted">
+                              فروش {digits(retail)} · سود{" "}
+                              <span
+                                className={
+                                  profit >= 0
+                                    ? "font-medium text-success"
+                                    : "font-medium text-danger"
+                                }
+                              >
+                                {digits(profit)}
+                              </span>
+                            </span>
                           ) : (
-                            <span className="text-xs text-muted">—</span>
+                            <span className="text-[11px] text-muted">سفارش ناموفق</span>
                           )}
                         </div>
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td>
+                        <span className="mobile-label" aria-hidden="true">وضعیت</span>
+                        <div className="min-w-0 flex flex-col items-end gap-0.5 text-end md:items-start md:text-start">
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium ${
+                              order.status === "succeeded"
+                                ? "bg-success-soft text-success"
+                                : order.status === "failed"
+                                  ? "bg-danger-soft text-danger"
+                                  : "bg-warning-soft text-warning"
+                            }`}
+                          >
+                            {order.status === "succeeded" ? (
+                              <CheckCircle2 size={13} aria-hidden="true" />
+                            ) : order.status === "failed" ? (
+                              <XCircle size={13} aria-hidden="true" />
+                            ) : (
+                              <AlertTriangle size={13} aria-hidden="true" />
+                            )}
+                            {orderStatusLabels[order.status] ?? order.status}
+                          </span>
+                          {order.error_message && order.status !== "succeeded" && (
+                            <span
+                              className="mt-0.5 max-w-[220px] truncate text-[11px] text-muted sm:max-w-[240px]"
+                              title={order.error_message}
+                            >
+                              {order.error_message}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="text-xs text-muted tabular-nums">
+                        <span className="mobile-label" aria-hidden="true">زمان</span>
+                        <span>{dateFmt.format(new Date(order.created_at))}</span>
+                      </td>
+                      {admin && (
+                        <td>
+                          <span className="mobile-label" aria-hidden="true">بررسی</span>
+                          <div className="row-actions flex justify-end">
+                            {order.status === "unknown" ? (
+                              <MotionButton
+                                className="secondary px-3 py-1.5 text-xs"
+                                onClick={() => setResolving(order)}
+                              >
+                                تعیین تکلیف
+                              </MotionButton>
+                            ) : (
+                              <span className="text-xs text-muted">—</span>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+        ) : orders.length > 0 ? (
+          <EmptyState
+            icon={<ShoppingBag size={24} aria-hidden="true" />}
+            title="سفارشی با این وضعیت پیدا نشد"
+            description="هیچ سفارشی با فیلتر انتخاب‌شده وجود ندارد."
+            action={
+              <button
+                type="button"
+                className="secondary text-xs"
+                onClick={() => setStatusFilter("all")}
+              >
+                نمایش همه
+              </button>
+            }
+          />
         ) : (
           <EmptyState
             icon={<ShoppingBag size={24} aria-hidden="true" />}
@@ -969,9 +1388,13 @@ export default function OrdersPage({
             description={
               admin
                 ? "سفارش‌های ثبت‌شده توسط نمایندگان اینجا فهرست می‌شوند."
-                : connectixReady
-                  ? "با داشتن موجودی کیف پول می‌توانید از دکمهٔ «خرید / صدور اشتراک» استفاده کنید."
-                  : "برای خرید اشتراک، ابتدا اتصال سرور مرکزی باید برقرار شود."
+                : !(canCreate || canRenew)
+                  ? "سفارش‌های ثبت‌شده در حساب شما اینجا فهرست می‌شوند."
+                  : connectixReason === "permission_denied"
+                    ? "دسترسی مشاهدهٔ طرح‌ها یا ثبت سفارش برای حساب شما فعال نیست؛ از مدیر سامانه درخواست دسترسی کنید."
+                    : connectixReady
+                      ? "با داشتن موجودی کیف پول می‌توانید از دکمهٔ «خرید / صدور اشتراک» استفاده کنید."
+                      : "برای خرید اشتراک، ابتدا اتصال سرور مرکزی باید برقرار شود."
             }
           />
         )}

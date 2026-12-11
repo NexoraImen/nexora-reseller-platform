@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   animate,
   useMotionValue,
@@ -92,23 +92,29 @@ export function AnimatedTabs<T extends string>({
   const generatedId = useId();
   const layoutId = layoutPrefix ?? `tabs-${generatedId}`;
   const reducedMotion = useReducedMotion();
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  function moveSelection(currentIndex: number, delta: number) {
-    const nextIndex = (currentIndex + delta + items.length) % items.length;
-    onChange(items[nextIndex].id);
+  function selectIndex(nextIndex: number) {
+    if (!items.length) return;
+    const normalized = ((nextIndex % items.length) + items.length) % items.length;
+    onChange(items[normalized].id);
+    tabRefs.current[normalized]?.focus();
   }
 
   return (
     <div
       role="tablist"
       aria-label={label}
-      className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-control border border-border bg-surface-tertiary p-1"
+      className="inline-flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-control border border-border bg-surface-tertiary p-1 sm:flex-wrap"
     >
       {items.map((item, index) => {
         const selected = item.id === value;
         return (
           <m.button
             key={item.id}
+            ref={(el) => {
+              tabRefs.current[index] = el;
+            }}
             type="button"
             role="tab"
             aria-selected={selected}
@@ -117,14 +123,20 @@ export function AnimatedTabs<T extends string>({
             onKeyDown={(event) => {
               if (event.key === "ArrowLeft") {
                 event.preventDefault();
-                moveSelection(index, 1);
+                selectIndex(index + 1);
               } else if (event.key === "ArrowRight") {
                 event.preventDefault();
-                moveSelection(index, -1);
+                selectIndex(index - 1);
+              } else if (event.key === "Home") {
+                event.preventDefault();
+                selectIndex(0);
+              } else if (event.key === "End") {
+                event.preventDefault();
+                selectIndex(items.length - 1);
               }
             }}
             whileTap={reducedMotion ? undefined : { scale: 0.98 }}
-            className={`relative min-h-9 whitespace-nowrap rounded-[8px] border-0 px-3 py-1.5 text-xs font-semibold transition-colors ${
+            className={`relative min-h-9 shrink-0 whitespace-nowrap rounded-[8px] border-0 px-3 py-1.5 text-xs font-semibold transition-colors ${
               selected
                 ? "text-accent-ink"
                 : "bg-transparent text-muted hover:text-foreground"

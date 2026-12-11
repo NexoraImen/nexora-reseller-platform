@@ -1,4 +1,5 @@
 from datetime import datetime, time, timedelta
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import login, logout
@@ -91,6 +92,13 @@ def validated(serializer_class, request, *, partial=False):
     serializer = serializer_class(data=request.data, partial=partial)
     serializer.is_valid(raise_exception=True)
     return serializer.validated_data
+
+
+def _parse_uuid_param(raw: str, field_name: str = "reseller_id") -> UUID:
+    try:
+        return UUID(str(raw).strip())
+    except (ValueError, TypeError, AttributeError):
+        raise ValidationError({field_name: "شناسهٔ نماینده معتبر نیست."}) from None
 
 
 @method_decorator(csrf_protect, name="dispatch")
@@ -334,7 +342,7 @@ class Collection(GenericAPIView):
             elif lv == "false":
                 query = query.filter(connectix_client_id__isnull=True)
         if "reseller_id" in request.query_params and request.query_params.get("reseller_id"):
-            query = query.filter(reseller_id=request.query_params["reseller_id"])
+            query = query.filter(reseller_id=_parse_uuid_param(request.query_params["reseller_id"]))
         search = request.query_params.get("q", "").strip()
         if len(search) > 120:
             raise ValidationError({"q": "حداکثر ۱۲۰ نویسه."})
@@ -867,7 +875,7 @@ class AdminPlanHistory(APIView):
         qs = PlanPriceHistory.objects.using("control").select_related("reseller").order_by("-created_at")
         rid = request.query_params.get("reseller_id")
         if rid:
-            qs = qs.filter(reseller_id=rid)
+            qs = qs.filter(reseller_id=_parse_uuid_param(rid))
         return Response({"data": _serialize_plan_history(qs[:80])})
 
 

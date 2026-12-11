@@ -25,7 +25,6 @@ import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
 import { errorText, Field, Modal } from "./shared-ui";
 import {
-  AdornedInput,
   EmptyState,
   FormSection,
   MoneyInput,
@@ -106,7 +105,7 @@ function AdminPlanRuleModal({
           restricted_to_assigned: restricted,
           allow_below_wholesale: allowBelow,
           default_wholesale_price_toman: parsedDefault,
-          assigned_reseller_ids: assignedIds,
+          ...(restricted ? { assigned_reseller_ids: assignedIds } : {}),
         },
       );
       saved(res.data, `تنظیمات طرح «${customTitle || plan.upstream_title}» ذخیره شد.`);
@@ -179,36 +178,38 @@ function AdminPlanRuleModal({
           </div>
         </FormSection>
 
-        <fieldset className="rounded-control border border-border-strong bg-surface-secondary/55 p-3.5">
-          <legend className="px-1.5 text-xs font-semibold text-muted">
-            نمایندگان دارای دسترسی ({digits(assignedIds.length)} از {digits(resellers.length)})
-          </legend>
-          {resellers.length ? (
-            <div className="grid max-h-[180px] gap-2 overflow-auto sm:grid-cols-2">
-              {resellers.map((r) => {
-                const checked = assignedIds.includes(r.id);
-                return (
-                  <label
-                    key={r.id}
-                    className="check-tile min-h-10 text-xs"
-                    data-checked={checked ? "true" : "false"}
-                  >
-                    <span className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleReseller(r.id)}
-                      />
-                      <span className="truncate font-medium text-foreground">{r.name}</span>
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="m-0 text-xs text-muted">نماینده‌ای ثبت نشده است.</p>
-          )}
-        </fieldset>
+        {restricted && (
+          <fieldset className="rounded-control border border-border-strong bg-surface-secondary/55 p-3.5">
+            <legend className="px-1.5 text-xs font-semibold text-muted">
+              نمایندگان دارای دسترسی ({digits(assignedIds.length)} از {digits(resellers.length)})
+            </legend>
+            {resellers.length ? (
+              <div className="grid max-h-[180px] gap-2 overflow-auto sm:grid-cols-2">
+                {resellers.map((r) => {
+                  const checked = assignedIds.includes(r.id);
+                  return (
+                    <label
+                      key={r.id}
+                      className="check-tile min-h-10 text-xs"
+                      data-checked={checked ? "true" : "false"}
+                    >
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleReseller(r.id)}
+                        />
+                        <span className="truncate font-medium text-foreground">{r.name}</span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="m-0 text-xs text-muted">نماینده‌ای ثبت نشده است.</p>
+            )}
+          </fieldset>
+        )}
 
         {error && (
           <StatusBanner tone="error" className="mb-1 text-[13px]">
@@ -263,6 +264,28 @@ function CreatePlanModal({
       setError("گروه و بازهٔ زمانی معتبر از سرور مرکزی در دسترس نیست.");
       return;
     }
+    const devicesNum = Number(normalizeDigits(devices).replace(/[,٬_\s]/g, ""));
+    if (!Number.isSafeInteger(devicesNum) || devicesNum < 1 || devicesNum > 4) {
+      setError("تعداد کاربر هم‌زمان باید عدد صحیح بین ۱ تا ۴ باشد.");
+      return;
+    }
+    const trafficNum = isUnlimited
+      ? null
+      : Number(normalizeDigits(traffic).replace(/[,٬_\s]/g, ""));
+    if (!isUnlimited && (!Number.isSafeInteger(trafficNum) || (trafficNum ?? -1) < 0)) {
+      setError("حجم طرح باید عدد صحیح نامنفی (به گیگابایت) باشد.");
+      return;
+    }
+    const sellPriceNum = Number(normalizeDigits(sellPrice).replace(/[,٬_\s]/g, ""));
+    if (!Number.isSafeInteger(sellPriceNum) || sellPriceNum < 1) {
+      setError("قیمت فروش پایه باید عدد صحیح بزرگ‌تر از صفر باشد.");
+      return;
+    }
+    const netProfitNum = Number(normalizeDigits(netProfit).replace(/[,٬_\s]/g, ""));
+    if (!Number.isSafeInteger(netProfitNum) || netProfitNum < 1) {
+      setError("سود خالص پایه باید عدد صحیح بزرگ‌تر از صفر باشد.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -271,12 +294,12 @@ function CreatePlanModal({
         "POST",
         {
           group_id: groupId,
-          count_of_devices: Number(normalizeDigits(devices)),
+          count_of_devices: devicesNum,
           credit_time_id: Number(creditTimeId),
           is_unlimited: isUnlimited,
-          traffic_amount: isUnlimited ? null : Number(normalizeDigits(traffic)),
-          net_profit: Number(normalizeDigits(netProfit).replace(/\D/g, "")),
-          sell_price: Number(normalizeDigits(sellPrice).replace(/\D/g, "")),
+          traffic_amount: trafficNum,
+          net_profit: netProfitNum,
+          sell_price: sellPriceNum,
           seller_persian_title: persianTitle.trim(),
           category_name: categoryName.trim(),
           restricted_to_assigned: restricted,
@@ -439,10 +462,12 @@ export default function PlansPage({ me }: { me: Me }) {
   const [creatingPlan, setCreatingPlan] = useState(false);
   const [available, setAvailable] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [policiesLoading, setPoliciesLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [revision, setRevision] = useState(0);
+  const [historyRevision, setHistoryRevision] = useState(0);
 
   useEffect(() => {
     if (!admin) return;
@@ -450,13 +475,15 @@ export default function PlansPage({ me }: { me: Me }) {
     api<{ data: Reseller[] }>("/admin/resellers?per_page=100", "GET", undefined, controller.signal)
       .then((res) => {
         setResellers(res.data);
-        if (res.data.length && !selectedReseller) {
-          setSelectedReseller(res.data[0].id);
-        }
+        setSelectedReseller((prev) =>
+          prev && res.data.some((r) => r.id === prev) ? prev : (res.data[0]?.id ?? ""),
+        );
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (err.name !== "AbortError") setError(errorText(err));
+      });
     return () => controller.abort();
-  }, [admin]);
+  }, [admin, revision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -464,14 +491,6 @@ export default function PlansPage({ me }: { me: Me }) {
     setError("");
     if (admin) {
       Promise.all([
-        selectedReseller
-          ? api<{ data: PlanPolicyRow[]; meta: { available: boolean } }>(
-              `/admin/resellers/${selectedReseller}/plan-policies`,
-              "GET",
-              undefined,
-              controller.signal,
-            )
-          : Promise.resolve({ data: [] as PlanPolicyRow[], meta: { available: false } }),
         api<{ data: AdminPlansOverviewPayload; meta: { available: boolean } }>(
           "/admin/plans",
           "GET",
@@ -480,11 +499,10 @@ export default function PlansPage({ me }: { me: Me }) {
         ),
         api<{ data: PlanPriceHistoryItem[] }>("/admin/plan-history", "GET", undefined, controller.signal),
       ])
-        .then(([polRes, ovRes, histRes]) => {
-          setPlans(polRes.data);
+        .then(([ovRes, histRes]) => {
           setAdminOverview(ovRes.data);
           setHistory(histRes.data);
-          setAvailable(ovRes.meta.available || polRes.meta.available);
+          setAvailable(ovRes.meta.available);
         })
         .catch((err) => {
           if (err.name !== "AbortError") setError(errorText(err));
@@ -515,7 +533,46 @@ export default function PlansPage({ me }: { me: Me }) {
         });
     }
     return () => controller.abort();
+  }, [admin, revision]);
+
+  useEffect(() => {
+    if (!admin) return;
+    if (!selectedReseller) {
+      setPlans([]);
+      setPoliciesLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setPoliciesLoading(true);
+    api<{ data: PlanPolicyRow[]; meta: { available: boolean } }>(
+      `/admin/resellers/${selectedReseller}/plan-policies`,
+      "GET",
+      undefined,
+      controller.signal,
+    )
+      .then((polRes) => {
+        setPlans(polRes.data);
+        if (polRes.meta.available) setAvailable(true);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") setError(errorText(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPoliciesLoading(false);
+      });
+    return () => controller.abort();
   }, [admin, selectedReseller, revision]);
+
+  useEffect(() => {
+    if (!admin || historyRevision === 0) return;
+    const controller = new AbortController();
+    api<{ data: PlanPriceHistoryItem[] }>("/admin/plan-history", "GET", undefined, controller.signal)
+      .then((histRes) => setHistory(histRes.data))
+      .catch((err) => {
+        if (err.name !== "AbortError") setError(errorText(err));
+      });
+    return () => controller.abort();
+  }, [admin, historyRevision]);
 
   const categories = useMemo(() => {
     const src = admin && adminTab === "catalog" ? (adminOverview?.plans ?? []) : plans;
@@ -541,6 +598,15 @@ export default function PlansPage({ me }: { me: Me }) {
   async function saveAdminPolicies(event: FormEvent) {
     event.preventDefault();
     if (!admin || !selectedReseller) return;
+    const invalid = plans.find(
+      (p) => p.enabled && p.retail_price_toman < p.reseller_price_toman && !p.allow_below_wholesale,
+    );
+    if (invalid) {
+      setError(
+        `قیمت فروش طرح «${invalid.title}» نمی‌تواند کمتر از نرخ همکاری (${digits(invalid.reseller_price_toman)} تومان) باشد؛ ابتدا قیمت را اصلاح کنید یا مجوز فروش زیر نرخ همکاری را فعال نمایید.`,
+      );
+      return;
+    }
     setSaving(true);
     setError("");
     setMessage("");
@@ -562,7 +628,7 @@ export default function PlansPage({ me }: { me: Me }) {
       );
       setPlans(res.data);
       setMessage("سیاست طرح‌ها و قیمت‌گذاری نماینده ذخیره شد.");
-      setRevision((v) => v + 1);
+      setHistoryRevision((v) => v + 1);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -733,7 +799,9 @@ export default function PlansPage({ me }: { me: Me }) {
 
       {(admin ? adminTab === "history" : resellerTab === "history") ? (
         <section className="panel" aria-label="تاریخچهٔ تغییرات قیمت">
-          {history.length ? (
+          {loading ? (
+            <SkeletonRows rows={4} />
+          ) : history.length ? (
             <div className="table-scroll overflow-x-auto">
               <table className="w-full border-collapse text-start text-[13px]">
                 <thead>
@@ -749,26 +817,44 @@ export default function PlansPage({ me }: { me: Me }) {
                 <tbody>
                   {history.map((item) => (
                     <tr key={item.id}>
-                      <td className="font-medium text-foreground">{item.plan_title || "—"}</td>
-                      {admin && <td className="text-muted">{item.reseller_name}</td>}
+                      <td className="font-medium text-foreground">
+                        <span className="mobile-label" aria-hidden="true">طرح</span>
+                        {item.plan_title || "—"}
+                      </td>
+                      {admin && (
+                        <td className="text-muted">
+                          <span className="mobile-label" aria-hidden="true">نماینده</span>
+                          {item.reseller_name}
+                        </td>
+                      )}
                       <td className="tabular-nums text-muted">
-                        {item.old_reseller_price_toman !== null
-                          ? `${digits(item.old_reseller_price_toman)} ← `
-                          : ""}
-                        {item.new_reseller_price_toman !== null
-                          ? `${digits(item.new_reseller_price_toman)} تومان`
-                          : "—"}
+                        <span className="mobile-label" aria-hidden="true">نرخ همکاری</span>
+                        <span>
+                          {item.old_reseller_price_toman !== null
+                            ? `${digits(item.old_reseller_price_toman)} ← `
+                            : ""}
+                          {item.new_reseller_price_toman !== null
+                            ? `${digits(item.new_reseller_price_toman)} تومان`
+                            : "—"}
+                        </span>
                       </td>
                       <td className="tabular-nums text-foreground">
-                        {item.old_retail_price_toman !== null
-                          ? `${digits(item.old_retail_price_toman)} ← `
-                          : ""}
-                        {item.new_retail_price_toman !== null
-                          ? `${digits(item.new_retail_price_toman)} تومان`
-                          : "—"}
+                        <span className="mobile-label" aria-hidden="true">قیمت فروش</span>
+                        <span>
+                          {item.old_retail_price_toman !== null
+                            ? `${digits(item.old_retail_price_toman)} ← `
+                            : ""}
+                          {item.new_retail_price_toman !== null
+                            ? `${digits(item.new_retail_price_toman)} تومان`
+                            : "—"}
+                        </span>
                       </td>
-                      <td className="text-xs text-muted">{item.note || item.change_source}</td>
+                      <td className="text-xs text-muted">
+                        <span className="mobile-label" aria-hidden="true">توضیح</span>
+                        {item.note || item.change_source}
+                      </td>
                       <td className="text-xs text-muted tabular-nums">
+                        <span className="mobile-label" aria-hidden="true">زمان</span>
                         {dateFmt.format(new Date(item.created_at))}
                       </td>
                     </tr>
@@ -784,8 +870,8 @@ export default function PlansPage({ me }: { me: Me }) {
         </section>
       ) : (
         <section className="panel">
-          {loading ? (
-            <p className="m-0 py-6 text-sm text-muted">در حال دریافت طرح‌ها…</p>
+          {loading || (admin && adminTab === "reseller" && policiesLoading) ? (
+            <SkeletonRows rows={5} />
           ) : !available ? (
             <div className="flex flex-col items-center rounded-control border border-dashed border-border-strong bg-surface-tertiary px-4 py-10 text-center">
               <ShieldAlert size={28} className="mb-3 text-warning" aria-hidden="true" />
@@ -815,21 +901,28 @@ export default function PlansPage({ me }: { me: Me }) {
                       <tr key={row.id}>
                         <td>
                           <span className="mobile-label" aria-hidden="true">طرح</span>
-                          <strong className="block text-foreground">{row.title}</strong>
-                          <span className="text-[11.5px] text-muted">
-                            دسته: {row.category_name || "عمومی"}
-                          </span>
+                          <div className="min-w-0 text-end md:text-start">
+                            <strong className="block text-foreground">{row.title}</strong>
+                            <span className="text-[11.5px] text-muted">
+                              دسته: {row.category_name || "عمومی"}
+                            </span>
+                          </div>
                         </td>
                         <td className="text-xs text-muted">
-                          {row.traffic_amount === "Unlimited" || row.traffic_amount === null
-                            ? "نامحدود"
-                            : `${digits(Number(row.traffic_amount))} گیگابایت`}{" "}
-                          · {row.full_period_text}
+                          <span className="mobile-label" aria-hidden="true">حجم / مدت</span>
+                          <span>
+                            {row.traffic_amount === "Unlimited" || row.traffic_amount === null
+                              ? "نامحدود"
+                              : `${digits(Number(row.traffic_amount))} گیگابایت`}{" "}
+                            · {row.full_period_text}
+                          </span>
                         </td>
                         <td className="tabular-nums text-foreground">
+                          <span className="mobile-label" aria-hidden="true">هزینهٔ پایه</span>
                           {digits(row.default_wholesale_price_toman ?? row.upstream_price_toman)} تومان
                         </td>
                         <td>
+                          <span className="mobile-label" aria-hidden="true">دسترسی نمایندگان</span>
                           {row.restricted_to_assigned ? (
                             <span className="inline-flex items-center gap-1 rounded bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning">
                               <Lock size={12} aria-hidden="true" />
@@ -843,11 +936,13 @@ export default function PlansPage({ me }: { me: Me }) {
                           )}
                         </td>
                         <td>
+                          <span className="mobile-label" aria-hidden="true">وضعیت</span>
                           <span className={`badge ${row.global_enabled ? "active" : "inactive"}`}>
                             {row.global_enabled ? "فعال" : "غیرفعال"}
                           </span>
                         </td>
                         <td>
+                          <span className="mobile-label" aria-hidden="true">مدیریت</span>
                           <div className="row-actions flex justify-end">
                             <MotionButton
                               className="secondary px-3 py-1.5 text-xs"
@@ -906,7 +1001,7 @@ export default function PlansPage({ me }: { me: Me }) {
                           <td className="font-medium text-foreground">
                             <span className="mobile-label" aria-hidden="true">طرح</span>
                             {admin ? (
-                              <div className="grid gap-1">
+                              <div className="grid min-w-0 gap-1 text-end md:text-start">
                                 <span className="text-xs text-muted">
                                   {row.upstream_title} · {row.category_name || "عمومی"}
                                 </span>
@@ -919,7 +1014,7 @@ export default function PlansPage({ me }: { me: Me }) {
                                 />
                               </div>
                             ) : (
-                              <div>
+                              <div className="min-w-0 text-end md:text-start">
                                 <span className="block">{row.title}</span>
                                 <span className="text-[11px] text-muted">{row.category_name || "عمومی"}</span>
                               </div>

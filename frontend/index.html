@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex, nofollow, noarchive" />
     <meta name="theme-color" content="#f4f3fa" />
+    <script>
+      try {
+        if (localStorage.getItem("nexora-theme") === "dark") {
+          document.documentElement.dataset.theme = "dark";
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute("content", "#080b12");
+        }
+      } catch (e) {}
+    </script>
     <title>نکسورا | کنسول مدیریت نمایندگان</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preload" href="/fonts/vazirmatn/vazirmatn-variable.woff2" as="font" type="font/woff2" crossorigin />

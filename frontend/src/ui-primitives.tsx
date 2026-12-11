@@ -22,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 
-import { Field, Modal } from "./shared-ui";
+import { copyToClipboard, Field, Modal } from "./shared-ui";
 import { formatIntegerInput, normalizeDigits } from "./api";
 
 export function PageHeader({
@@ -36,7 +36,7 @@ export function PageHeader({
 }) {
   return (
     <div className="page-header">
-      <div className="grid gap-1">
+      <div className="grid min-w-0 gap-1">
         <h2 className="m-0 text-lg font-bold tracking-tight text-foreground sm:text-xl">
           {title}
         </h2>
@@ -47,7 +47,9 @@ export function PageHeader({
         ) : null}
       </div>
       {actions ? (
-        <div className="flex flex-wrap items-center gap-2">{actions}</div>
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          {actions}
+        </div>
       ) : null}
     </div>
   );
@@ -70,10 +72,10 @@ export function FormSection({
     <section className={`form-section ${className}`.trim()}>
       <div className="form-section-head">
         <div className="grid gap-0.5">
-          <h4 className="m-0 flex items-center gap-2 text-[13.5px] font-semibold text-foreground">
+          <h3 className="m-0 flex items-center gap-2 text-[13.5px] font-semibold text-foreground">
             {icon ? <span className="text-accent">{icon}</span> : null}
             {title}
-          </h4>
+          </h3>
           {description ? (
             <p className="m-0 text-xs leading-5 text-muted">{description}</p>
           ) : null}
@@ -189,6 +191,7 @@ export function MoneyInput({
   inputMode,
   dir,
   placeholder,
+  inputClassName,
   onFocus,
   onBlur,
   ...inputProps
@@ -217,6 +220,7 @@ export function MoneyInput({
     <AdornedInput
       {...inputProps}
       inputRef={inputRef}
+      inputClassName={`tabular-nums ${inputClassName ?? ""}`.trim()}
       dir={dir ?? "ltr"}
       inputMode={inputMode ?? "numeric"}
       placeholder={placeholder ?? "۱۰۰٬۰۰۰"}
@@ -312,8 +316,13 @@ export function PasswordInput({
   placeholder,
   autoComplete,
   minLength,
+  maxLength,
+  pattern,
+  inputMode,
   required,
   id,
+  revealed,
+  onRevealedChange,
   showLabel = "نمایش گذرواژه",
   hideLabel = "مخفی‌سازی گذرواژه",
 }: {
@@ -325,14 +334,27 @@ export function PasswordInput({
   placeholder?: string;
   autoComplete?: string;
   minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  inputMode?: InputHTMLAttributes<HTMLInputElement>["inputMode"];
   required?: boolean;
   id?: string;
+  revealed?: boolean;
+  onRevealedChange?: (next: boolean) => void;
   showLabel?: string;
   hideLabel?: string;
 }) {
   const generatedId = useId();
   const inputId = id ?? generatedId;
-  const [visible, setVisible] = useState(false);
+  const [internalVisible, setInternalVisible] = useState(false);
+  const isControlled = revealed !== undefined;
+  const visible = isControlled ? revealed : internalVisible;
+
+  const toggleVisible = () => {
+    const next = !visible;
+    if (!isControlled) setInternalVisible(next);
+    onRevealedChange?.(next);
+  };
 
   return (
     <Field
@@ -343,6 +365,7 @@ export function PasswordInput({
       htmlFor={inputId}
     >
       <div
+        dir="ltr"
         className="input-shell"
         data-invalid={error ? "true" : undefined}
       >
@@ -354,6 +377,9 @@ export function PasswordInput({
           placeholder={placeholder}
           autoComplete={autoComplete}
           minLength={minLength}
+          maxLength={maxLength}
+          pattern={pattern}
+          inputMode={inputMode}
           required={required}
           dir="ltr"
           className="text-left"
@@ -363,7 +389,7 @@ export function PasswordInput({
           type="button"
           className="input-icon-btn"
           aria-label={visible ? hideLabel : showLabel}
-          onClick={() => setVisible((prev) => !prev)}
+          onClick={toggleVisible}
         >
           {visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
         </button>
@@ -391,6 +417,7 @@ export function ToggleSwitch({
     <div
       className="check-tile"
       data-checked={checked ? "true" : "false"}
+      data-disabled={disabled ? "true" : undefined}
       onClick={() => {
         if (!disabled) {
           onChange(!checked);
@@ -457,9 +484,9 @@ export function StatusBanner({
       <Icon
         className={`mt-1 h-4 w-4 shrink-0 ${
           tone === "success"
-            ? "text-ok"
+            ? "text-success"
             : tone === "warning"
-              ? "text-warn"
+              ? "text-warning"
               : "text-danger"
         }`}
         aria-hidden="true"
@@ -534,10 +561,16 @@ export function PaginationBar({
 }) {
   return (
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border/80 pt-3">
-      <div className="flex items-center gap-2 text-xs text-muted">
+      <div className="flex items-center gap-2 text-xs text-muted tabular-nums">
         <span>
-          صفحه <strong className="text-foreground">{page}</strong> از{" "}
-          <strong className="text-foreground">{totalPages}</strong>
+          صفحه{" "}
+          <strong className="text-foreground">
+            {page.toLocaleString("fa-IR")}
+          </strong>{" "}
+          از{" "}
+          <strong className="text-foreground">
+            {totalPages.toLocaleString("fa-IR")}
+          </strong>
         </span>
         <span aria-hidden="true">•</span>
         <span>
@@ -547,7 +580,7 @@ export function PaginationBar({
       <div className="flex items-center gap-2">
         <button
           type="button"
-          className="secondary min-h-9 gap-1 px-3 py-1.5 text-xs"
+          className="secondary min-h-10 gap-1 px-3 py-1.5 text-xs sm:min-h-9"
           disabled={page <= 1}
           onClick={onPrev}
         >
@@ -556,7 +589,7 @@ export function PaginationBar({
         </button>
         <button
           type="button"
-          className="secondary min-h-9 gap-1 px-3 py-1.5 text-xs"
+          className="secondary min-h-10 gap-1 px-3 py-1.5 text-xs sm:min-h-9"
           disabled={page >= totalPages}
           onClick={onNext}
         >
@@ -579,35 +612,63 @@ export function CopyValueField({
   hint?: string;
   onCopied?: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  const inputId = useId();
+  const [status, setStatus] = useState<"idle" | "copied" | "error">("idle");
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(value);
-    setCopied(true);
-    onCopied?.();
-    window.setTimeout(() => setCopied(false), 1800);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    const ok = await copyToClipboard(value);
+    if (ok) {
+      setStatus("copied");
+      onCopied?.();
+    } else {
+      setStatus("error");
+    }
+    timerRef.current = window.setTimeout(() => {
+      setStatus("idle");
+      timerRef.current = null;
+    }, 2000);
   };
 
   return (
-    <Field label={label} hint={hint}>
-      <div className="input-shell">
+    <Field
+      label={label}
+      hint={hint}
+      error={
+        status === "error"
+          ? "کپی خودکار ممکن نشد؛ متن را انتخاب و دستی کپی کنید."
+          : undefined
+      }
+      htmlFor={inputId}
+    >
+      <div dir="ltr" className="input-shell" data-readonly="true">
         <input
+          id={inputId}
           type="text"
           readOnly
           dir="ltr"
           className="text-left font-mono text-xs"
           value={value}
+          onClick={(event) => event.currentTarget.select()}
         />
         <button
           type="button"
-          className="secondary min-h-8 shrink-0 gap-1 px-2.5 py-1 text-xs"
+          dir="rtl"
+          className="secondary min-h-9 shrink-0 gap-1 px-2.5 py-1 text-xs"
           onClick={() => {
             void handleCopy();
           }}
         >
-          {copied ? (
+          {status === "copied" ? (
             <>
-              <Check className="h-3.5 w-3.5 text-ok" />
+              <Check className="h-3.5 w-3.5 text-success" />
               کپی شد
             </>
           ) : (

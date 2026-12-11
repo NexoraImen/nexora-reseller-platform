@@ -1,5 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { AnimatePresence } from "motion/react";
 import {
+  AlertTriangle,
   Archive,
   CheckCircle2,
   CloudDownload,
@@ -12,10 +14,12 @@ import {
   Tag,
   Trash2,
 } from "lucide-react";
-import { api, digits } from "./api";
+import { api, digits, normalizeDigits } from "./api";
+import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
 import { errorText, Field } from "./shared-ui";
 import {
+  ConfirmDialog,
   CopyValueField,
   EmptyState,
   FormSection,
@@ -87,6 +91,9 @@ export default function SystemPage() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
+  const [deletingCoupon, setDeletingCoupon] = useState<CouponItem | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const loadControllerRef = useRef<AbortController | null>(null);
 
   // New coupon form
   const [couponCode, setCouponCode] = useState("");
@@ -94,33 +101,55 @@ export default function SystemPage() {
   const [couponValue, setCouponValue] = useState("");
   const [couponLimit, setCouponLimit] = useState("");
 
-  async function loadAll(forceRelease = false) {
+  const loadAll = useCallback(async (forceRelease = false) => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     setLoading(true);
     setError("");
     try {
       const [sysRes, plansRes, coupRes] = await Promise.all([
         api<{ data: SystemStatusPayload }>(
           `/admin/system/status${forceRelease ? "?refresh=1" : ""}`,
+          "GET",
+          undefined,
+          controller.signal,
         ),
-        api<{ data: { plans?: UpstreamPlanItem[] } }>("/admin/plans").catch(() => null),
+        api<{ data: { plans?: UpstreamPlanItem[] } }>(
+          "/admin/plans",
+          "GET",
+          undefined,
+          controller.signal,
+        ).catch(() => null),
         api<{ data: CouponItem[]; meta: { available: boolean } }>(
           "/admin/connectix/coupons",
+          "GET",
+          undefined,
+          controller.signal,
         ).catch(() => null),
       ]);
+      if (controller.signal.aborted) return;
       setStatus(sysRes.data);
       setPlans(plansRes?.data?.plans ?? []);
       setCoupons(coupRes?.data ?? []);
       setCouponsAvailable(Boolean(coupRes?.meta?.available));
     } catch (err) {
-      setError(errorText(err));
+      if ((err as Error)?.name !== "AbortError") {
+        setError(errorText(err));
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
-  }
+  }, []);
 
   useEffect(() => {
     void loadAll(false);
-  }, [revision]);
+    return () => {
+      loadControllerRef.current?.abort();
+    };
+  }, [revision, loadAll]);
 
   async function downloadJsonBackup() {
     setExporting(true);
@@ -142,9 +171,9 @@ export default function SystemPage() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
       setNotice(
-        `نسخهٔ پشتیبان منطقی (JSON) با اثرانگشت SHA-256 ${res.meta.sha256.slice(0, 12)}… دانلود شد.`,
+        `نمای عملیاتی (JSON Snapshot) با اثرانگشت SHA-256 ${res.meta.sha256.slice(0, 12)}… دانلود شد.`,
       );
     } catch (err) {
       setError(errorText(err));
@@ -177,20 +206,40 @@ export default function SystemPage() {
 
   async function createCouponSubmit(event: FormEvent) {
     event.preventDefault();
-    const numericVal = Number(couponValue);
-    if (!couponCode.trim() || !numericVal || numericVal <= 0) {
-      setError("کد تخفیف و مقدار معتبر وارد کنید.");
+    const trimmedCode = couponCode.trim();
+    if (trimmedCode.length < 2 || trimmedCode.length > 64) {
+      setError("کد تخفیف باید بین ۲ تا ۶۴ نویسه باشد.");
       return;
+    }
+    const cleanVal = normalizeDigits(couponValue).replace(/[,٬_\s]/g, "");
+    const numericVal = Number(cleanVal);
+    if (!cleanVal || !Number.isSafeInteger(numericVal) || numericVal < 1) {
+      setError("مقدار تخفیف باید یک عدد صحیح بزرگ‌تر از صفر باشد.");
+      return;
+    }
+    if (couponMode === "percent" && numericVal > 100) {
+      setError("درصد تخفیف باید بین ۱ تا ۱۰۰ باشد.");
+      return;
+    }
+    let parsedLimit: number | undefined;
+    if (couponLimit.trim()) {
+      const cleanLimit = normalizeDigits(couponLimit).replace(/[,٬_\s]/g, "");
+      const numericLimit = Number(cleanLimit);
+      if (!cleanLimit || !Number.isSafeInteger(numericLimit) || numericLimit < 1) {
+        setError("سقف دفعات استفاده باید عدد صحیح بزرگ‌تر از صفر باشد.");
+        return;
+      }
+      parsedLimit = numericLimit;
     }
     setBusy(true);
     setError("");
     setNotice("");
     try {
       await api("/admin/connectix/coupons", "POST", {
-        coupon_code: couponCode.trim(),
+        coupon_code: trimmedCode,
         is_applied_to_all_plans: true,
         ...(couponMode === "percent" ? { per_cent: numericVal } : { amount: numericVal }),
-        ...(couponLimit ? { using_count: Number(couponLimit) } : {}),
+        ...(parsedLimit !== undefined ? { using_count: parsedLimit } : {}),
       });
       setCouponCode("");
       setCouponValue("");
@@ -207,6 +256,7 @@ export default function SystemPage() {
   async function toggleCoupon(coupon: CouponItem) {
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       await api(`/admin/connectix/coupons/${coupon.id}/status`, "POST", {
         is_active: !coupon.is_active,
@@ -223,16 +273,21 @@ export default function SystemPage() {
   async function removeCoupon(coupon: CouponItem) {
     setBusy(true);
     setError("");
+    setDeleteError("");
+    setNotice("");
     try {
       await api(`/admin/connectix/coupons/${coupon.id}/delete`, "POST", {});
+      setDeletingCoupon(null);
       setNotice(`کد تخفیف «${coupon.coupon_code}» حذف شد.`);
       setRevision((v) => v + 1);
     } catch (err) {
-      setError(errorText(err));
+      setDeleteError(errorText(err));
     } finally {
       setBusy(false);
     }
   }
+
+  const releaseCheckFailed = Boolean(status && (!status.release.checked || status.release.error));
 
   return (
     <section className="mx-auto min-w-0 max-w-[1280px]" aria-label="سیستم، به‌روزرسانی و تنظیمات">
@@ -284,138 +339,177 @@ export default function SystemPage() {
         <div className="panel">
           <SkeletonRows rows={5} />
         </div>
-      ) : tab === "updates" && status ? (
-        <div className="grid gap-4">
-          <section className="panel grid gap-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="m-0 text-base font-bold text-foreground">وضعیت نسخه و به‌روزرسانی</h2>
-                <p className="mt-1 mb-0 text-xs text-muted">
-                  نسخهٔ نصب‌شده روی سرور با آخرین انتشار رسمی در GitHub مقایسه می‌شود.
-                </p>
-              </div>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-                  status.release.update_available
-                    ? "bg-warning-soft text-warning"
-                    : "bg-success-soft text-success"
-                }`}
-              >
-                <CheckCircle2 size={14} aria-hidden="true" />
-                {status.release.update_available
-                  ? `نسخهٔ جدید ${status.release.latest_tag} آماده است`
-                  : `به‌روز است (v${status.version})`}
-              </span>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="rounded-control border border-border bg-surface-tertiary p-3.5">
-                <span className="block text-xs text-muted">نسخهٔ فعلی نصب‌شده</span>
-                <strong className="mt-1 block text-lg font-bold text-foreground" dir="ltr">
-                  v{status.version}
-                </strong>
-              </div>
-              <div className="rounded-control border border-border bg-surface-tertiary p-3.5">
-                <span className="block text-xs text-muted">آخرین انتشار رسمی GitHub</span>
-                <strong className="mt-1 block text-lg font-bold text-foreground" dir="ltr">
-                  {status.release.latest_tag || "نامشخص"}
-                </strong>
-              </div>
-              <div className="rounded-control border border-border bg-surface-tertiary p-3.5">
-                <span className="block text-xs text-muted">اتصال سرویس بالادستی</span>
-                <strong className="mt-1 block text-sm font-semibold text-foreground">
-                  {status.connectix.configured ? "متصل و پیکربندی‌شده" : "توکن تنظیم نشده"}
-                </strong>
-              </div>
-            </div>
-
-            <FormSection
-              title="به‌روزرسانی خودکار با یک دستور (ایمن + پشتیبان خودکار)"
-              description="این دستور به‌صورت خودکار قبل از ارتقا از پایگاه‌داده بکاپ می‌گیرد، SHA-256 انتشار جدید را تأیید می‌کند، فایل .env را حفظ می‌کند، کانتینرها را می‌سازد و HTTPS را بررسی می‌نماید."
-            >
-              <CopyValueField label="دستور به‌روزرسانی در سرور" value={status.commands.update} />
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <a
-                  href={status.release.release_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="secondary inline-flex min-h-9 items-center gap-1.5 rounded-control border border-border px-3 text-xs font-medium text-foreground no-underline"
+      ) : tab === "updates" ? (
+        status ? (
+          <div className="grid gap-4">
+            <section className="panel grid gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="m-0 text-base font-bold text-foreground">وضعیت نسخه و به‌روزرسانی</h2>
+                  <p className="mt-1 mb-0 text-xs text-muted">
+                    نسخهٔ نصب‌شده روی سرور با آخرین انتشار رسمی در GitHub مقایسه می‌شود.
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                    status.release.update_available
+                      ? "bg-warning-soft text-warning"
+                      : releaseCheckFailed
+                        ? "bg-warning-soft text-warning"
+                        : "bg-success-soft text-success"
+                  }`}
                 >
-                  <ExternalLink size={14} aria-hidden="true" />
-                  مشاهدهٔ تغییرات در GitHub Releases
-                </a>
+                  {status.release.update_available || releaseCheckFailed ? (
+                    <AlertTriangle size={14} aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 size={14} aria-hidden="true" />
+                  )}
+                  {status.release.update_available
+                    ? `نسخهٔ جدید ${status.release.latest_tag} آماده است`
+                    : releaseCheckFailed
+                      ? "بررسی نسخه ناموفق"
+                      : `به‌روز است (v${status.version})`}
+                </span>
               </div>
-            </FormSection>
-          </section>
 
-          <section className="panel">
-            <h2 className="m-0 mb-3 text-base font-bold text-foreground">خلاصهٔ داده‌های عملیاتی</h2>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-              {[
-                { label: "نمایندگان", value: status.counts.resellers },
-                { label: "مشتریان فعال", value: status.counts.customers },
-                { label: "کل سفارش‌ها", value: status.counts.orders },
-                { label: "اسناد دفترکل", value: status.counts.journals },
-                { label: "شارژ در انتظار", value: status.counts.pending_recharges },
-              ].map((stat) => (
-                <div
-                  key={stat.label}
-                  className="rounded-control border border-border bg-surface-tertiary p-3 text-center"
-                >
-                  <span className="block text-xs text-muted">{stat.label}</span>
-                  <strong className="mt-1 block text-xl font-bold text-foreground tabular-nums">
-                    {digits(stat.value)}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="rounded-control border border-border bg-surface-tertiary p-3.5">
+                  <span className="block text-xs text-muted">نسخهٔ فعلی نصب‌شده</span>
+                  <strong className="mt-1 block text-lg font-bold text-foreground" dir="ltr">
+                    v{status.version}
                   </strong>
                 </div>
-              ))}
-            </div>
-          </section>
-        </div>
-      ) : tab === "backup" && status ? (
-        <div className="grid gap-4">
-          <section className="panel grid gap-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="rounded-control border border-border bg-surface-tertiary p-3.5">
+                  <span className="block text-xs text-muted">آخرین انتشار رسمی GitHub</span>
+                  <strong className="mt-1 block text-lg font-bold text-foreground" dir="ltr">
+                    {status.release.latest_tag || "نامشخص"}
+                  </strong>
+                </div>
+                <div className="rounded-control border border-border bg-surface-tertiary p-3.5">
+                  <span className="block text-xs text-muted">اتصال سرویس بالادستی</span>
+                  <strong className="mt-1 block text-sm font-semibold text-foreground">
+                    {status.connectix.configured ? "متصل و پیکربندی‌شده" : "توکن تنظیم نشده"}
+                  </strong>
+                </div>
+              </div>
+
+              <FormSection
+                title="به‌روزرسانی خودکار با یک دستور (ایمن + پشتیبان خودکار)"
+                description="این دستور به‌صورت خودکار قبل از ارتقا از پایگاه‌داده بکاپ می‌گیرد، SHA-256 انتشار جدید را تأیید می‌کند، فایل .env را حفظ می‌کند، کانتینرها را می‌سازد و HTTPS را بررسی می‌نماید."
+              >
+                <CopyValueField label="دستور به‌روزرسانی در سرور" value={status.commands.update} />
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <a
+                    href={status.release.release_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="secondary inline-flex min-h-9 items-center gap-1.5 rounded-control border border-border px-3 text-xs font-medium text-foreground no-underline"
+                  >
+                    <ExternalLink size={14} aria-hidden="true" />
+                    مشاهدهٔ تغییرات در GitHub Releases
+                  </a>
+                </div>
+              </FormSection>
+            </section>
+
+            <section className="panel">
+              <h2 className="m-0 mb-3 text-base font-bold text-foreground">خلاصهٔ داده‌های عملیاتی</h2>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                {[
+                  { label: "نمایندگان", value: status.counts.resellers },
+                  { label: "مشتریان فعال", value: status.counts.customers },
+                  { label: "کل سفارش‌ها", value: status.counts.orders },
+                  { label: "اسناد دفترکل", value: status.counts.journals },
+                  { label: "شارژ در انتظار", value: status.counts.pending_recharges },
+                ].map((stat) => (
+                  <div
+                    key={stat.label}
+                    className="rounded-control border border-border bg-surface-tertiary p-3 text-center"
+                  >
+                    <span className="block text-xs text-muted">{stat.label}</span>
+                    <strong className="mt-1 block text-xl font-bold text-foreground tabular-nums">
+                      {digits(stat.value)}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        ) : (
+          <div className="panel">
+            <EmptyState
+              icon={<CloudDownload size={22} />}
+              title="اطلاعات وضعیت سامانه دریافت نشد"
+              description={error || "اتصال به سرور برای دریافت وضعیت نسخه ناموفق بود."}
+              action={
+                <MotionButton className="secondary" onClick={() => void loadAll(true)}>
+                  تلاش دوباره
+                </MotionButton>
+              }
+            />
+          </div>
+        )
+      ) : tab === "backup" ? (
+        status ? (
+          <div className="grid gap-4">
+            <section className="panel grid gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="m-0 text-base font-bold text-foreground">
+                    دانلود نمای عملیاتی اخیر (خروجی JSON)
+                  </h2>
+                  <p className="mt-1 mb-0 text-xs text-muted">
+                    این فایل یک نمای عملیاتی اخیر (Snapshot) خوانا و دارای اثرانگشت SHA-256 از رکوردهای اخیر نمایندگان، مشتریان، طرح‌ها، سفارش‌ها و گردش مالی است (بدون افشای رمزها و کلیدهای امنیتی) و جایگزین پشتیبان کامل پایگاه‌داده (PostgreSQL dump) نیست.
+                  </p>
+                </div>
+                <MotionButton
+                  type="button"
+                  className="primary shrink-0 text-xs"
+                  disabled={exporting}
+                  onClick={downloadJsonBackup}
+                >
+                  <CloudDownload size={15} aria-hidden="true" />
+                  {exporting ? "در حال آماده‌سازی…" : "دانلود نمای JSON"}
+                </MotionButton>
+              </div>
+            </section>
+
+            <section className="panel grid gap-4">
               <div>
                 <h2 className="m-0 text-base font-bold text-foreground">
-                  دانلود پشتیبان فوری (خروجی JSON)
+                  پشتیبان کامل پایگاه‌داده (PostgreSQL) و بازیابی ایمن
                 </h2>
                 <p className="mt-1 mb-0 text-xs text-muted">
-                  نسخهٔ پشتیبان خوانا و دارای اثرانگشت SHA-256 از نمایندگان، مشتریان، طرح‌ها، سفارش‌ها و گردش مالی (بدون افشای رمزها و کلیدهای امنیتی).
+                  برای بازیابی کامل ۱۰۰٪ سرور، علاوه بر فایل <code>.dump</code> حتماً نسخهٔ رمزگذاری‌شدهٔ فایل <code>.env</code> را خارج از سرور نگه دارید.
                 </p>
               </div>
-              <MotionButton
-                type="button"
-                className="primary text-xs"
-                disabled={exporting}
-                onClick={downloadJsonBackup}
-              >
-                <CloudDownload size={15} aria-hidden="true" />
-                {exporting ? "در حال آماده‌سازی…" : "دانلود پشتیبان JSON"}
-              </MotionButton>
-            </div>
-          </section>
-
-          <section className="panel grid gap-4">
-            <div>
-              <h2 className="m-0 text-base font-bold text-foreground">
-                پشتیبان کامل پایگاه‌داده (PostgreSQL) و بازیابی ایمن
-              </h2>
-              <p className="mt-1 mb-0 text-xs text-muted">
-                برای بازیابی کامل ۱۰۰٪ سرور، علاوه بر فایل <code>.dump</code> حتماً نسخهٔ رمزگذاری‌شدهٔ فایل <code>.env</code> را خارج از سرور نگه دارید.
-              </p>
-            </div>
-            <CopyValueField label="گرفتن پشتیبان کامل و اعتبارسنجی‌شده" value={status.commands.backup} />
-            <CopyValueField
-              label="بازیابی امن (همراه با پشتیبان ایمنی خودکار پیش از بازگردانی)"
-              value={status.commands.restore}
+              <CopyValueField label="گرفتن پشتیبان کامل و اعتبارسنجی‌شده" value={status.commands.backup} />
+              <CopyValueField
+                label="بازیابی امن (همراه با پشتیبان ایمنی خودکار پیش از بازگردانی)"
+                value={status.commands.restore}
+              />
+              <CopyValueField label="تعویض امن توکن API بالادستی" value={status.commands.token} />
+            </section>
+          </div>
+        ) : (
+          <div className="panel">
+            <EmptyState
+              icon={<Database size={22} />}
+              title="اطلاعات پشتیبان‌گیری دریافت نشد"
+              description={error || "اتصال به سرور برای دریافت دستورات پشتیبان‌گیری ناموفق بود."}
+              action={
+                <MotionButton className="secondary" onClick={() => void loadAll(true)}>
+                  تلاش دوباره
+                </MotionButton>
+              }
             />
-            <CopyValueField label="تعویض امن توکن API بالادستی" value={status.commands.token} />
-          </section>
-        </div>
+          </div>
+        )
       ) : (
         <div className="grid gap-4">
           <div className="rounded-control border border-accent-border bg-accent-soft/60 px-4 py-3 text-xs leading-6 text-foreground">
-            امکانات زیر مستقیماً به API رسمی تأییدشدهٔ پنل اصلی Connectix (نسخهٔ v1.2.0) متصل هستند. در صورت افزوده‌شدن تنظیمات جدیدتر در پنل اصلی، با خروجی‌گرفتن فایل OpenAPI جدید از بخش API Token قابل افزودن است.
+            امکانات زیر مستقیماً به API رسمی تأییدشدهٔ پنل اصلی Connectix (نسخهٔ v
+            {(status?.connectix.spec_version || "1.2.0").replace(/^v/i, "")}) متصل هستند. در صورت افزوده‌شدن تنظیمات جدیدتر در پنل اصلی، با خروجی‌گرفتن فایل OpenAPI جدید از بخش API Token قابل افزودن است.
           </div>
 
           <section className="panel grid gap-4">
@@ -442,8 +536,14 @@ export default function SystemPage() {
                   <tbody>
                     {plans.map((plan) => (
                       <tr key={plan.id}>
-                        <td className="font-medium text-foreground">{plan.title}</td>
+                        <td className="font-medium text-foreground">
+                          <span className="mobile-label" aria-hidden="true">طرح</span>
+                          <div className="min-w-0 text-end md:text-start">
+                            {plan.title}
+                          </div>
+                        </td>
                         <td>
+                          <span className="mobile-label" aria-hidden="true">پنل اصلی</span>
                           <button
                             type="button"
                             className="secondary min-h-8 px-2.5 py-1 text-xs"
@@ -460,6 +560,7 @@ export default function SystemPage() {
                           </button>
                         </td>
                         <td>
+                          <span className="mobile-label" aria-hidden="true">ربات اصلی</span>
                           <button
                             type="button"
                             className="secondary min-h-8 px-2.5 py-1 text-xs"
@@ -476,6 +577,7 @@ export default function SystemPage() {
                           </button>
                         </td>
                         <td className="text-end">
+                          <span className="mobile-label" aria-hidden="true">بایگانی</span>
                           <button
                             type="button"
                             className="secondary min-h-8 px-2.5 py-1 text-xs"
@@ -516,32 +618,39 @@ export default function SystemPage() {
             {couponsAvailable && (
               <form
                 onSubmit={createCouponSubmit}
-                className="grid gap-3 rounded-control border border-border bg-surface-tertiary p-3.5 sm:grid-cols-4"
+                className="grid gap-3 rounded-control border border-border bg-surface-tertiary p-3.5 sm:grid-cols-2 lg:grid-cols-4 [&_.field]:mb-0"
               >
                 <Field label="کد تخفیف" required>
                   <input
                     value={couponCode}
                     onChange={(e) => setCouponCode(e.target.value)}
                     dir="ltr"
+                    minLength={2}
+                    maxLength={64}
                     required
                     placeholder="NEXORA20"
                   />
                 </Field>
                 <Field label="نوع تخفیف">
-                  <select
+                  <AnimatedSelect
+                    name="coupon_mode"
+                    label="نوع تخفیف"
                     value={couponMode}
-                    onChange={(e) => setCouponMode(e.target.value as "percent" | "amount")}
-                    className="min-h-10 rounded-control border border-border bg-surface px-3 text-xs text-foreground"
-                  >
-                    <option value="percent">درصدی (٪)</option>
-                    <option value="amount">مبلغ ثابت (تومان)</option>
-                  </select>
+                    onChange={(val) => {
+                      setCouponMode(val as "percent" | "amount");
+                      setCouponValue("");
+                    }}
+                    options={[
+                      { value: "percent", label: "درصدی (٪)" },
+                      { value: "amount", label: "مبلغ ثابت (تومان)" },
+                    ]}
+                    className="w-full"
+                  />
                 </Field>
                 <Field label={couponMode === "percent" ? "درصد (۱ تا ۱۰۰)" : "مبلغ (تومان)"} required>
                   <input
-                    type="number"
-                    min={1}
-                    max={couponMode === "percent" ? 100 : undefined}
+                    type="text"
+                    inputMode="numeric"
                     value={couponValue}
                     onChange={(e) => setCouponValue(e.target.value)}
                     dir="ltr"
@@ -552,8 +661,8 @@ export default function SystemPage() {
                 <Field label="سقف دفعات استفاده (اختیاری)">
                   <div className="flex gap-2">
                     <input
-                      type="number"
-                      min={1}
+                      type="text"
+                      inputMode="numeric"
                       value={couponLimit}
                       onChange={(e) => setCouponLimit(e.target.value)}
                       dir="ltr"
@@ -584,26 +693,37 @@ export default function SystemPage() {
                   <tbody>
                     {coupons.map((c) => (
                       <tr key={c.id}>
-                        <td className="font-semibold text-foreground" dir="ltr">
-                          {c.coupon_code}
+                        <td className="font-semibold text-foreground">
+                          <span className="mobile-label" aria-hidden="true">کد تخفیف</span>
+                          <div className="min-w-0 text-end md:text-start">
+                            <bdi dir="ltr">{c.coupon_code}</bdi>
+                          </div>
                         </td>
                         <td className="tabular-nums">
-                          {c.per_cent
-                            ? `${digits(c.per_cent)}٪`
-                            : c.amount
-                              ? `${digits(c.amount)} تومان`
-                              : "—"}
+                          <span className="mobile-label" aria-hidden="true">مقدار تخفیف</span>
+                          <span>
+                            {c.per_cent
+                              ? `${digits(c.per_cent)}٪`
+                              : c.amount
+                                ? `${digits(c.amount)} تومان`
+                                : "—"}
+                          </span>
                         </td>
                         <td className="tabular-nums text-muted">
-                          {digits(c.used_count ?? 0)}
-                          {c.using_count ? ` / ${digits(c.using_count)}` : " / نامحدود"}
+                          <span className="mobile-label" aria-hidden="true">سقف مصرف</span>
+                          <span>
+                            {digits(c.used_count ?? 0)}
+                            {c.using_count ? ` / ${digits(c.using_count)}` : " / نامحدود"}
+                          </span>
                         </td>
                         <td>
+                          <span className="mobile-label" aria-hidden="true">وضعیت</span>
                           <span className={`badge ${c.is_active ? "active" : "inactive"}`}>
                             {c.is_active ? "فعال" : "غیرفعال"}
                           </span>
                         </td>
                         <td className="text-end">
+                          <span className="mobile-label" aria-hidden="true">عملیات</span>
                           <div className="flex justify-end gap-1.5">
                             <button
                               type="button"
@@ -617,7 +737,10 @@ export default function SystemPage() {
                               type="button"
                               className="danger min-h-8 px-2.5 py-1 text-xs"
                               disabled={busy}
-                              onClick={() => removeCoupon(c)}
+                              onClick={() => {
+                                setDeleteError("");
+                                setDeletingCoupon(c);
+                              }}
                               aria-label={`حذف ${c.coupon_code}`}
                             >
                               <Trash2 size={13} aria-hidden="true" />
@@ -643,6 +766,28 @@ export default function SystemPage() {
           </section>
         </div>
       )}
+
+      <AnimatePresence initial={false}>
+        {deletingCoupon && (
+          <ConfirmDialog
+            title="حذف کد تخفیف"
+            description={`آیا از حذف کد تخفیف «${deletingCoupon.coupon_code}» از پنل اصلی اطمینان دارید؟`}
+            details="این عملیات غیرقابل بازگشت است و کد تخفیف بلافاصله در سرور مرکزی غیرقابل استفاده خواهد شد."
+            confirmLabel="حذف کد تخفیف"
+            busyLabel="در حال حذف…"
+            tone="danger"
+            busy={busy}
+            error={deleteError}
+            onConfirm={() => removeCoupon(deletingCoupon)}
+            onClose={() => {
+              if (!busy) {
+                setDeletingCoupon(null);
+                setDeleteError("");
+              }
+            }}
+          />
+        )}
+      </AnimatePresence>
     </section>
   );
 }

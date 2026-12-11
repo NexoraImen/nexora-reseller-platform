@@ -44,9 +44,42 @@ const SystemPage = lazy(() => import("./system"));
 import "./styles.css";
 
 const screenPermissions: Record<string, string> = {
-  overview: "customers.read", records: "customers.read", orders: "orders.read",
-  plans: "plans.read", bot: "bot.manage", wallet: "wallet.read", reports: "reports.read",
+  overview: "customers.read",
+  records: "customers.read",
+  orders: "orders.read",
+  plans: "plans.read",
+  bot: "bot.manage",
+  wallet: "wallet.read",
+  reports: "reports.read",
 };
+
+const resellerScreenOrder = [
+  "overview",
+  "records",
+  "orders",
+  "plans",
+  "bot",
+  "wallet",
+  "reports",
+] as const;
+
+function canAccessScreen(
+  role: Me["role"],
+  permissions: string[],
+  screenId: string,
+): boolean {
+  if (role === "admin") return true;
+  if (screenId === "orders") {
+    return (
+      permissions.includes("orders.read") ||
+      (permissions.includes("customers.create") &&
+        permissions.includes("subscriptions.create")) ||
+      permissions.includes("subscriptions.renew")
+    );
+  }
+  const required = screenPermissions[screenId];
+  return Boolean(required && permissions.includes(required));
+}
 
 type ThemeMode = "dark" | "light";
 
@@ -119,10 +152,22 @@ function App() {
     void restore();
   }, []);
 
+  useEffect(() => {
+    if (!me) return;
+    const perms = me.reseller?.permissions ?? [];
+    if (canAccessScreen(me.role, perms, screen)) return;
+    const firstAllowed = resellerScreenOrder.find((id) =>
+      canAccessScreen(me.role, perms, id),
+    );
+    if (firstAllowed) setScreen(firstAllowed);
+  }, [me, screen]);
+
   async function exit() {
     setLogoutBusy(true);
     try {
       await api("/auth/logout", "POST");
+      setDrawer(false);
+      setCreateCustomerIntent(0);
       setMe(null);
       setScreen("overview");
     } catch (error) {
@@ -206,16 +251,10 @@ function App() {
       >
         رفتن به محتوا
       </a>
-      <m.aside
-        initial={false}
-        className={`sidebar desktop sticky top-0 hidden h-dvh flex-col overflow-x-hidden overflow-y-auto border-e border-border bg-shell py-5 lg:flex ${
+      <aside
+        className={`sidebar desktop sticky top-0 hidden h-dvh w-full flex-col overflow-x-hidden overflow-y-auto border-e border-border bg-shell py-5 lg:flex ${
           sidebarCollapsed ? "px-2" : "px-4"
         }`}
-        animate={{ width: sidebarCollapsed ? 80 : 240 }}
-        transition={{
-          duration: reducedMotion ? 0 : 0.2,
-          ease: [0.16, 1, 0.3, 1],
-        }}
       >
         <div
           className={`mb-5 flex items-center gap-2 ${
@@ -251,7 +290,9 @@ function App() {
             }
             aria-expanded={!sidebarCollapsed}
             onClick={() => setSidebarCollapsed((value) => !value)}
-            whileHover={{ x: reducedMotion ? 0 : -2 }}
+            whileHover={{
+              x: reducedMotion ? 0 : sidebarCollapsed ? -2 : 2,
+            }}
             whileTap={reducedMotion ? undefined : { scale: 0.96 }}
           >
             <ChevronRight
@@ -269,11 +310,11 @@ function App() {
           navigate={navigate}
           compact={sidebarCollapsed}
         />
-      </m.aside>
+      </aside>
 
       <div className="workspace flex min-w-0 flex-col">
-        <header className="topbar sticky top-0 z-10 flex min-h-16 items-center justify-between gap-3 border-b border-border/90 bg-shell/90 px-4 py-2.5 backdrop-blur-md lg:px-8">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="topbar sticky top-0 z-10 flex min-h-16 items-center justify-between gap-2 border-b border-border/90 bg-shell/90 px-3 py-2.5 backdrop-blur-md sm:gap-3 sm:px-4 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <MotionButton
               className="secondary icon mobile inline-flex shrink-0 lg:hidden"
               hoverY={0}
@@ -284,7 +325,7 @@ function App() {
             >
               <Menu size={20} aria-hidden="true" />
             </MotionButton>
-            <div className="workspace-label hidden min-w-0 items-center gap-2.5 text-xs text-muted sm:flex">
+            <div className="workspace-label flex min-w-0 items-center gap-2 text-xs text-muted sm:gap-2.5">
               <span className="hidden text-muted xl:inline">
                 {me.role === "admin" ? "فضای مدیریت نکسورا" : "پنل نمایندگی"}
               </span>
@@ -300,10 +341,10 @@ function App() {
             </div>
           </div>
 
-          <div className="account flex min-w-0 items-center gap-2 lg:gap-3">
+          <div className="account flex shrink-0 items-center gap-1.5 sm:gap-2 lg:gap-3">
             <MotionButton
               type="button"
-              className="icon secondary"
+              className="icon secondary shrink-0"
               aria-label={theme === "dark" ? "تغییر به پوستهٔ روشن" : "تغییر به پوستهٔ تیره"}
               onClick={toggleTheme}
             >
@@ -324,7 +365,7 @@ function App() {
                 </m.span>
               </AnimatePresence>
             </MotionButton>
-            <div className="flex min-w-0 items-center gap-2 rounded-control border border-border bg-surface px-2.5 py-1.5 shadow-2xs">
+            <div className="flex min-w-0 items-center gap-1.5 rounded-control border border-border bg-surface px-2 py-1 shadow-2xs sm:gap-2 sm:px-2.5 sm:py-1.5">
               <span
                 className="account-avatar grid size-7 shrink-0 place-items-center rounded-md border border-accent-border bg-accent-soft text-xs font-bold text-accent-ink"
                 aria-hidden="true"
@@ -332,7 +373,7 @@ function App() {
                 {me.username.charAt(0).toUpperCase()}
               </span>
               <bdi
-                className="max-w-[96px] truncate text-[13px] font-medium text-foreground sm:max-w-[150px]"
+                className="max-w-[76px] truncate text-[13px] font-medium text-foreground sm:max-w-[150px]"
                 title={me.username}
               >
                 {me.username}
@@ -342,12 +383,13 @@ function App() {
               </span>
             </div>
             <MotionButton
-              className="secondary px-3 text-[13px]"
+              className="secondary shrink-0 whitespace-nowrap px-2.5 text-[13px] sm:px-3"
+              aria-label="خروج"
               disabled={logoutBusy}
               onClick={exit}
             >
               <LogOut size={16} aria-hidden="true" />
-              خروج
+              <span className="hidden sm:inline">خروج</span>
             </MotionButton>
           </div>
         </header>
@@ -373,7 +415,7 @@ function App() {
               ease: [0.16, 1, 0.3, 1],
             }}
           >
-            {me.role !== "admin" && !me.reseller?.permissions.includes(screenPermissions[screen]) ? (
+            {!canAccessScreen(me.role, me.reseller?.permissions ?? [], screen) ? (
               <StatusBanner tone="error">مجوز دسترسی به این بخش برای حساب شما فعال نیست.</StatusBanner>
             ) : screen === "overview" ? (
               <Overview me={me} navigate={navigate} />
@@ -390,7 +432,11 @@ function App() {
                 }
               >
                 {screen === "orders" ? (
-                  <OrdersPage me={me} createCustomerIntent={createCustomerIntent} />
+                  <OrdersPage
+                    me={me}
+                    createCustomerIntent={createCustomerIntent}
+                    onCustomerIntentHandled={() => setCreateCustomerIntent(0)}
+                  />
                 ) : screen === "plans" ? (
                   <PlansPage me={me} />
                 ) : screen === "bot" ? (
@@ -526,7 +572,11 @@ function Navigation({
       </AnimatePresence>
 
       <nav className="grid gap-1.5" aria-label="ناوبری اصلی">
-        {navItems.filter(({ id }) => admin || permissions.includes(screenPermissions[id])).map(({ id, label, icon }) => {
+        {navItems
+          .filter(({ id }) =>
+            canAccessScreen(admin ? "admin" : "reseller", permissions, id),
+          )
+          .map(({ id, label, icon }) => {
           const active = screen === id;
           return (
             <m.button
@@ -541,6 +591,7 @@ function Navigation({
                   : "border-transparent bg-transparent font-medium text-muted hover:border-border hover:bg-surface-secondary hover:text-foreground"
               }`}
               aria-label={label}
+              title={compact ? label : undefined}
               aria-current={active ? "page" : undefined}
               onClick={() => navigate(id)}
             >
@@ -581,23 +632,26 @@ function Navigation({
       <AnimatePresence initial={false}>
         {!compact && (
           <m.div
-            className="sidebar-note mt-auto flex items-center gap-3 overflow-hidden rounded-control border border-border bg-surface-tertiary p-3 text-xs text-muted"
+            key="sidebar-note"
+            className="mt-auto pt-4"
             initial={reducedMotion ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: reducedMotion ? 0 : 0.15 }}
           >
-            <span className="grid size-8 shrink-0 place-items-center rounded-md bg-accent-soft text-accent-ink">
-              <ShieldCheck size={16} aria-hidden="true" />
-            </span>
-            <span className="min-w-0">
-              <strong className="block truncate font-semibold text-foreground">
-                فضای کاری نکسورا
-              </strong>
-              <small className="block text-[11.5px] text-muted">
-                {admin ? "مدیر سامانه" : "نماینده"}
-              </small>
-            </span>
+            <div className="sidebar-note flex items-center gap-3 overflow-hidden rounded-control border border-border bg-surface-tertiary p-3 text-xs text-muted">
+              <span className="grid size-8 shrink-0 place-items-center rounded-md bg-accent-soft text-accent-ink">
+                <ShieldCheck size={16} aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <strong className="block truncate font-semibold text-foreground">
+                  فضای کاری نکسورا
+                </strong>
+                <small className="block text-[11.5px] text-muted">
+                  {admin ? "مدیر سامانه" : "نماینده"}
+                </small>
+              </span>
+            </div>
           </m.div>
         )}
       </AnimatePresence>

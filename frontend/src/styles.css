@@ -40,7 +40,7 @@
   --shadow-overlay: 0 22px 48px -12px rgba(31, 28, 46, 0.18);
   --chart-area-top: rgba(101, 95, 166, 0.24);
   --chart-area-bottom: rgba(101, 95, 166, 0.01);
-  --sans: IRANSansX, Vazirmatn, sans-serif;
+  --sans: "Vazirmatn", system-ui, -apple-system, sans-serif;
   --radius-panel: 14px;
   --radius-control: 10px;
 }
@@ -164,11 +164,22 @@
   button:focus-visible,
   a:focus-visible,
   input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
   [role="combobox"]:focus-visible,
   [role="tab"]:focus-visible,
   [tabindex]:focus-visible {
     outline: 2px solid var(--accent-ink);
     outline-offset: 2px;
+  }
+
+  input[type="search"]::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  html:has(dialog.app-dialog[open]) {
+    overflow: hidden;
   }
 
   bdi {
@@ -205,7 +216,7 @@
     background: linear-gradient(
       180deg,
       var(--surface) 0%,
-      color-mix(in srgb, var(--surface-secondary) 48%, var(--surface)) 100%
+      color-mix(in srgb, var(--surface-2) 48%, var(--surface)) 100%
     );
     border: 1px solid var(--border);
     border-radius: var(--radius-panel);
@@ -214,6 +225,12 @@
 
   .page-header {
     @apply mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-3.5;
+  }
+
+  .table-scroll,
+  .recent-table-scroll {
+    @apply w-full max-w-full overflow-x-auto;
+    -webkit-overflow-scrolling: touch;
   }
 
   .report-sales-table {
@@ -235,7 +252,7 @@
   .status-banner-success {
     background: color-mix(in srgb, var(--ok) 11%, var(--surface));
     border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
-    color: var(--foreground);
+    color: var(--text);
   }
 
   .status-banner-error {
@@ -247,7 +264,7 @@
   .status-banner-warning {
     background: color-mix(in srgb, var(--warn) 12%, var(--surface));
     border-color: color-mix(in srgb, var(--warn) 34%, var(--border));
-    color: var(--foreground);
+    color: var(--text);
   }
 
   .empty-state {
@@ -255,7 +272,7 @@
   }
 
   .sticky-save-bar {
-    @apply sticky bottom-3 z-10 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-border-strong px-4 py-3;
+    @apply sticky bottom-[max(12px,env(safe-area-inset-bottom))] z-20 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-border-strong px-4 py-3;
     background: color-mix(in srgb, var(--surface) 92%, transparent);
     backdrop-filter: blur(10px);
     box-shadow: var(--shadow-card);
@@ -263,8 +280,8 @@
 
   .input-shell {
     @apply relative flex min-h-11 w-full items-center gap-2 rounded-control border border-border-strong px-3 text-base text-foreground sm:text-sm;
-    background: color-mix(in srgb, var(--surface-tertiary) 76%, var(--surface));
-    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--foreground) 4%, transparent);
+    background: color-mix(in srgb, var(--surface-3) 76%, var(--surface));
+    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--text) 4%, transparent);
     transition:
       border-color 0.18s ease,
       background-color 0.18s ease,
@@ -273,7 +290,7 @@
 
   .input-shell:hover:not([data-disabled="true"]):not([data-readonly="true"]) {
     border-color: color-mix(in srgb, var(--accent) 42%, var(--border-2));
-    background: color-mix(in srgb, var(--surface-tertiary) 52%, var(--surface));
+    background: color-mix(in srgb, var(--surface-3) 52%, var(--surface));
   }
 
   .input-shell:focus-within {
@@ -288,7 +305,7 @@
   }
 
   .input-shell[data-readonly="true"] {
-    background: color-mix(in srgb, var(--surface-secondary) 82%, transparent);
+    background: color-mix(in srgb, var(--surface-2) 82%, transparent);
     border-style: dashed;
   }
 
@@ -297,35 +314,16 @@
     cursor: not-allowed;
   }
 
-  .input-shell > input:not([type="checkbox"]):not([type="range"]) {
-    @apply min-h-[42px] w-full flex-1 border-0 bg-transparent px-0 py-2 text-base text-foreground shadow-none outline-none sm:text-sm;
-  }
-
-  .input-shell > input:not([type="checkbox"]):not([type="range"]):hover,
-  .input-shell > input:not([type="checkbox"]):not([type="range"]):focus,
-  .input-shell > input:not([type="checkbox"]):not([type="range"]):focus-visible,
-  .input-shell > input:not([type="checkbox"]):not([type="range"]):read-only,
-  .input-shell > input:not([type="checkbox"]):not([type="range"]):disabled {
-    border-color: transparent;
-    background: transparent;
-    box-shadow: none;
-    outline: none;
-  }
-
   .input-adornment {
     @apply inline-flex shrink-0 items-center text-xs font-medium text-muted select-none;
   }
 
   .input-adornment-suffix {
-    @apply border-r border-border/90 pr-2.5;
+    @apply border-s border-border/90 ps-2.5;
   }
 
   .input-adornment-prefix {
-    @apply border-l border-border/90 pl-2.5;
-  }
-
-  .input-icon-btn {
-    @apply inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-transparent bg-transparent text-muted transition-colors hover:bg-surface-tertiary hover:text-foreground;
+    @apply border-e border-border/90 pe-2.5;
   }
 
   input[type="checkbox"] {
@@ -361,28 +359,6 @@
     cursor: not-allowed;
   }
 
-  .switch-btn {
-    @apply relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-surface-tertiary p-0.5 transition-colors duration-200;
-  }
-
-  .switch-btn[aria-checked="true"] {
-    border-color: var(--accent);
-    background: var(--accent);
-  }
-
-  .switch-thumb {
-    @apply pointer-events-none block h-4.5 w-4.5 rounded-full bg-white shadow-sm transition-transform duration-200;
-    transform: translateX(0);
-  }
-
-  [dir="rtl"] .switch-btn[aria-checked="true"] .switch-thumb {
-    transform: translateX(-20px);
-  }
-
-  [dir="ltr"] .switch-btn[aria-checked="true"] .switch-thumb {
-    transform: translateX(20px);
-  }
-
   .check-tile {
     @apply flex cursor-pointer items-start justify-between gap-3 rounded-[11px] border border-border bg-surface px-3.5 py-2.5 transition-colors duration-150 hover:border-border-strong;
   }
@@ -390,6 +366,10 @@
   .check-tile[data-checked="true"] {
     border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
     background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  }
+
+  .check-tile[data-disabled="true"] {
+    @apply cursor-not-allowed opacity-60;
   }
 
   .check-tile.permission-tile {
@@ -427,26 +407,43 @@
   }
 
   thead th {
-    background: color-mix(in srgb, var(--surface-tertiary) 68%, var(--surface));
+    background: color-mix(in srgb, var(--surface-3) 68%, var(--surface));
     @apply border-b border-border py-2.5 text-[12px] font-semibold tracking-tight text-muted;
   }
 
-  tbody tr {
-    transition: background-color 0.14s ease;
-  }
-
-  tbody tr:hover {
-    background: color-mix(in srgb, var(--surface-secondary) 72%, transparent);
-  }
-
-  button,
-  .button {
+  :where(button:not(.switch-btn):not(.input-icon-btn), .button) {
     @apply inline-flex min-h-11 max-w-full cursor-pointer items-center justify-center gap-2 rounded-control border border-transparent px-4 py-2.5 text-[13.5px] font-semibold;
     transition:
       background-color 0.16s ease,
       border-color 0.16s ease,
       color 0.16s ease,
       opacity 0.16s ease;
+  }
+
+  .input-icon-btn {
+    @apply inline-flex min-h-0 h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-transparent bg-transparent p-0 text-muted transition-colors hover:bg-surface-tertiary hover:text-foreground;
+  }
+
+  .switch-btn {
+    @apply relative inline-flex min-h-0 h-6 w-11 shrink-0 cursor-pointer items-center justify-start rounded-full border border-border-strong bg-surface-tertiary p-0.5 transition-colors duration-200;
+  }
+
+  .switch-btn[aria-checked="true"] {
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+
+  .switch-thumb {
+    @apply pointer-events-none block h-4.5 w-4.5 rounded-full bg-white shadow-sm transition-transform duration-200;
+    transform: translateX(0);
+  }
+
+  [dir="rtl"] .switch-btn[aria-checked="true"] .switch-thumb {
+    transform: translateX(-20px);
+  }
+
+  [dir="ltr"] .switch-btn[aria-checked="true"] .switch-thumb {
+    transform: translateX(20px);
   }
 
   .primary {
@@ -498,27 +495,21 @@
     @apply border border-success-border bg-success-soft text-success;
   }
 
-  input:not([type="checkbox"]):not([type="range"]) {
-    @apply min-h-11 w-full rounded-control border border-border-strong bg-surface-tertiary px-3 py-2 text-base text-foreground sm:text-sm;
-    transition:
-      border-color 0.16s ease,
-      background-color 0.16s ease;
-  }
-
-  input:not([type="checkbox"]):not([type="range"])::placeholder {
-    color: var(--muted);
-    opacity: 0.85;
-  }
-
   input:not([type="checkbox"]):not([type="range"]),
   textarea {
-    @apply min-h-11 w-full rounded-control border border-border-strong px-3 py-2 text-base text-foreground placeholder:text-muted/65 sm:text-sm;
-    background: color-mix(in srgb, var(--surface-tertiary) 76%, var(--surface));
-    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--foreground) 4%, transparent);
+    @apply min-h-11 w-full rounded-control border border-border-strong px-3 py-2 text-base text-foreground sm:text-sm;
+    background: color-mix(in srgb, var(--surface-3) 76%, var(--surface));
+    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--text) 4%, transparent);
     transition:
       border-color 0.18s ease,
       background-color 0.18s ease,
       box-shadow 0.18s ease;
+  }
+
+  input:not([type="checkbox"]):not([type="range"])::placeholder,
+  textarea::placeholder {
+    color: var(--muted);
+    opacity: 0.85;
   }
 
   textarea {
@@ -528,7 +519,7 @@
   input:not([type="checkbox"]):not([type="range"]):hover:not(:disabled):not(:read-only),
   textarea:hover:not(:disabled):not(:read-only) {
     border-color: color-mix(in srgb, var(--accent) 42%, var(--border-2));
-    background: color-mix(in srgb, var(--surface-tertiary) 52%, var(--surface));
+    background: color-mix(in srgb, var(--surface-3) 52%, var(--surface));
   }
 
   input:not([type="checkbox"]):not([type="range"]):focus,
@@ -545,7 +536,7 @@
 
   input:not([type="checkbox"]):not([type="range"]):read-only,
   textarea:read-only {
-    background: color-mix(in srgb, var(--surface-secondary) 82%, transparent);
+    background: color-mix(in srgb, var(--surface-2) 82%, transparent);
     border-style: dashed;
   }
 
@@ -553,6 +544,22 @@
   textarea:disabled {
     opacity: 0.62;
     cursor: not-allowed;
+  }
+
+  .input-shell > input:not([type="checkbox"]):not([type="range"]) {
+    @apply min-h-[42px] w-full flex-1 border-0 bg-transparent px-0 py-2 text-base text-foreground shadow-none outline-none sm:text-sm;
+  }
+
+  .input-shell > input:not([type="checkbox"]):not([type="range"]):hover,
+  .input-shell > input:not([type="checkbox"]):not([type="range"]):focus,
+  .input-shell > input:not([type="checkbox"]):not([type="range"]):focus-visible,
+  .input-shell > input:not([type="checkbox"]):not([type="range"])[aria-invalid="true"],
+  .input-shell > input:not([type="checkbox"]):not([type="range"]):read-only,
+  .input-shell > input:not([type="checkbox"]):not([type="range"]):disabled {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
   }
 
   .badge {
@@ -687,15 +694,16 @@
   }
 
   dialog.app-dialog {
-    @apply m-auto w-[min(100%,520px)] max-h-[calc(100dvh-24px)] overflow-auto rounded-panel border border-border-strong bg-shell p-0 text-foreground;
+    @apply m-auto w-[min(100%,520px)] max-h-[min(90dvh,calc(100dvh-24px))] overflow-hidden rounded-panel border border-border-strong bg-shell p-0 text-foreground open:flex open:flex-col;
     max-width: calc(100vw - 24px);
     box-shadow: var(--shadow-overlay);
+    overscroll-behavior: contain;
   }
   dialog.app-dialog::backdrop {
     background: var(--scrim);
   }
   dialog.app-dialog.drawer {
-    @apply ms-auto me-0 h-dvh max-h-dvh w-[min(86vw,300px)] rounded-none rounded-e-panel border-y-0 border-s-0;
+    @apply m-0 ms-auto h-dvh max-h-dvh w-[min(86vw,300px)] rounded-none border-y-0 border-s-0 border-e border-border;
     max-width: 86vw;
   }
 
@@ -729,6 +737,10 @@
     min-width: 0;
   }
 
+  .check-tile.permission-tile {
+    min-height: 44px;
+  }
+
   .recent-table-scroll,
   .table-scroll {
     @apply overflow-visible;
@@ -748,22 +760,20 @@
 
   .recent-table-scroll thead,
   .table-scroll thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+    display: none;
   }
 
   .recent-table-scroll tbody,
   .table-scroll tbody {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
   }
 
   .recent-table-scroll tr,
   .table-scroll tr {
+    min-width: 0;
+    max-width: 100%;
     padding: 12px;
     border: 1px solid var(--border);
     border-radius: var(--radius-panel);
@@ -773,12 +783,21 @@
   .recent-table-scroll td,
   .table-scroll td {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    min-width: 0;
+    gap: 8px 12px;
     padding: 6px 0;
     border-bottom: 1px solid var(--border);
     text-align: end;
+  }
+
+  .recent-table-scroll td > :not(.mobile-label),
+  .table-scroll td > :not(.mobile-label) {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .recent-table-scroll td:last-child,
