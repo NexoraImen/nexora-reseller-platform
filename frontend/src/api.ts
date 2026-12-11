@@ -416,6 +416,11 @@ export const auditLabels: Record<string, string> = {
   "reseller.plan_policies_updated": "تنظیم طرح‌ها و قیمت‌گذاری نماینده",
   "bot.configured": "پیکربندی ربات تلگرام",
   "bot.status_updated": "تغییر وضعیت ربات تلگرام",
+  "system.backup_exported": "خروجی پشتیبان منطقی",
+  "upstream.plan_visibility_updated": "تغییر نمایش طرح در سرور مرکزی",
+  "upstream.coupon_created": "ایجاد کد تخفیف سرور مرکزی",
+  "upstream.coupon_status_updated": "تغییر وضعیت کد تخفیف",
+  "upstream.coupon_deleted": "حذف کد تخفیف سرور مرکزی",
 };
 export type Me = {
   username: string;

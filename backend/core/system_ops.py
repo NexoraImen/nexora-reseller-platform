@@ -388,7 +388,7 @@ class AdminConnectixCouponStatus(APIView):
 
 
 class AdminConnectixCouponDelete(APIView):
-    @extend_schema(responses=OpenApiTypes.OBJECT)
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
     def post(self, request, coupon_id: str):
         services.require_admin(request.user)
         result = cx.delete_coupon(coupon_id=coupon_id)
