@@ -21,6 +21,7 @@ from rest_framework.views import APIView
 
 from . import connectix as cx
 from . import services
+from . import telegram as tg
 from .models import (
     AuditLog,
     Customer,
@@ -711,11 +712,40 @@ class ResellerOrders(APIView):
                 status=422,
             )
         payload = {"order": serialized, "replayed": replayed}
-        if upstream_data and "text_to_copy" in upstream_data:
-            payload["provisioning"] = {
-                "client_id": upstream_data.get("client_id"),
-                "text_to_copy": upstream_data.get("text_to_copy"),
-            }
+        if hydrated.status == PurchaseOrder.Status.SUCCEEDED:
+            prov: dict[str, object] = {}
+            client_id = str(
+                (upstream_data or {}).get("client_id") or hydrated.connectix_client_id or ""
+            ).strip()
+            if client_id:
+                prov["client_id"] = client_id
+            if hydrated.customer_id:
+                prov["customer_id"] = str(hydrated.customer_id)
+                prov["customer_name"] = hydrated.customer.name
+            if upstream_data and upstream_data.get("text_to_copy"):
+                prov["text_to_copy"] = upstream_data.get("text_to_copy")
+            if client_id:
+                live = cx.show_client(client_id)
+                if live:
+                    if live.get("username"):
+                        prov["username"] = live["username"]
+                        if hydrated.customer and not hydrated.customer.connectix_username:
+                            hydrated.customer.connectix_username = str(live["username"])[:120]
+                            hydrated.customer.save(
+                                using="control", update_fields=["connectix_username", "updated_at"]
+                            )
+                    sub_link = str(live.get("subscription_link") or "").strip()
+                    if sub_link:
+                        prov["subscription_link"] = sub_link
+                        prov["qr_svg_data_uri"] = tg.build_qr_svg_data_uri(sub_link)
+                    if live.get("expire_date"):
+                        prov["expire_date"] = live["expire_date"]
+                    if live.get("count_of_devices") is not None:
+                        prov["count_of_devices"] = live["count_of_devices"]
+                    if live.get("active_plan"):
+                        prov["active_plan"] = live["active_plan"]
+            if prov:
+                payload["provisioning"] = prov
         http_status = 202 if hydrated.status == PurchaseOrder.Status.UNKNOWN else (200 if replayed else 201)
         return Response({"data": payload}, status=http_status)
 

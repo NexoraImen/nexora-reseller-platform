@@ -18,6 +18,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Settings,
   ShieldCheck,
   ShoppingBag,
   Sun,
@@ -39,6 +40,7 @@ const PlansPage = lazy(() => import("./plans"));
 const BotPage = lazy(() => import("./bot"));
 const ReportsPage = lazy(() => import("./reports"));
 const ConnectixClientsPage = lazy(() => import("./connectix-clients"));
+const SystemPage = lazy(() => import("./system"));
 import "./styles.css";
 
 const screenPermissions: Record<string, string> = {
@@ -184,9 +186,11 @@ function App() {
                   ? "اکانت‌های سرویس"
                   : screen === "audit"
                     ? "رویدادها"
-                    : me.role === "admin"
-                      ? "نمایندگان"
-                      : "مشتریان";
+                    : screen === "system"
+                      ? "سیستم و تنظیمات"
+                      : me.role === "admin"
+                        ? "نمایندگان"
+                        : "مشتریان";
 
   return (
     <div
@@ -397,6 +401,8 @@ function App() {
                   <ReportsPage me={me} />
                 ) : screen === "connectix" && me.role === "admin" ? (
                   <ConnectixClientsPage />
+                ) : screen === "system" && me.role === "admin" ? (
+                  <SystemPage />
                 ) : screen === "audit" ? (
                   <AuditPage />
                 ) : (
@@ -493,6 +499,11 @@ function Navigation({
             id: "audit",
             label: "رویدادها",
             icon: <FileText size={18} aria-hidden="true" />,
+          },
+          {
+            id: "system",
+            label: "سیستم و تنظیمات",
+            icon: <Settings size={18} aria-hidden="true" />,
           },
         ]
       : []),

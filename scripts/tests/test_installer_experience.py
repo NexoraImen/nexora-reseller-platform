@@ -196,6 +196,8 @@ def test_cli_help_needs_no_install_and_has_clean_english_output(project, mocked_
     assert "Nexora Reseller Platform" in result.stdout
     assert "nexora-reseller" in result.stdout
     assert "token" in result.stdout
+    assert "update" in result.stdout
+    assert "restore" in result.stdout
     assert "\x1b[" not in result.stdout + result.stderr
     assert not mocked_commands[1].exists()
 

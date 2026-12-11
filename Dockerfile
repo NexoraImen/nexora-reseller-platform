@@ -13,6 +13,7 @@ WORKDIR /app/backend
 COPY backend/requirements-prod.lock /tmp/requirements-prod.lock
 RUN python -m pip install --no-cache-dir --disable-pip-version-check -r /tmp/requirements-prod.lock \
     && useradd --system --create-home --uid 10001 nexora
+COPY VERSION /app/VERSION
 COPY backend/ ./
 COPY --from=frontend-build /src/frontend/dist /app/frontend/dist
 USER 10001:10001

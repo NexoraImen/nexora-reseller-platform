@@ -14,9 +14,11 @@ import {
   Search,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
   UserCheck,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import {
   api,
@@ -46,9 +48,63 @@ import {
   FormSection,
   MoneyInput,
   PaginationBar,
+  PasswordInput,
   SkeletonRows,
   StatusBanner,
 } from "./ui-primitives";
+
+const DEFAULT_FULL_SALES_PERMISSIONS = [
+  "customers.read",
+  "customers.create",
+  "customers.update",
+  "subscriptions.read",
+  "subscriptions.create",
+  "subscriptions.renew",
+  "subscriptions.manage",
+  "plans.read",
+  "plans.price",
+  "wallet.read",
+  "wallet.recharge",
+  "orders.read",
+  "reports.read",
+  "bot.manage",
+];
+
+const PERMISSION_PRESETS: { id: string; label: string; perms: string[] }[] = [
+  {
+    id: "full_sales",
+    label: "فروش کامل (پیشنهادی)",
+    perms: DEFAULT_FULL_SALES_PERMISSIONS,
+  },
+  {
+    id: "sales_no_bot",
+    label: "فروش بدون ربات",
+    perms: DEFAULT_FULL_SALES_PERMISSIONS.filter((p) => p !== "bot.manage"),
+  },
+  {
+    id: "readonly",
+    label: "فقط مشاهده",
+    perms: ["customers.read", "subscriptions.read", "plans.read", "wallet.read", "orders.read", "reports.read"],
+  },
+];
+
+const PERMISSION_GROUPS: { title: string; prefixes: string[] }[] = [
+  { title: "مشتریان", prefixes: ["customers."] },
+  { title: "اشتراک و سرویس", prefixes: ["subscriptions."] },
+  { title: "طرح‌ها و قیمت‌گذاری", prefixes: ["plans."] },
+  { title: "مالی، سفارش، گزارش و ربات", prefixes: ["wallet.", "orders.", "reports.", "bot."] },
+];
+
+function generateStrongPassword(length = 14): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$";
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+}
 
 function RecordForm({
   item,
@@ -72,11 +128,31 @@ function RecordForm({
   const tenant = item as Reseller | null;
   const customer = item as Customer | null;
   const [statusValue, setStatusValue] = useState(item?.status ?? "active");
+  const [resellerPassword, setResellerPassword] = useState("");
+  const [copiedPass, setCopiedPass] = useState(false);
+  const allPermissionKeys = Object.keys(me.permission_registry);
   const [permissions, setPermissions] = useState<string[]>(
     isResellerForm
-      ? (tenant?.permissions ?? ["customers.read", "customers.create"])
+      ? (tenant?.permissions ??
+          DEFAULT_FULL_SALES_PERMISSIONS.filter((key) => key in me.permission_registry))
       : [],
   );
+
+  function fillStrongPassword() {
+    setResellerPassword(generateStrongPassword(14));
+    setCopiedPass(false);
+  }
+
+  async function copyPassword() {
+    if (!resellerPassword) return;
+    try {
+      await navigator.clipboard.writeText(resellerPassword);
+      setCopiedPass(true);
+      setTimeout(() => setCopiedPass(false), 1800);
+    } catch {
+      // Clipboard blocked
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -86,6 +162,9 @@ function RecordForm({
     const form = new FormData(event.currentTarget);
     const body: Record<string, unknown> = Object.fromEntries(form);
     if (isResellerForm) {
+      if (!item) {
+        body.password = resellerPassword;
+      }
       body.max_customers = Number(normalizeDigits(String(body.max_customers)));
       if (body.low_balance_threshold_toman !== undefined) {
         body.low_balance_threshold_toman = Number(
@@ -123,36 +202,52 @@ function RecordForm({
 
   return (
     <Modal
-      title={`${item ? "ویرایش" : "افزودن"} ${isResellerForm ? "نماینده" : "مشتری"}`}
+      title={`${item ? "ویرایش" : "تعریف"} ${isResellerForm ? "نمایندگی" : "مشتری"}`}
+      wide={isResellerForm}
       close={() => {
         if (!busy) close();
       }}
     >
-      <form className="grid gap-3.5" onSubmit={submit}>
+      <form className="grid gap-4" onSubmit={submit}>
         <FormSection
-          title="هویت و اطلاعات پایه"
+          title="هویت و اطلاعات ورود"
           description={
             isResellerForm
-              ? "مشخصات نمایشی و حساب ورود نماینده در پنل"
+              ? "نام نمایشی نمایندگی، شناسهٔ ورود به پنل و گذرواژهٔ امن اولیه"
               : "نام پرونده و وضعیت فعالیت مشتری در نکسورا"
           }
           icon={<UserCheck className="h-4 w-4" />}
         >
-          <Field label="نام (الزامی)" required>
-            <input
-              name="name"
-              defaultValue={item?.name ?? ""}
-              required
-              maxLength={120}
-              placeholder={isResellerForm ? "مثلاً نمایندگی پارس" : "مثلاً علی رضایی"}
-            />
-          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="نام (الزامی)" required>
+              <input
+                name="name"
+                defaultValue={item?.name ?? ""}
+                required
+                maxLength={120}
+                placeholder={isResellerForm ? "مثلاً نمایندگی پارس نت" : "مثلاً علی رضایی"}
+              />
+            </Field>
+            <div className="field grid gap-1.5">
+              <span className="text-[12.5px] font-medium text-muted">وضعیت حساب</span>
+              <AnimatedSelect
+                name="status"
+                label="وضعیت"
+                value={statusValue}
+                onChange={setStatusValue}
+                options={(isResellerForm
+                  ? ["active", "suspended", "inactive"]
+                  : ["active", "suspended"]
+                ).map((value) => ({ label: statusLabel[value], value }))}
+              />
+            </div>
+          </div>
           {isResellerForm && !item && (
             <div className="grid gap-3 sm:grid-cols-2">
               <Field
                 label="نام کاربری (الزامی)"
                 required
-                hint="فقط حروف انگلیسی، خط تیره یا زیرخط"
+                hint="حروف انگلیسی، عدد، نقطه، خط تیره یا زیرخط"
               >
                 <input
                   name="username"
@@ -160,25 +255,40 @@ function RecordForm({
                   dir="ltr"
                   pattern="[a-zA-Z0-9_.\-]{3,64}"
                   autoComplete="off"
-                  placeholder="partner_name"
+                  placeholder="partner_pars"
                 />
               </Field>
-              <Field
-                label="گذرواژهٔ اولیه (حداقل ۱۲ نویسه)"
-                required
-                hint="ترکیبی از حروف و اعداد انتخاب کنید"
-              >
-                <input
-                  name="password"
-                  type="password"
+              <div className="grid gap-1.5">
+                <PasswordInput
+                  label="گذرواژهٔ اولیه (حداقل ۱۲ نویسه)"
+                  value={resellerPassword}
+                  onChange={setResellerPassword}
                   required
                   minLength={12}
-                  maxLength={128}
-                  dir="ltr"
-                  autoComplete="new-password"
-                  placeholder="••••••••••••"
+                  placeholder="حداقل ۱۲ کاراکتر امن"
+                  hint="می‌توانید با دکمهٔ زیر گذرواژهٔ تصادفی امن بسازید"
                 />
-              </Field>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    className="secondary min-h-8 px-2.5 py-1 text-xs"
+                    onClick={fillStrongPassword}
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    تولید گذرواژهٔ امن
+                  </button>
+                  {resellerPassword && (
+                    <button
+                      type="button"
+                      className="secondary min-h-8 px-2.5 py-1 text-xs"
+                      onClick={copyPassword}
+                    >
+                      {copiedPass ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                      {copiedPass ? "کپی شد" : "کپی گذرواژه"}
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           )}
         </FormSection>
@@ -186,12 +296,12 @@ function RecordForm({
           <>
             <FormSection
               title="سهمیه و هشدار مالی"
-              description="تعیین سقف مشتریان مجاز و آستانهٔ هشدار کمبود اعتبار"
+              description="تعیین سقف تعداد مشتریان فعال و آستانهٔ هشدار کمبود موجودی کیف پول"
               icon={<ShieldCheck className="h-4 w-4" />}
             >
               <div className="grid gap-3 sm:grid-cols-2">
                 <AdornedInput
-                  label="سقف مشتریان"
+                  label="سقف مشتریان فعال"
                   name="max_customers"
                   defaultValue={tenant?.max_customers ?? 100}
                   required
@@ -206,36 +316,90 @@ function RecordForm({
                   suffix="تومان"
                 />
               </div>
-              <fieldset className="mt-1 rounded-control border border-border bg-surface p-3">
-                <legend className="px-1.5 text-xs font-semibold text-muted">
-                  مجوزهای نماینده
-                </legend>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {Object.entries(me.permission_registry).map(([key, label]) => {
-                    const checked = permissions.includes(key);
-                    return (
-                      <label
-                        className="check-tile permission-tile text-[13px]"
-                        data-checked={checked ? "true" : "false"}
-                        key={key}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(event) =>
-                            setPermissions((current) =>
-                              event.target.checked
-                                ? [...current, key]
-                                : current.filter((item) => item !== key),
-                            )
-                          }
-                        />
-                        <span className="min-w-0 text-start font-medium leading-6 text-foreground">{label}</span>
-                      </label>
-                    );
-                  })}
+            </FormSection>
+
+            <FormSection
+              title="دسترسی‌ها و مجوزهای نماینده"
+              description="یک الگوی آماده انتخاب کنید یا هر مجوز را جداگانه فعال/غیرفعال نمایید"
+              icon={<Lock className="h-4 w-4" />}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <div className="flex flex-wrap gap-1.5">
+                  {PERMISSION_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="secondary min-h-8 px-2.5 py-1 text-xs"
+                      onClick={() =>
+                        setPermissions(preset.perms.filter((k) => k in me.permission_registry))
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="secondary min-h-8 px-2.5 py-1 text-xs"
+                    onClick={() => setPermissions(allPermissionKeys)}
+                  >
+                    همه
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary min-h-8 px-2.5 py-1 text-xs"
+                    onClick={() => setPermissions([])}
+                  >
+                    پاک‌کردن
+                  </button>
                 </div>
-              </fieldset>
+                <span className="rounded-full border border-accent-border bg-accent-soft px-2.5 py-0.5 text-[11.5px] font-semibold text-accent-ink tabular-nums">
+                  {digits(permissions.length)} از {digits(allPermissionKeys.length)} مجوز فعال
+                </span>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                {PERMISSION_GROUPS.map((group) => {
+                  const entries = Object.entries(me.permission_registry).filter(([key]) =>
+                    group.prefixes.some((prefix) => key.startsWith(prefix)),
+                  );
+                  if (!entries.length) return null;
+                  return (
+                    <fieldset
+                      key={group.title}
+                      className="m-0 grid content-start gap-2 rounded-control border border-border bg-surface p-3"
+                    >
+                      <legend className="px-1.5 text-xs font-semibold text-muted">
+                        {group.title}
+                      </legend>
+                      {entries.map(([key, label]) => {
+                        const checked = permissions.includes(key);
+                        return (
+                          <label
+                            className="check-tile permission-tile text-[12.5px]"
+                            data-checked={checked ? "true" : "false"}
+                            key={key}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(event) =>
+                                setPermissions((current) =>
+                                  event.target.checked
+                                    ? [...current, key]
+                                    : current.filter((item) => item !== key),
+                                )
+                              }
+                            />
+                            <span className="min-w-0 text-start font-medium leading-5 text-foreground">
+                              {label}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </fieldset>
+                  );
+                })}
+              </div>
             </FormSection>
           </>
         ) : (
@@ -275,20 +439,6 @@ function RecordForm({
             </div>
           </FormSection>
         )}
-
-        <div className="field grid gap-1.5">
-          <span className="text-[12.5px] font-medium text-muted">وضعیت</span>
-          <AnimatedSelect
-            name="status"
-            label="وضعیت"
-            value={statusValue}
-            onChange={setStatusValue}
-            options={(isResellerForm
-              ? ["active", "suspended", "inactive"]
-              : ["active", "suspended"]
-            ).map((value) => ({ label: statusLabel[value], value }))}
-          />
-        </div>
 
         {error && (
           <StatusBanner tone="error" className="text-[13px]">
@@ -440,6 +590,7 @@ export default function Records({
   const [reset, setReset] = useState<Reseller | null>(null);
   const [archiving, setArchiving] = useState<RecordItem | null>(null);
   const [inspecting, setInspecting] = useState<Customer | null>(null);
+  const [renewingCustomer, setRenewingCustomer] = useState<Customer | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
@@ -832,6 +983,19 @@ export default function Records({
                             عملیات
                           </span>
                           <div className="row-actions flex flex-wrap justify-end gap-2">
+                            {!admin &&
+                              !isResellerList &&
+                              item.status !== "archived" &&
+                              Boolean((item as Customer).connectix_client_id) &&
+                              permissions.includes("subscriptions.renew") && (
+                                <MotionButton
+                                  className="primary px-3 py-1.5 text-xs"
+                                  onClick={() => setRenewingCustomer(item as Customer)}
+                                >
+                                  <Zap size={14} aria-hidden="true" />
+                                  تمدید سریع
+                                </MotionButton>
+                              )}
                             {!isResellerList && (admin || permissions.includes("subscriptions.read")) && (
                               <MotionButton
                                 className="secondary px-3 py-1.5 text-xs"
@@ -959,6 +1123,16 @@ export default function Records({
             canRenew={!admin && permissions.includes("subscriptions.renew")}
             onOrderCompleted={() => setRevision((v) => v + 1)}
             close={() => setInspecting(null)}
+          />
+        )}
+        {renewingCustomer && (
+          <QuickRenewModal
+            customer={renewingCustomer}
+            completed={(msg) => {
+              setRenewingCustomer(null);
+              saved(msg);
+            }}
+            close={() => setRenewingCustomer(null)}
           />
         )}
       </AnimatePresence>
@@ -1503,6 +1677,187 @@ function CustomerServiceModal({
           بستن
         </button>
       </footer>
+    </Modal>
+  );
+}
+
+function QuickRenewModal({
+  customer,
+  completed,
+  close,
+}: {
+  customer: Customer;
+  completed: (msg: string) => void;
+  close: () => void;
+}) {
+  const [plans, setPlans] = useState<ConnectixPlan[]>([]);
+  const [walletAvailable, setWalletAvailable] = useState(0);
+  const [selectedId, setSelectedId] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    api<{ data: DashboardData }>("/dashboard?days=30", "GET", undefined, controller.signal)
+      .then((res) => {
+        const enabled = res.data.connectix.enabled_plans ?? [];
+        setPlans(enabled);
+        setWalletAvailable(res.data.wallet?.available ?? 0);
+        if (enabled.length) setSelectedId(enabled[0].id);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") setError(errorText(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const selectedPlan = plans.find((p) => p.id === selectedId);
+  const cost = selectedPlan?.reseller_price_toman ?? selectedPlan?.sell_price ?? 0;
+  const retail = selectedPlan?.retail_price_toman ?? cost;
+  const profit = retail - cost;
+
+  async function confirmRenew() {
+    if (!selectedId) return;
+    setBusy(true);
+    setError("");
+    const key =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `renew-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    try {
+      const res = await api<{
+        data: { order: { status: string; plan_title: string } };
+      }>("/orders", "POST", {
+        operation: "add_plan",
+        customer_id: customer.id,
+        plan_id: selectedId,
+        idempotency_key: key,
+      });
+      if (res.data.order.status === "unknown") {
+        completed("درخواست تمدید ثبت شد اما نتیجه قطعی نیست؛ مبلغ تا بررسی مدیر رزرو می‌ماند.");
+      } else {
+        completed(`اشتراک مشتری «${customer.name}» با طرح «${res.data.order.plan_title}» تمدید شد.`);
+      }
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`تمدید سریع اشتراک · ${customer.name}`}
+      close={() => {
+        if (!busy) close();
+      }}
+    >
+      <div className="grid gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5 text-xs">
+          <span className="text-muted">
+            مشتری: <strong className="text-foreground">{customer.name}</strong>
+            {customer.connectix_username ? (
+              <bdi dir="ltr" className="ms-1.5 text-muted">
+                ({customer.connectix_username})
+              </bdi>
+            ) : null}
+          </span>
+          <span className="text-muted tabular-nums">
+            موجودی کیف پول: <strong className="text-foreground">{digits(walletAvailable)} تومان</strong>
+          </span>
+        </div>
+
+        {loading ? (
+          <SkeletonRows rows={3} />
+        ) : plans.length === 0 ? (
+          <StatusBanner tone="warning" className="text-xs">
+            هیچ طرح فعالی برای تمدید در دسترس نیست.
+          </StatusBanner>
+        ) : (
+          <div className="grid max-h-[42dvh] gap-2 overflow-auto pe-1" role="radiogroup" aria-label="انتخاب طرح تمدید">
+            {plans.map((plan) => {
+              const pCost = plan.reseller_price_toman ?? plan.sell_price;
+              const pRetail = plan.retail_price_toman ?? pCost;
+              const pProfit = pRetail - pCost;
+              const active = plan.id === selectedId;
+              const affordable = pCost <= walletAvailable;
+              return (
+                <button
+                  key={plan.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setSelectedId(plan.id)}
+                  className={`flex w-full items-center justify-between gap-3 rounded-control border px-3.5 py-3 text-start transition-colors ${
+                    active
+                      ? "border-accent bg-accent-soft/70"
+                      : "border-border bg-surface hover:border-border-strong hover:bg-surface-secondary"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <strong className="block truncate text-[13.5px] font-semibold text-foreground">
+                      {plan.title}
+                    </strong>
+                    <span className="mt-0.5 block text-[11.5px] text-muted tabular-nums">
+                      {plan.full_period_text || "دورهٔ استاندارد"}
+                      {plan.count_of_devices ? ` · ${digits(plan.count_of_devices)} دستگاه` : ""}
+                      {plan.traffic_amount === null || plan.traffic_amount === "Unlimited"
+                        ? " · نامحدود"
+                        : plan.traffic_amount
+                          ? ` · ${digits(Number(plan.traffic_amount))} گیگ`
+                          : ""}
+                    </span>
+                  </div>
+                  <div className="shrink-0 text-end tabular-nums">
+                    <strong className={`block text-[13px] font-bold ${affordable ? "text-foreground" : "text-danger"}`}>
+                      {digits(pCost)} تومان
+                    </strong>
+                    <span className="block text-[11px] text-success">
+                      سود: {digits(pProfit)}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {selectedPlan && cost > walletAvailable && (
+          <StatusBanner tone="error" className="py-2 text-xs">
+            موجودی کیف پول برای تمدید با این طرح کافی نیست.
+          </StatusBanner>
+        )}
+
+        {error && (
+          <p role="alert" className="error m-0 text-xs">
+            {error}
+          </p>
+        )}
+
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+          <span className="text-xs text-muted tabular-nums">
+            {selectedPlan ? `کسر از کیف پول: ${digits(cost)} تومان (سود ${digits(profit)})` : ""}
+          </span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="primary text-xs"
+              disabled={busy || loading || !selectedPlan || cost > walletAvailable}
+              onClick={confirmRenew}
+            >
+              {busy ? "در حال تمدید…" : "تأیید و تمدید اشتراک"}
+            </button>
+            <button type="button" className="secondary text-xs" disabled={busy} onClick={close}>
+              انصراف
+            </button>
+          </div>
+        </footer>
+      </div>
     </Modal>
   );
 }
