@@ -46,6 +46,7 @@ Nexora Reseller Platform — Server Management CLI
   nexora-reseller [--project-dir DIR] restore <file> [--confirm-restore] Restore a verified backup (auto-saves current DB first)
   nexora-reseller [--project-dir DIR] update [--force]                   Upgrade to the latest GitHub release (SHA-256 + backup)
   nexora-reseller [--project-dir DIR] token                              Rotate upstream API token or base URL securely
+  nexora-reseller [--project-dir DIR] sub-domain <domain|off>            Configure or disable a dedicated white-label subscription domain
   nexora-reseller [--project-dir DIR] doctor                             Run a sanitized health report (excludes all secrets)
   nexora-reseller [--project-dir DIR] check                              Alias for doctor (safe to share with support)
 EOF
@@ -106,6 +107,9 @@ case "$command_name" in
     if (($# == 1)) && [[ "$1" != "--force" ]]; then
       fail "Usage: nexora-reseller update [--force]" 2
     fi
+    ;;
+  sub-domain)
+    (($# == 1)) || fail "Usage: nexora-reseller sub-domain <domain|off>" 2
     ;;
   *)
     fail "Unknown command: '$command_name'. Run: nexora-reseller --help" 2
@@ -209,8 +213,9 @@ case "$command_name" in
       printf '    %s7%s)  %sUpdate%s     %s— Upgrade to latest GitHub release (SHA-256)%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s8%s)  %sAPI Token%s  %s— Rotate upstream Connectix token or base URL%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s9%s)  %sDoctor%s     %s— Sanitized diagnostics report (no secrets)%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s10%s) %sSub Domain%s %s— Configure or disable white-label subscription domain%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s0%s)  %sExit%s\n\n' "$C_GRAY" "$C_RESET" "$C_GRAY" "$C_RESET"
-      read -r -p "  Select option [0-9]: " choice || break
+      read -r -p "  Select option [0-10]: " choice || break
       printf '\n'
       case "$choice" in
         1) "$0" --project-dir "$project_root" status || true ;;
@@ -237,8 +242,16 @@ case "$command_name" in
         7) "$0" --project-dir "$project_root" update || true ;;
         8) bash "$project_root/scripts/configure-api-token.sh" || true ;;
         9) "$0" --project-dir "$project_root" doctor || true ;;
+        10)
+          current_sub="$(read_setting NEXORA_SUB_DOMAIN)"
+          printf '  Current subscription domain: %s\n' "${current_sub:-${domain:-unset} (panel default)}"
+          read -r -p "  Dedicated subscription domain (or 'off' to reset, empty to cancel): " new_sub_input || true
+          if [[ -n "${new_sub_input:-}" ]]; then
+            "$0" --project-dir "$project_root" sub-domain "$new_sub_input" || true
+          fi
+          ;;
         0|q|Q) break ;;
-        *) printf '  Invalid choice. Enter a number between 0 and 9.\n' ;;
+        *) printf '  Invalid choice. Enter a number between 0 and 10.\n' ;;
       esac
     done
     ;;
@@ -279,6 +292,82 @@ case "$command_name" in
   token)
     (($# == 0)) || fail "Command 'token' takes no arguments." 2
     exec bash "$project_root/scripts/configure-api-token.sh"
+    ;;
+  sub-domain)
+    (($# == 1)) || fail "Usage: nexora-reseller sub-domain <domain|off>" 2
+    [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail "Invalid NEXORA_DOMAIN in .env."
+    sub_arg="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$sub_arg" == "off" ]]; then
+      new_sub=""
+      new_sites="$domain"
+    else
+      if (( ${#sub_arg} > 253 )) || [[ ! "$sub_arg" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]; then
+        fail "Invalid subscription domain: '$1'. Pass a public DNS name or 'off'." 2
+      fi
+      new_sub="$sub_arg"
+      if [[ "$new_sub" == "$domain" ]]; then
+        new_sites="$domain"
+      else
+        new_sites="$domain, $new_sub"
+      fi
+    fi
+    python3 - "$project_root/.env" "$new_sub" "$new_sites" <<'PY'
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+env_path = Path(sys.argv[1])
+new_sub = sys.argv[2]
+new_sites = sys.argv[3]
+lines = env_path.read_text(encoding="utf-8").splitlines()
+output = []
+found_sub = False
+found_sites = False
+for line in lines:
+    key, sep, _ = line.partition("=")
+    if sep and key == "NEXORA_SUB_DOMAIN":
+        output.append(f"NEXORA_SUB_DOMAIN={new_sub}")
+        found_sub = True
+    elif sep and key == "NEXORA_CADDY_SITES":
+        output.append(f"NEXORA_CADDY_SITES={new_sites}")
+        found_sites = True
+    else:
+        output.append(line)
+if not found_sub:
+    output.append(f"NEXORA_SUB_DOMAIN={new_sub}")
+if not found_sites:
+    output.append(f"NEXORA_CADDY_SITES={new_sites}")
+fd, tmp_name = tempfile.mkstemp(prefix=".env.", dir=str(env_path.parent))
+tmp_path = Path(tmp_name)
+try:
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+        stream.write("\n".join(output) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR)
+    os.replace(tmp_path, env_path)
+    os.chmod(env_path, stat.S_IRUSR | stat.S_IWUSR)
+finally:
+    try:
+        tmp_path.unlink()
+    except FileNotFoundError:
+        pass
+PY
+    printf '  Recreating app and web containers with updated subscription domain...\n'
+    compose up -d --force-recreate app web
+    if wait_ready_check; then
+      if [[ -n "$new_sub" ]]; then
+        printf '  %s✓%s Dedicated white-label subscription domain active: https://%s/sub/<token>\n' "$C_GREEN" "$C_RESET" "$new_sub"
+      else
+        printf '  %s✓%s Reverted subscription links to panel domain: https://%s/sub/<token>\n' "$C_GREEN" "$C_RESET" "$domain"
+      fi
+    else
+      fail "Updated .env subscription domain, but HTTPS readiness check failed; inspect: nexora-reseller doctor & logs"
+    fi
     ;;
   backup)
     (($# == 0)) || fail "Command 'backup' takes no arguments." 2

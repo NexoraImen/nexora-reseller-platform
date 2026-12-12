@@ -18,6 +18,7 @@ import {
   ShoppingBag,
   Sparkles,
   Star,
+  Tag,
   Trash2,
   UserCheck,
   UserPlus,
@@ -44,6 +45,7 @@ import {
   type PlanPolicyRow,
   type RecordItem,
   type Reseller,
+  type SubscriptionBrandingInfo,
 } from "./api";
 import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
@@ -206,6 +208,7 @@ const RECORD_FIELD_LABELS: Record<string, string> = {
   phone: "شماره تماس",
   telegram_id: "شناسهٔ تلگرام",
   low_balance_threshold_toman: "آستانهٔ هشدار کمبود موجودی",
+  subscription_brand: "نام برند سابسکریپشن",
   status: "وضعیت",
 };
 
@@ -284,6 +287,7 @@ function RecordForm({
           normalizeDigits(String(body.low_balance_threshold_toman)).replace(/\D/g, "") || "200000",
         );
       }
+      body.subscription_brand = String(body.subscription_brand ?? "").trim();
       body.profile = "custom";
       body.permissions = permissions;
     }
@@ -321,7 +325,7 @@ function RecordForm({
         if (!busy) close();
       }}
     >
-      <form className="grid gap-4" onSubmit={submit}>
+      <form className="grid min-w-0 grid-cols-1 gap-4" onSubmit={submit}>
         <FormSection
           title="هویت و اطلاعات ورود"
           description={
@@ -331,7 +335,7 @@ function RecordForm({
           }
           icon={<UserCheck className="h-4 w-4" />}
         >
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="نام (الزامی)" required>
               <input
                 name="name"
@@ -341,7 +345,7 @@ function RecordForm({
                 placeholder={isResellerForm ? "مثلاً نمایندگی پارس نت" : "مثلاً علی رضایی"}
               />
             </Field>
-            <div className="field mb-3 grid gap-1.5">
+            <div className="field mb-3 grid min-w-0 grid-cols-1 gap-1.5">
               <span className="text-[12.5px] font-medium text-muted">وضعیت حساب</span>
               <AnimatedSelect
                 name="status"
@@ -356,7 +360,7 @@ function RecordForm({
             </div>
           </div>
           {isResellerForm && !item && (
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
               <Field
                 label="نام کاربری (الزامی)"
                 required
@@ -371,7 +375,7 @@ function RecordForm({
                   placeholder="partner_pars"
                 />
               </Field>
-              <div className="grid gap-1.5">
+              <div className="grid min-w-0 grid-cols-1 gap-1.5">
                 <PasswordInput
                   label="گذرواژهٔ اولیه (حداقل ۱۲ نویسه)"
                   value={resellerPassword}
@@ -416,6 +420,19 @@ function RecordForm({
                 )}
               </div>
             </div>
+          )}
+          {isResellerForm && (
+            <Field
+              label="نام برند سابسکریپشن در V2Ray (اختیاری)"
+              hint="این نام به‌جای نام پنل اصلی در عنوان پروفایل و نام کانفیگ‌های V2Ray مشتریان این نماینده نمایش داده می‌شود."
+            >
+              <input
+                name="subscription_brand"
+                defaultValue={tenant?.subscription_brand ?? ""}
+                maxLength={64}
+                placeholder="مثلاً ParsNet VIP"
+              />
+            </Field>
           )}
         </FormSection>
         {isResellerForm ? (
@@ -767,6 +784,129 @@ function ResetForm({
   );
 }
 
+function BrandingModal({
+  fallbackBrand,
+  saved,
+  close,
+}: {
+  fallbackBrand: string;
+  saved: (message: string) => void;
+  close: () => void;
+}) {
+  const [brand, setBrand] = useState("");
+  const [info, setInfo] = useState<SubscriptionBrandingInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    api<{ data: SubscriptionBrandingInfo }>(
+      "/branding",
+      "GET",
+      undefined,
+      controller.signal,
+    )
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setInfo(res.data);
+        setBrand(res.data.subscription_brand ?? "");
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") setError(errorText(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", {
+        subscription_brand: brand.trim(),
+      });
+      saved("نام برند سابسکریپشن V2Ray ذخیره شد.");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const previewBrand =
+    brand.trim() ||
+    (info && !info.subscription_brand ? info.effective_brand : "") ||
+    fallbackBrand ||
+    "ParsNet VIP";
+
+  return (
+    <Modal
+      title="برند سابسکریپشن V2Ray"
+      close={() => {
+        if (!busy) close();
+      }}
+    >
+      <form className="grid min-w-0 grid-cols-1 gap-3.5" onSubmit={submit}>
+        {loading ? (
+          <SkeletonRows rows={2} />
+        ) : (
+          <>
+            <Field
+              label="نام برند در اپلیکیشن V2Ray"
+              hint="این نام در عنوان پروفایل و نام کانفیگ‌های V2Ray مشتریان شما نمایش داده می‌شود. اگر خالی باشد، نام نمایندگی شما استفاده می‌شود."
+            >
+              <input
+                value={brand}
+                onChange={(e) => setBrand(e.target.value)}
+                maxLength={64}
+                placeholder="مثلاً ParsNet VIP"
+              />
+            </Field>
+            <div className="min-w-0 rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5 text-xs leading-6 text-muted">
+              <span className="block text-[11px] font-medium text-muted">
+                پیش‌نمایش در V2Ray
+              </span>
+              <p className="m-0 mt-0.5 break-words font-medium text-foreground">
+                عنوان پروفایل:{" "}
+                <strong className="text-accent-ink">{previewBrand}</strong>{" "}
+                <span className="text-muted">·</span> نام کانفیگ:{" "}
+                <bdi dir="ltr" className="font-mono text-[11.5px] text-foreground">
+                  {previewBrand} | Germany
+                </bdi>
+              </p>
+            </div>
+          </>
+        )}
+        {error && (
+          <StatusBanner tone="error" className="text-xs">
+            {error}
+          </StatusBanner>
+        )}
+        <footer className="mt-2 flex flex-wrap gap-2 border-t border-border pt-4">
+          <button className="primary" type="submit" disabled={busy || loading}>
+            {busy ? "در حال ذخیره…" : "ذخیره"}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            onClick={close}
+            disabled={busy}
+          >
+            انصراف
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
 export default function Records({
   me,
   onCreateCustomer,
@@ -800,6 +940,7 @@ export default function Records({
   const [archiving, setArchiving] = useState<RecordItem | null>(null);
   const [inspecting, setInspecting] = useState<Customer | null>(null);
   const [renewingCustomer, setRenewingCustomer] = useState<Customer | null>(null);
+  const [brandingOpen, setBrandingOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
@@ -972,6 +1113,16 @@ export default function Records({
             >
               <Plus size={18} aria-hidden="true" />
               افزودن مشتری و تحویل اشتراک
+            </MotionButton>
+          )}
+          {!admin && (
+            <MotionButton
+              type="button"
+              className="secondary w-full sm:w-auto"
+              onClick={() => setBrandingOpen(true)}
+            >
+              <Tag size={16} aria-hidden="true" />
+              برند V2Ray
             </MotionButton>
           )}
         </div>
@@ -1554,6 +1705,16 @@ export default function Records({
             close={() => setRenewingCustomer(null)}
           />
         )}
+        {brandingOpen && (
+          <BrandingModal
+            fallbackBrand={me.reseller?.name ?? ""}
+            saved={(msg) => {
+              setBrandingOpen(false);
+              setNotice(msg);
+            }}
+            close={() => setBrandingOpen(false)}
+          />
+        )}
       </AnimatePresence>
     </>
   );
@@ -1593,7 +1754,9 @@ function CustomerServiceModal({
   const [revision, setRevision] = useState(0);
   const [deletingPlan, setDeletingPlan] = useState<ConnectixPlanSnapshot | null>(null);
   const [confirmDeleteClient, setConfirmDeleteClient] = useState(false);
+  const [confirmRotateSub, setConfirmRotateSub] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [rotateError, setRotateError] = useState("");
   const copyTimerRef = useRef<number | null>(null);
 
   const cxBasePath = admin
@@ -1808,6 +1971,38 @@ function CustomerServiceModal({
     }
   }
 
+  async function rotateSubLink() {
+    if (busy) return;
+    setBusy(true);
+    setRotateError("");
+    setError("");
+    setNotice("");
+    try {
+      const res = await api<{
+        data: { subscription_link: string; qr_svg_data_uri: string };
+      }>(`${cxBasePath}/rotate-sub-link`, "POST", {});
+      setDetail((prev) =>
+        prev && prev.connectix
+          ? {
+              ...prev,
+              connectix: {
+                ...prev.connectix,
+                subscription_link: res.data.subscription_link,
+                qr_svg_data_uri: res.data.qr_svg_data_uri,
+              },
+            }
+          : prev,
+      );
+      setConfirmRotateSub(false);
+      setCopied(false);
+      setNotice("لینک اشتراک جدید ساخته شد و لینک قبلی غیرفعال گردید.");
+    } catch (err) {
+      setRotateError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function copyLink(url: string) {
     setError("");
     const ok = await copyToClipboard(url);
@@ -1867,7 +2062,7 @@ function CustomerServiceModal({
         title={`مدیریت سرویس مشتری · ${customer.name}`}
         wide
         close={() => {
-          if (!busy && !deletingPlan && !confirmDeleteClient) close();
+          if (!busy && !deletingPlan && !confirmDeleteClient && !confirmRotateSub) close();
         }}
       >
         <div className="mb-4">
@@ -2009,7 +2204,7 @@ function CustomerServiceModal({
             اطلاعات اشتراک از سرور مرکزی دریافت نشد ({detail.reason === "not_configured" ? "کلید اتصال تنظیم نشده" : "خطای ارتباط"}).
           </div>
         ) : tab === "connect" ? (
-          <div className="grid gap-4 text-[13px]">
+          <div className="grid min-w-0 grid-cols-1 gap-4 text-[13px]">
             {cx.subscription_link ? (
               <>
                 <div className="flex flex-col items-center gap-3 rounded-control border border-border bg-surface-tertiary p-5">
@@ -2041,6 +2236,20 @@ function CustomerServiceModal({
                       {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                       {copied ? "لینک کپی شد" : "کپی لینک اتصال"}
                     </MotionButton>
+                    {(admin || canUpdate) && (
+                      <MotionButton
+                        type="button"
+                        className="secondary px-3 text-xs"
+                        disabled={busy}
+                        onClick={() => {
+                          setRotateError("");
+                          setConfirmRotateSub(true);
+                        }}
+                      >
+                        <RefreshCw size={14} aria-hidden="true" />
+                        تعویض لینک ساب
+                      </MotionButton>
+                    )}
                   </div>
                 </div>
                 <CopyValueField
@@ -2406,6 +2615,25 @@ function CustomerServiceModal({
               if (!busy) {
                 setConfirmDeleteClient(false);
                 setDeleteError("");
+              }
+            }}
+          />
+        )}
+        {confirmRotateSub && (
+          <ConfirmDialog
+            title="تعویض لینک اشتراک اختصاصی"
+            description={`لینک اشتراک جدید برای مشتری «${customer.name}» ساخته شود؟`}
+            details="با ساخت لینک جدید، لینک اشتراک قبلی بلافاصله از کار می‌افتد و مشتری باید لینک جدید را در اپلیکیشن V2Ray خود وارد کند."
+            confirmLabel="ساخت لینک جدید"
+            busyLabel="در حال تعویض…"
+            tone="primary"
+            busy={busy}
+            error={rotateError}
+            onConfirm={rotateSubLink}
+            onClose={() => {
+              if (!busy) {
+                setConfirmRotateSub(false);
+                setRotateError("");
               }
             }}
           />

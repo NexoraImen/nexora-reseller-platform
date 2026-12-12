@@ -14,11 +14,19 @@ DOMAIN_PATTERN = re.compile(
 DOMAIN = os.environ.get("NEXORA_DOMAIN", "").strip().lower()
 if not DOMAIN_PATTERN.fullmatch(DOMAIN):
     raise ImproperlyConfigured("NEXORA_DOMAIN must be a public DNS name without scheme or path.")
+SUB_DOMAIN = os.environ.get("NEXORA_SUB_DOMAIN", "").strip().lower()
+if SUB_DOMAIN and not DOMAIN_PATTERN.fullmatch(SUB_DOMAIN):
+    raise ImproperlyConfigured("NEXORA_SUB_DOMAIN must be a public DNS name without scheme or path.")
+NEXORA_DOMAIN = DOMAIN
+NEXORA_SUB_DOMAIN = SUB_DOMAIN
+NEXORA_SUB_STRIP_TERMS = os.environ.get("NEXORA_SUB_STRIP_TERMS", "nexora,connectix").strip()
 if len(SECRET_KEY) < 50:  # noqa: F405
     raise ImproperlyConfigured("DJANGO_SECRET_KEY must contain at least 50 characters.")
 
 DEBUG = False
 ALLOWED_HOSTS = [DOMAIN]
+if SUB_DOMAIN and SUB_DOMAIN not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(SUB_DOMAIN)
 CSRF_TRUSTED_ORIGINS = [f"https://{DOMAIN}"]
 
 SESSION_COOKIE_NAME = "nexora_session"

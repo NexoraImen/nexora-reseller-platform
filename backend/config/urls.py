@@ -1,4 +1,4 @@
-from core import system_ops, views
+from core import sub_proxy, system_ops, views
 from core.health import live as health_live
 from core.health import ready as health_ready
 from core.recharge import RechargeRequests, RechargeReview
@@ -8,6 +8,8 @@ from drf_spectacular.views import SpectacularAPIView
 urlpatterns = [
     path("health/live", health_live),
     path("health/ready", health_ready),
+    path("sub/<str:token>", sub_proxy.white_label_subscription),
+    path("api/v1/branding", views.SubscriptionBranding.as_view()),
     path("api/v1/wallet/recharge-requests", RechargeRequests.as_view()),
     path("api/v1/admin/recharge-requests/<uuid:pk>/review", RechargeReview.as_view()),
     path("api/v1/auth/csrf", views.csrf),
@@ -46,6 +48,10 @@ urlpatterns = [
     path(
         "api/v1/admin/customers/<uuid:pk>/connectix/delete",
         views.AdminCustomerConnectixDelete.as_view(),
+    ),
+    path(
+        "api/v1/admin/customers/<uuid:pk>/connectix/rotate-sub-link",
+        views.AdminCustomerRotateSubLink.as_view(),
     ),
     path("api/v1/admin/resellers/<uuid:pk>/bot", views.AdminResellerBot.as_view()),
     path("api/v1/admin/resellers/<uuid:pk>/bot/status", views.AdminBotStatus.as_view()),
@@ -109,6 +115,10 @@ urlpatterns = [
     path("api/v1/customers/<uuid:pk>/connectix/update", views.CustomerConnectixUpdate.as_view()),
     path("api/v1/customers/<uuid:pk>/connectix/delete-plan", views.CustomerConnectixDeletePlan.as_view()),
     path("api/v1/customers/<uuid:pk>/connectix/delete", views.CustomerConnectixDelete.as_view()),
+    path(
+        "api/v1/customers/<uuid:pk>/connectix/rotate-sub-link",
+        views.CustomerRotateSubLink.as_view(),
+    ),
     path("api/v1/customers/<uuid:pk>/archive", views.Archive.as_view()),
     path("api/v1/schema", SpectacularAPIView.as_view()),
 ]

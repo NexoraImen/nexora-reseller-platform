@@ -1,4 +1,4 @@
-{$NEXORA_DOMAIN} {
+{$NEXORA_CADDY_SITES} {
 	encode zstd gzip
 	header {
 		X-Content-Type-Options nosniff
@@ -11,15 +11,27 @@
 	header @entry Cache-Control "no-cache"
 	@assets path /assets/*
 	header @assets Cache-Control "public, max-age=31536000, immutable"
-	handle /api/* {
+	handle /sub/* {
 		reverse_proxy app:8000
 	}
-	handle /health/* {
+	handle /health/live {
 		reverse_proxy app:8000
+	}
+	@sub_only_host expression `{env.NEXORA_SUB_DOMAIN} != "" && {host} == {env.NEXORA_SUB_DOMAIN} && {host} != {env.NEXORA_DOMAIN}`
+	handle @sub_only_host {
+		respond 404
 	}
 	handle {
-		root * /srv
-		try_files {path} /index.html
-		file_server
+		handle /api/* {
+			reverse_proxy app:8000
+		}
+		handle /health/* {
+			reverse_proxy app:8000
+		}
+		handle {
+			root * /srv
+			try_files {path} /index.html
+			file_server
+		}
 	}
 }

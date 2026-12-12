@@ -4,6 +4,8 @@ x-django-environment: &django-environment
   DJANGO_SETTINGS_MODULE: config.production_settings
   DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Generate a secret in .env}
   NEXORA_DOMAIN: ${NEXORA_DOMAIN:?Set the public DNS name in .env}
+  NEXORA_SUB_DOMAIN: ${NEXORA_SUB_DOMAIN:-}
+  NEXORA_SUB_STRIP_TERMS: ${NEXORA_SUB_STRIP_TERMS:-nexora,connectix}
   NEXORA_HSTS_SECONDS: ${NEXORA_HSTS_SECONDS:-86400}
   NEXORA_DB_HOST: db
   NEXORA_DB_PORT: "5432"
@@ -93,6 +95,8 @@ services:
     restart: unless-stopped
     environment:
       NEXORA_DOMAIN: ${NEXORA_DOMAIN:?Set the public DNS name in .env}
+      NEXORA_CADDY_SITES: ${NEXORA_CADDY_SITES:-${NEXORA_DOMAIN:?Set the public DNS name in .env}}
+      NEXORA_SUB_DOMAIN: ${NEXORA_SUB_DOMAIN:-}
       NEXORA_HSTS_SECONDS: ${NEXORA_HSTS_SECONDS:-86400}
     ports:
       - "80:80"
