@@ -237,7 +237,7 @@ export function Modal({
           <X size={18} aria-hidden="true" />
         </MotionButton>
       </header>
-      <div className="modal-scroll-body flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-4 py-3 sm:px-6 sm:py-4 [&>*]:min-w-0 [&>*]:max-w-full">
+      <div className="modal-scroll-body block min-h-0 flex-auto overflow-x-hidden overflow-y-auto px-4 py-3.5 sm:px-6 sm:py-4 [&>*]:min-w-0 [&>*]:max-w-full">
         {children}
       </div>
     </m.dialog>,
