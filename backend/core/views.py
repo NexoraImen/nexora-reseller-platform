@@ -1474,9 +1474,12 @@ def telegram_webhook(request, bot_id):
 def _branding_payload(tenant: Reseller) -> dict[str, object]:
     sub_domain = str(getattr(settings, "NEXORA_SUB_DOMAIN", "") or "").strip()
     panel_domain = str(getattr(settings, "NEXORA_DOMAIN", "") or "").strip()
+    template = sub_proxy.resolve_subscription_template(getattr(tenant, "subscription_template", ""))
     return {
         "subscription_brand": tenant.subscription_brand,
         "effective_brand": sub_proxy.effective_brand_for_reseller(tenant),
+        "subscription_template": template,
+        "available_templates": list(sub_proxy.SUBSCRIPTION_TEMPLATES),
         "subscription_domain": sub_domain or panel_domain,
         "white_label_enabled": bool(sub_domain or panel_domain),
     }
@@ -1504,13 +1507,24 @@ class SubscriptionBranding(APIView):
     def put(self, request):
         tenant = _resolve_branding_tenant(request.user)
         data = validated(SubscriptionBrandingInput, request)
-        tenant.subscription_brand = str(data.get("subscription_brand") or "").strip()[:64]
-        tenant.save(using="control", update_fields=["subscription_brand"])
+        update_fields: list[str] = []
+        if "subscription_brand" in request.data or "subscription_brand" in data:
+            tenant.subscription_brand = str(data.get("subscription_brand") or "").strip()[:64]
+            update_fields.append("subscription_brand")
+        if "subscription_template" in data and data["subscription_template"]:
+            tenant.subscription_template = sub_proxy.resolve_subscription_template(
+                data["subscription_template"]
+            )
+            update_fields.append("subscription_template")
+        if not update_fields:
+            tenant.subscription_brand = str(data.get("subscription_brand") or "").strip()[:64]
+            update_fields.append("subscription_brand")
+        tenant.save(using="control", update_fields=update_fields)
         services.audit(
             request.user,
             tenant,
             "reseller.branding_updated",
-            fields=["subscription_brand"],
+            fields=update_fields,
             using="control",
         )
         return Response({"data": _branding_payload(tenant)})

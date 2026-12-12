@@ -12,6 +12,13 @@ class Reseller(models.Model):
         SUSPENDED = "suspended", "تعلیق‌شده"
         INACTIVE = "inactive", "غیرفعال"
 
+    class SubscriptionTemplate(models.TextChoices):
+        OBSIDIAN_ORB = "obsidian-orb", "گوی ابسیدین"
+        AURORA_RIBBON = "aurora-ribbon", "شفق قطبی"
+        CYBER_TUNNEL = "cyber-tunnel", "تونل نوری"
+        PORCELAIN_PRISM = "porcelain-prism", "منشور روشن"
+        SOLAR_RING = "solar-ring", "مدار طلایی"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=120)
     status = models.CharField(max_length=16, choices=Status, default=Status.ACTIVE)
@@ -19,6 +26,11 @@ class Reseller(models.Model):
     max_customers = models.PositiveIntegerField(default=100)
     low_balance_threshold_toman = models.BigIntegerField(default=200000)
     subscription_brand = models.CharField(max_length=64, blank=True, default="")
+    subscription_template = models.CharField(
+        max_length=32,
+        choices=SubscriptionTemplate,
+        default=SubscriptionTemplate.OBSIDIAN_ORB,
+    )
     is_direct_admin = models.BooleanField(default=False)
     version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)

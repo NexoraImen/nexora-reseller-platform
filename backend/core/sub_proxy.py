@@ -9,21 +9,29 @@ all cryptographic/network transport parameters byte-for-byte intact.
 from __future__ import annotations
 
 import base64
+import html
 import ipaddress
 import json
 import logging
+import math
+import mimetypes
 import re
 import secrets
 import socket
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote, urlparse
 
 import httpx
 from django.conf import settings
 from django.http import HttpResponse, HttpResponseNotAllowed
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from . import connectix as cx
+from . import telegram as tg
 
 if TYPE_CHECKING:
     from .models import Customer, Reseller
@@ -47,6 +55,131 @@ _BUILTIN_SINGBOX_TYPES = {"direct", "block", "dns"}
 _GROUP_SINGBOX_TYPES = {"selector", "urltest"}
 _DEFAULT_BRAND = "VIP"
 _MAX_UPSTREAM_BYTES = 4 * 1024 * 1024
+
+DEFAULT_SUBSCRIPTION_TEMPLATE = "obsidian-orb"
+SUBSCRIPTION_TEMPLATES: tuple[dict[str, str], ...] = (
+    {
+        "id": "obsidian-orb",
+        "name": "گوی ابسیدین",
+        "mode": "dark",
+        "theme_color": "#06090e",
+        "accent": "#10b981",
+    },
+    {
+        "id": "aurora-ribbon",
+        "name": "شفق قطبی",
+        "mode": "dark",
+        "theme_color": "#05101b",
+        "accent": "#06b6d4",
+    },
+    {
+        "id": "cyber-tunnel",
+        "name": "تونل نوری",
+        "mode": "dark",
+        "theme_color": "#05070b",
+        "accent": "#38bdf8",
+    },
+    {
+        "id": "porcelain-prism",
+        "name": "منشور روشن",
+        "mode": "light",
+        "theme_color": "#f6f7f5",
+        "accent": "#0f766e",
+    },
+    {
+        "id": "solar-ring",
+        "name": "مدار طلایی",
+        "mode": "dark",
+        "theme_color": "#0d0a07",
+        "accent": "#e5a93c",
+    },
+)
+_TEMPLATE_META_BY_ID: dict[str, dict[str, str]] = {item["id"]: item for item in SUBSCRIPTION_TEMPLATES}
+
+_RAW_CLIENT_UA_TOKENS = (
+    "v2rayng",
+    "v2rayn",
+    "v2ray",
+    "xray",
+    "hiddify",
+    "happ",
+    "streisand",
+    "shadowrocket",
+    "sing-box",
+    "singbox",
+    "clash",
+    "mihomo",
+    "stash",
+    "loon",
+    "quantumult",
+    "surge",
+    "nekobox",
+    "nekoray",
+    "matsuri",
+    "karing",
+    "flclash",
+    "v2box",
+    "foxray",
+    "fair",
+    "wingsx",
+    "curl",
+    "wget",
+    "httpie",
+    "python-",
+    "go-http-client",
+    "okhttp",
+    "dart/",
+    "cfnetwork",
+    "alamofire",
+    "libcurl",
+)
+_BROWSER_UA_TOKENS = (
+    "mozilla/",
+    "safari",
+    "chrome/",
+    "firefox/",
+    "edg/",
+    "opr/",
+    "applewebkit",
+    "telegram",
+)
+_TELEGRAM_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{3,64}$")
+_STATIC_MIME_TYPES = {
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".woff2": "font/woff2",
+    ".svg": "image/svg+xml; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+}
+
+
+def resolve_subscription_template(value: Any) -> str:
+    """Normalize and validate a reseller subscription page template identifier."""
+    candidate = str(value or "").strip().lower()
+    if candidate in _TEMPLATE_META_BY_ID:
+        return candidate
+    return DEFAULT_SUBSCRIPTION_TEMPLATE
+
+
+def is_browser_html_request(request) -> bool:
+    """Return True only for genuine browser HTML page requests, defaulting safely to raw VPN proxy."""
+    raw_param = str(request.GET.get("raw", "") or "").strip().lower()
+    if raw_param in {"1", "true", "yes"}:
+        return False
+
+    ua = str(request.headers.get("User-Agent", "") or "").strip().lower()
+    if not ua:
+        return False
+    if any(token in ua for token in _RAW_CLIENT_UA_TOKENS):
+        return False
+
+    accept = str(request.headers.get("Accept", "") or "").strip().lower()
+    if "text/html" not in accept:
+        return False
+
+    return any(token in ua for token in _BROWSER_UA_TOKENS)
 
 
 class _UnsafeRedirectError(Exception):
@@ -487,8 +620,319 @@ def _lookup_support_username(reseller_id) -> str:
     )
 
 
+def _sanitize_support_username(raw: Any) -> str:
+    handle = str(raw or "").strip().lstrip("@")
+    if _TELEGRAM_HANDLE_RE.fullmatch(handle):
+        return handle
+    return ""
+
+
+def _scrub_upstream_terms(text: str) -> str:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+    for term in sorted(get_configured_strip_terms(), key=len, reverse=True):
+        cleaned = re.sub(re.escape(term), " ", cleaned, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", cleaned).strip(" \t\r\n-_|•·:/\\,")
+
+
+def parse_subscription_userinfo(header_value: str) -> dict[str, Any]:
+    """Parse standard `subscription-userinfo` header (`upload=...; download=...; total=...; expire=...`)."""
+    parsed: dict[str, int] = {}
+    for part in str(header_value or "").split(";"):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        key = k.strip().lower()
+        val_str = v.strip()
+        if key in {"upload", "download", "total", "expire"} and val_str.isdigit():
+            parsed[key] = int(val_str)
+
+    if not parsed:
+        return {}
+
+    gb_div = float(1024**3)
+    upload = parsed.get("upload", 0)
+    download = parsed.get("download", 0)
+    used_gb = round((upload + download) / gb_div, 2)
+    total_raw = parsed.get("total")
+    is_unlimited = total_raw == 0
+    total_gb = None if (total_raw is None or total_raw == 0) else round(total_raw / gb_div, 2)
+    expire_ts = parsed.get("expire")
+    expire_iso = (
+        datetime.fromtimestamp(expire_ts, tz=UTC).isoformat() if expire_ts and expire_ts > 0 else None
+    )
+    return {
+        "used_gb": used_gb,
+        "total_gb": total_gb,
+        "is_unlimited": is_unlimited,
+        "expire_at": expire_iso,
+    }
+
+
+def _parse_iso_datetime(value: Any) -> datetime | None:
+    if not value:
+        return None
+    dt = parse_datetime(str(value).strip())
+    if dt is None:
+        return None
+    if timezone.is_naive(dt):
+        dt = dt.replace(tzinfo=UTC)
+    return dt
+
+
+def _build_public_sub_url(request, token: str) -> str:
+    base = get_white_label_base_url()
+    if base:
+        return f"{base}/sub/{token}"
+    url = request.build_absolute_uri(f"/sub/{token}")
+    proto = str(request.headers.get("X-Forwarded-Proto", "") or "").strip().lower()
+    if proto == "https" and url.startswith("http://"):
+        return "https://" + url[len("http://") :]
+    return url
+
+
+def build_subscription_page_payload(
+    request,
+    customer: Customer,
+    token: str,
+    *,
+    details: dict[str, Any] | None = None,
+    userinfo_header: str = "",
+) -> dict[str, Any]:
+    """Assemble sanitized, white-label telemetry payload for the browser subscription page."""
+    brand = effective_brand_for_reseller(customer.reseller)
+    template = resolve_subscription_template(getattr(customer.reseller, "subscription_template", ""))
+    sub_url = _build_public_sub_url(request, token)
+    raw_url = f"{sub_url}?raw=1"
+    support_username = _sanitize_support_username(_lookup_support_username(customer.reseller_id))
+
+    now = timezone.now()
+    used_gb: float | None = None
+    total_gb: float | None = None
+    remaining_gb: float | None = None
+    remaining_percent: float | None = None
+    is_unlimited = False
+    expire_at: str | None = None
+    activated_at: str | None = None
+    days_remaining: int | None = None
+    plan_title = ""
+    count_of_devices: int | None = None
+    status = "unavailable"
+
+    if isinstance(details, dict) and details:
+        active_plan = details.get("active_plan") if isinstance(details.get("active_plan"), dict) else None
+        is_active = bool(details.get("is_active", False))
+        is_activated = bool(details.get("is_activated", True))
+        is_expired = bool(details.get("is_expired", False))
+        raw_devices = details.get("count_of_devices")
+        if isinstance(raw_devices, int) and raw_devices > 0:
+            count_of_devices = raw_devices
+
+        raw_expire = details.get("expire_date") or (active_plan.get("expire_date") if active_plan else None)
+        expire_dt = _parse_iso_datetime(raw_expire)
+        expire_at = expire_dt.isoformat() if expire_dt else (str(raw_expire) if raw_expire else None)
+
+        raw_activated = active_plan.get("activated_at") if active_plan else None
+        activated_dt = _parse_iso_datetime(raw_activated)
+        activated_at = (
+            activated_dt.isoformat() if activated_dt else (str(raw_activated) if raw_activated else None)
+        )
+
+        if expire_dt is not None:
+            delta_seconds = (expire_dt - now).total_seconds()
+            days_remaining = max(0, math.ceil(delta_seconds / 86400)) if delta_seconds > 0 else 0
+
+        if active_plan:
+            plan_title = _scrub_upstream_terms(str(active_plan.get("title") or ""))[:80]
+            used_val = active_plan.get("used_traffic")
+            used_gb = round(max(0.0, float(used_val)), 2) if used_val is not None else 0.0
+            traffic_amt = active_plan.get("traffic_amount")
+            if traffic_amt in (None, "Unlimited"):
+                is_unlimited = True
+                total_gb = None
+                remaining_gb = None
+                remaining_percent = 100.0
+            else:
+                total_gb = round(max(0.0, float(traffic_amt)), 2)
+                remaining_gb = round(max(0.0, total_gb - used_gb), 2)
+                remaining_percent = round((remaining_gb / total_gb) * 100.0, 1) if total_gb > 0 else 0.0
+
+        # Exact status precedence: expired/disabled -> ready -> warning -> active
+        if (
+            is_expired
+            or not is_active
+            or (not is_unlimited and total_gb is not None and total_gb > 0 and (remaining_gb or 0.0) <= 0.0)
+            or (expire_dt is not None and expire_dt <= now)
+        ):
+            status = "expired"
+        elif not is_activated:
+            status = "ready"
+        elif (not is_unlimited and remaining_percent is not None and remaining_percent <= 20.0) or (
+            days_remaining is not None and days_remaining <= 5
+        ):
+            status = "warning"
+        else:
+            status = "active"
+    elif userinfo_header:
+        ui = parse_subscription_userinfo(userinfo_header)
+        if ui:
+            used_gb = ui["used_gb"]
+            total_gb = ui["total_gb"]
+            is_unlimited = bool(ui["is_unlimited"])
+            expire_at = ui["expire_at"]
+            expire_dt = _parse_iso_datetime(expire_at)
+            if expire_dt is not None:
+                delta_seconds = (expire_dt - now).total_seconds()
+                days_remaining = max(0, math.ceil(delta_seconds / 86400)) if delta_seconds > 0 else 0
+            if is_unlimited:
+                remaining_percent = 100.0
+            elif total_gb is not None and total_gb > 0:
+                remaining_gb = round(max(0.0, total_gb - (used_gb or 0.0)), 2)
+                remaining_percent = round((remaining_gb / total_gb) * 100.0, 1)
+
+            if (
+                not is_unlimited and total_gb is not None and total_gb > 0 and (remaining_gb or 0.0) <= 0.0
+            ) or (expire_dt is not None and expire_dt <= now):
+                status = "expired"
+            elif (not is_unlimited and remaining_percent is not None and remaining_percent <= 20.0) or (
+                days_remaining is not None and days_remaining <= 5
+            ):
+                status = "warning"
+            else:
+                status = "active"
+
+    return {
+        "brand": brand,
+        "template": template,
+        "subscription_url": sub_url,
+        "raw_url": raw_url,
+        "qr_svg_data_uri": tg.build_qr_svg_data_uri(sub_url) if sub_url else "",
+        "support_username": support_username,
+        "status": status,
+        "traffic": {
+            "used_gb": used_gb,
+            "total_gb": total_gb,
+            "remaining_gb": remaining_gb,
+            "remaining_percent": remaining_percent,
+            "is_unlimited": is_unlimited,
+        },
+        "time": {
+            "expire_at": expire_at,
+            "activated_at": activated_at,
+            "days_remaining": days_remaining,
+        },
+        "plan": {
+            "title": plan_title or None,
+            "count_of_devices": count_of_devices,
+        },
+    }
+
+
+def _frontend_dist_dir() -> Path:
+    configured = getattr(settings, "FRONTEND_DIST_DIR", None)
+    if configured:
+        return Path(configured)
+    return Path(settings.BASE_DIR).parent / "frontend" / "dist"
+
+
+def _neutral_favicon_data_uri(accent: str) -> str:
+    clean_accent = accent if re.fullmatch(r"#[0-9a-fA-F]{6}", accent or "") else "#10b981"
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+        '<rect width="32" height="32" rx="9" fill="#0b0f17"/>'
+        f'<circle cx="16" cy="16" r="8" fill="none" stroke="{clean_accent}" stroke-width="2.5"/>'
+        f'<circle cx="16" cy="16" r="3" fill="{clean_accent}"/>'
+        "</svg>"
+    )
+    return "data:image/svg+xml," + quote(svg, safe="")
+
+
+def _safe_inline_json(payload: dict[str, Any]) -> str:
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return raw.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def render_subscription_html(payload: dict[str, Any]) -> str:
+    """Render the white-label browser HTML page from the built Vite `sub.html` entry."""
+    tpl_meta = _TEMPLATE_META_BY_ID.get(
+        str(payload.get("template") or ""),
+        _TEMPLATE_META_BY_ID[DEFAULT_SUBSCRIPTION_TEMPLATE],
+    )
+    brand = str(payload.get("brand") or _DEFAULT_BRAND)
+    escaped_brand = html.escape(brand)
+    theme_color = tpl_meta["theme_color"]
+    favicon_uri = _neutral_favicon_data_uri(tpl_meta["accent"])
+    payload_script = f'<script id="sub-data" type="application/json">{_safe_inline_json(payload)}</script>'
+
+    sub_html_path = _frontend_dist_dir() / "sub.html"
+    if sub_html_path.is_file():
+        template_html = sub_html_path.read_text(encoding="utf-8")
+        rendered = (
+            template_html.replace("__SUB_TITLE__", escaped_brand)
+            .replace("__SUB_THEME_COLOR__", theme_color)
+            .replace("__SUB_FAVICON__", favicon_uri)
+            .replace("<!--__SUB_DATA__-->", payload_script)
+        )
+        if 'id="sub-data"' not in rendered:
+            rendered = rendered.replace("</body>", f"{payload_script}</body>", 1)
+        return rendered
+
+    # Minimal white-label SSR fallback when Vite dist/sub.html is absent (e.g., isolated Django tests)
+    sub_url_escaped = html.escape(str(payload.get("subscription_url") or ""))
+    return (
+        "<!doctype html>"
+        '<html lang="fa" dir="rtl">'
+        "<head>"
+        '<meta charset="UTF-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">'
+        '<meta name="robots" content="noindex, nofollow, noarchive">'
+        f'<meta name="theme-color" content="{theme_color}">'
+        f'<link rel="icon" type="image/svg+xml" href="{favicon_uri}">'
+        f"<title>{escaped_brand}</title>"
+        "</head>"
+        f'<body data-template="{html.escape(tpl_meta["id"])}">'
+        f'<main id="sub-root"><h1>{escaped_brand}</h1>'
+        f'<p><a href="{sub_url_escaped}?raw=1">دریافت لینک اشتراک</a></p></main>'
+        f"{payload_script}"
+        "</body></html>"
+    )
+
+
+def serve_subscription_asset(request, asset_path: str) -> HttpResponse:
+    """Serve static assets built for the subscription page under `/sub-assets/*` safely."""
+    if request.method not in {"GET", "HEAD"}:
+        return HttpResponseNotAllowed(["GET", "HEAD"])
+
+    base_dir = (_frontend_dist_dir() / "sub-assets").resolve()
+    if not base_dir.is_dir():
+        return HttpResponse(status=404)
+
+    rel = str(asset_path or "").lstrip("/")
+    if not rel or ".." in rel.split("/") or "\\" in rel:
+        return HttpResponse(status=404)
+
+    target = (base_dir / rel).resolve()
+    try:
+        target.relative_to(base_dir)
+    except ValueError:
+        return HttpResponse(status=404)
+    if not target.is_file():
+        return HttpResponse(status=404)
+
+    suffix = target.suffix.lower()
+    content_type = (
+        _STATIC_MIME_TYPES.get(suffix) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    )
+    body = b"" if request.method == "HEAD" else target.read_bytes()
+    response = HttpResponse(body, content_type=content_type)
+    response["Cache-Control"] = "public, max-age=31536000, immutable"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 def white_label_subscription(request, token: str) -> HttpResponse:
-    """Public GET endpoint proxying & white-labeling a customer's V2Ray subscription config."""
+    """Public GET endpoint serving white-label V2Ray config to VPN clients and 3D status page to browsers."""
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
 
@@ -504,6 +948,32 @@ def white_label_subscription(request, token: str) -> HttpResponse:
         or not customer.connectix_client_id
     ):
         return HttpResponse(status=404)
+
+    if is_browser_html_request(request):
+        details = cx.show_client(str(customer.connectix_client_id))
+        userinfo_header = ""
+        if details is None:
+            upstream_url = str(customer.upstream_subscription_url or "").strip()
+            if upstream_url and is_safe_upstream_url(upstream_url):
+                try:
+                    probe = _fetch_upstream_subscription(upstream_url, {"User-Agent": "v2rayNG/1.8.5"})
+                    if probe.status_code == 200:
+                        userinfo_header = str(probe.headers.get("subscription-userinfo", "") or "")
+                except Exception:
+                    userinfo_header = ""
+        payload = build_subscription_page_payload(
+            request,
+            customer,
+            clean_token,
+            details=details,
+            userinfo_header=userinfo_header,
+        )
+        html_doc = render_subscription_html(payload)
+        response = HttpResponse(html_doc, content_type="text/html; charset=utf-8")
+        response["Cache-Control"] = "no-store, no-cache"
+        response["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+        response["Vary"] = "Accept, User-Agent"
+        return response
 
     upstream_url = str(customer.upstream_subscription_url or "").strip()
     if not upstream_url:
@@ -553,4 +1023,5 @@ def white_label_subscription(request, token: str) -> HttpResponse:
     response = HttpResponse(rewritten_body, content_type=content_type)
     for key, value in out_headers.items():
         response[key] = value
+    response["Vary"] = "Accept, User-Agent"
     return response
