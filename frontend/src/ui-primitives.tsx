@@ -69,19 +69,19 @@ export function FormSection({
   className?: string;
 }) {
   return (
-    <section className={`form-section ${className}`.trim()}>
+    <section className={`form-section min-w-0 max-w-full ${className}`.trim()}>
       <div className="form-section-head">
-        <div className="grid gap-0.5">
+        <div className="grid min-w-0 flex-1 gap-0.5">
           <h3 className="m-0 flex items-center gap-2 text-[13.5px] font-semibold text-foreground">
-            {icon ? <span className="text-accent">{icon}</span> : null}
-            {title}
+            {icon ? <span className="shrink-0 text-accent">{icon}</span> : null}
+            <span className="min-w-0 break-words">{title}</span>
           </h3>
           {description ? (
-            <p className="m-0 text-xs leading-5 text-muted">{description}</p>
+            <p className="m-0 break-words text-xs leading-5 text-muted">{description}</p>
           ) : null}
         </div>
       </div>
-      <div className="grid gap-0.5">{children}</div>
+      <div className="grid min-w-0 grid-cols-1 gap-1 [&>*]:min-w-0">{children}</div>
     </section>
   );
 }
@@ -424,12 +424,12 @@ export function ToggleSwitch({
         }
       }}
     >
-      <div className="grid gap-0.5">
-        <span id={labelId} className="text-[13px] font-medium text-foreground">
+      <div className="grid min-w-0 flex-1 gap-0.5">
+        <span id={labelId} className="break-words text-[13px] font-medium text-foreground">
           {label}
         </span>
         {description ? (
-          <span className="text-[11.5px] leading-5 text-muted">{description}</span>
+          <span className="break-words text-[11.5px] leading-5 text-muted">{description}</span>
         ) : null}
       </div>
       <button

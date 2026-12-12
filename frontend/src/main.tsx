@@ -398,7 +398,7 @@ function App() {
 
         <main
           id="main"
-          className="mx-auto w-full min-w-0 max-w-[1500px] flex-1 px-4 py-6 lg:px-8"
+          className="mx-auto w-full min-w-0 max-w-[1500px] flex-1 px-3 py-4 sm:px-5 sm:py-6 lg:px-8"
           tabIndex={-1}
         >
           {error && (

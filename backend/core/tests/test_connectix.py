@@ -223,6 +223,8 @@ class ConnectixAdapterTests(SimpleTestCase):
                 password="pass9",
                 plan_id="f6064afb-9547-438c-8ced-6359356cf230",
                 name="Ali",
+                enable_plan_after_first_login=True,
+                is_child_protection_enabled=False,
                 transport=transport,
             )
             rejected = cx.add_plan_to_client(client_id="c1", plan_id="p1", transport=transport)
@@ -231,6 +233,10 @@ class ConnectixAdapterTests(SimpleTestCase):
             )
             toggled = cx.set_client_active(client_id="c1", is_active=False, transport=transport)
 
+        store_body = captured[0][2].decode("utf-8", errors="ignore")
+        self.assertIn('name="enable_plan_after_first_login"\r\n\r\n1\r\n', store_body)
+        self.assertIn('name="is_child_protection_enabled"\r\n\r\n0\r\n', store_body)
+        self.assertNotIn('name="enable_plan_after_first_login"\r\n\r\ntrue', store_body)
         self.assertEqual(created["outcome"], "succeeded")
         self.assertEqual(created["data"]["client_id"], "22222222-2222-2222-2222-222222222222")
         self.assertEqual(rejected["outcome"], "rejected")

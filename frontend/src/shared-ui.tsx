@@ -112,7 +112,7 @@ export function Field({
 
   if (htmlFor) {
     return (
-      <div className="field mb-3 grid gap-1.5 [&>input]:w-full [&>select]:w-full [&>textarea]:w-full">
+      <div className="field mb-3 grid min-w-0 grid-cols-1 gap-1.5 [&>*]:min-w-0 [&>input]:w-full [&>select]:w-full [&>textarea]:w-full">
         <label htmlFor={htmlFor} className={labelClasses}>
           {label}
         </label>
@@ -123,8 +123,8 @@ export function Field({
   }
 
   return (
-    <div className="field mb-3 grid gap-1.5">
-      <label className="grid gap-1.5 [&>input]:w-full [&>select]:w-full [&>textarea]:w-full">
+    <div className="field mb-3 grid min-w-0 grid-cols-1 gap-1.5 [&>*]:min-w-0">
+      <label className="grid min-w-0 grid-cols-1 gap-1.5 [&>*]:min-w-0 [&>input]:w-full [&>select]:w-full [&>textarea]:w-full">
         <span className={labelClasses}>{label}</span>
         {children}
       </label>
@@ -221,23 +221,23 @@ export function Modal({
       }}
       aria-labelledby={titleId}
     >
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-4 sm:px-6">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6 sm:py-4">
         <h2
           id={titleId}
-          className="m-0 min-w-0 text-base font-semibold text-foreground"
+          className="m-0 min-w-0 truncate text-[15px] font-semibold text-foreground sm:text-base"
         >
           {title}
         </h2>
         <MotionButton
           type="button"
-          className="icon secondary"
+          className="icon secondary shrink-0"
           aria-label="بستن"
           onClick={close}
         >
           <X size={18} aria-hidden="true" />
         </MotionButton>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4 sm:px-6">
+      <div className="modal-scroll-body flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-4 py-3 sm:px-6 sm:py-4 [&>*]:min-w-0 [&>*]:max-w-full">
         {children}
       </div>
     </m.dialog>,
