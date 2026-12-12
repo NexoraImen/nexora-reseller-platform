@@ -22,6 +22,9 @@ import { api, digits, normalizeDigits, type SubscriptionBrandingInfo } from "./a
 import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
 import { errorText, Field, Modal } from "./shared-ui";
+import { TemplatePickerGrid } from "./template-picker";
+import { resolveTemplateId } from "./subscription/templates/registry";
+import type { SubscriptionTemplateId } from "./subscription/types";
 import {
   ConfirmDialog,
   CopyValueField,
@@ -364,6 +367,7 @@ export default function SystemPage() {
   const [deleteError, setDeleteError] = useState("");
   const [branding, setBranding] = useState<SubscriptionBrandingInfo | null>(null);
   const [adminBrand, setAdminBrand] = useState("");
+  const [adminTemplate, setAdminTemplate] = useState<SubscriptionTemplateId>("obsidian-orb");
   const [brandBusy, setBrandBusy] = useState(false);
   const loadControllerRef = useRef<AbortController | null>(null);
 
@@ -414,6 +418,7 @@ export default function SystemPage() {
       if (brandRes?.data) {
         setBranding(brandRes.data);
         setAdminBrand(brandRes.data.subscription_brand ?? "");
+        setAdminTemplate(resolveTemplateId(brandRes.data.subscription_template));
       }
     } catch (err) {
       if ((err as Error)?.name !== "AbortError") {
@@ -442,10 +447,12 @@ export default function SystemPage() {
     try {
       const res = await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", {
         subscription_brand: adminBrand.trim(),
+        subscription_template: adminTemplate,
       });
       setBranding(res.data);
       setAdminBrand(res.data.subscription_brand ?? "");
-      setNotice("برند V2Ray فروش مستقیم مدیر ذخیره شد.");
+      setAdminTemplate(resolveTemplateId(res.data.subscription_template));
+      setNotice("برند و قالب صفحهٔ اشتراک فروش مستقیم مدیر ذخیره شد.");
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -742,30 +749,30 @@ export default function SystemPage() {
                 </span>
               </div>
 
-              <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="min-w-0 rounded-control border border-border bg-surface-tertiary p-3.5">
-                  <span className="block text-xs text-muted">دامنهٔ فعال لینک اشتراک</span>
-                  <strong
-                    className="mt-1 block truncate font-mono text-sm font-bold text-foreground"
-                    dir="ltr"
-                  >
-                    {status.subscription?.domain ||
-                      branding?.subscription_domain ||
-                      (typeof window !== "undefined" ? window.location.host : "—")}
-                  </strong>
-                </div>
+              <form
+                onSubmit={saveAdminBrand}
+                className="grid min-w-0 grid-cols-1 gap-3.5 rounded-control border border-border bg-surface-tertiary p-3.5 [&_.field]:mb-0"
+              >
+                <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="min-w-0 rounded-control border border-border bg-surface p-3">
+                    <span className="block text-xs text-muted">دامنهٔ فعال لینک اشتراک</span>
+                    <strong
+                      className="mt-1 block truncate font-mono text-sm font-bold text-foreground"
+                      dir="ltr"
+                    >
+                      {status.subscription?.domain ||
+                        branding?.subscription_domain ||
+                        (typeof window !== "undefined" ? window.location.host : "—")}
+                    </strong>
+                  </div>
 
-                <form
-                  onSubmit={saveAdminBrand}
-                  className="grid min-w-0 grid-cols-1 gap-2 rounded-control border border-border bg-surface-tertiary p-3.5 [&_.field]:mb-0"
-                >
                   <Field label="برند V2Ray فروش مستقیم مدیر">
                     <div className="flex min-w-0 gap-2">
                       <input
                         value={adminBrand}
                         onChange={(e) => setAdminBrand(e.target.value)}
                         maxLength={64}
-                        placeholder="مثلاً Nexora VIP"
+                        placeholder="مثلاً SkyNet VIP"
                         className="min-w-0 flex-1"
                       />
                       <button
@@ -778,8 +785,19 @@ export default function SystemPage() {
                       </button>
                     </div>
                   </Field>
-                </form>
-              </div>
+                </div>
+
+                <Field
+                  label="قالب سه‌بعدی صفحهٔ اشتراک مشتریان مستقیم مدیر"
+                  hint="پس از انتخاب قالب، روی دکمهٔ ذخیره کلیک کنید."
+                >
+                  <TemplatePickerGrid
+                    value={adminTemplate}
+                    onChange={setAdminTemplate}
+                    brandLabel={adminBrand.trim() || branding?.effective_brand || "VIP"}
+                  />
+                </Field>
+              </form>
 
               <CopyValueField
                 label="تنظیم زیردامنهٔ خنثی روی سرور"

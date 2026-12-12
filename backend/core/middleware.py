@@ -20,7 +20,11 @@ class TenantMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.path in {"/health/live", "/health/ready"}:
+        if (
+            request.path in {"/health/live", "/health/ready"}
+            or request.path.startswith("/sub/")
+            or request.path.startswith("/sub-assets/")
+        ):
             return self.get_response(request)
         user = request.user
         tenant_id = user.reseller_id if user.is_authenticated else None

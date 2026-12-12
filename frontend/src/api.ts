@@ -80,12 +80,14 @@ export type Reseller = {
   max_customers: number;
   low_balance_threshold_toman?: number;
   subscription_brand?: string;
+  subscription_template?: string;
   version: number;
   created_at: string;
 };
 export type SubscriptionBrandingInfo = {
   subscription_brand: string;
   effective_brand: string;
+  subscription_template: string;
   subscription_domain: string;
   white_label_enabled: boolean;
 };

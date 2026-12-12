@@ -371,3 +371,45 @@ def test_telegram_operator_cannot_bypass_revoked_wallet_and_order_grants(account
             )
             assert response.status_code == 200
             assert "مجوز" in send.call_args.args[2]
+
+
+def test_reseller_subscription_template_validation_and_isolation(accounts):
+    _, resellers, users, _ = accounts
+    r0 = client_for(users[0])
+    r1 = client_for(users[1])
+
+    # Default template is obsidian-orb
+    initial0 = r0.get("/api/v1/branding")
+    assert initial0.status_code == 200
+    assert initial0.json()["data"]["subscription_template"] == "obsidian-orb"
+
+    # Reject unknown template identifier server-side
+    bad = r0.put(
+        "/api/v1/branding",
+        {"subscription_brand": "AlphaVIP", "subscription_template": "invalid-theme"},
+        format="json",
+    )
+    assert bad.status_code == 400
+
+    # Valid update applies strictly to Reseller 0 and never affects Reseller 1
+    ok = r0.put(
+        "/api/v1/branding",
+        {"subscription_brand": "AlphaVIP", "subscription_template": "solar-ring"},
+        format="json",
+    )
+    assert ok.status_code == 200
+    assert ok.json()["data"]["subscription_brand"] == "AlphaVIP"
+    assert ok.json()["data"]["subscription_template"] == "solar-ring"
+
+    other = r1.get("/api/v1/branding")
+    assert other.status_code == 200
+    assert other.json()["data"]["subscription_template"] == "obsidian-orb"
+    assert other.json()["data"]["subscription_brand"] == ""
+
+    # Reseller 0 cannot modify Reseller 1 through admin endpoint
+    forbidden = r0.patch(
+        f"/api/v1/admin/resellers/{resellers[1].id}",
+        {"subscription_template": "cyber-tunnel", "expected_version": resellers[1].version},
+        format="json",
+    )
+    assert forbidden.status_code == 403

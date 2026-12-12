@@ -101,6 +101,9 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "0.1.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "SERVE_PERMISSIONS": ["rest_framework.permissions.IsAuthenticated"],
+    "ENUM_NAME_OVERRIDES": {
+        "SubscriptionTemplateEnum": "core.models.Reseller.SubscriptionTemplate",
+    },
 }
 
 # Connectix External API (Phase 1: read-only)

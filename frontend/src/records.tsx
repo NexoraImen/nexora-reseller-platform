@@ -50,6 +50,9 @@ import {
 import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
 import { copyToClipboard, errorText, Field, Modal } from "./shared-ui";
+import { TemplatePickerGrid } from "./template-picker";
+import { resolveTemplateId } from "./subscription/templates/registry";
+import type { SubscriptionTemplateId } from "./subscription/types";
 import {
   AdornedInput,
   ConfirmDialog,
@@ -209,6 +212,7 @@ const RECORD_FIELD_LABELS: Record<string, string> = {
   telegram_id: "شناسهٔ تلگرام",
   low_balance_threshold_toman: "آستانهٔ هشدار کمبود موجودی",
   subscription_brand: "نام برند سابسکریپشن",
+  subscription_template: "قالب صفحهٔ اشتراک سه‌بعدی",
   status: "وضعیت",
 };
 
@@ -234,6 +238,12 @@ function RecordForm({
   const tenant = item as Reseller | null;
   const customer = item as Customer | null;
   const [statusValue, setStatusValue] = useState(item?.status ?? "active");
+  const [resellerTemplate, setResellerTemplate] = useState<SubscriptionTemplateId>(
+    resolveTemplateId(tenant?.subscription_template),
+  );
+  const [resellerBrandPreview, setResellerBrandPreview] = useState(
+    tenant?.subscription_brand ?? tenant?.name ?? "",
+  );
   const [resellerPassword, setResellerPassword] = useState("");
   const [passwordRevealed, setPasswordRevealed] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState<"" | "copied" | "error">("");
@@ -288,6 +298,7 @@ function RecordForm({
         );
       }
       body.subscription_brand = String(body.subscription_brand ?? "").trim();
+      body.subscription_template = resellerTemplate;
       body.profile = "custom";
       body.permissions = permissions;
     }
@@ -422,17 +433,31 @@ function RecordForm({
             </div>
           )}
           {isResellerForm && (
-            <Field
-              label="نام برند سابسکریپشن در V2Ray (اختیاری)"
-              hint="این نام به‌جای نام پنل اصلی در عنوان پروفایل و نام کانفیگ‌های V2Ray مشتریان این نماینده نمایش داده می‌شود."
-            >
-              <input
-                name="subscription_brand"
-                defaultValue={tenant?.subscription_brand ?? ""}
-                maxLength={64}
-                placeholder="مثلاً ParsNet VIP"
-              />
-            </Field>
+            <>
+              <Field
+                label="نام برند سابسکریپشن در V2Ray (اختیاری)"
+                hint="این نام به‌جای نام پنل اصلی در عنوان پروفایل، کانفیگ‌ها و صفحهٔ وب اشتراک مشتریان این نماینده نمایش داده می‌شود."
+              >
+                <input
+                  name="subscription_brand"
+                  defaultValue={tenant?.subscription_brand ?? ""}
+                  onChange={(e) => setResellerBrandPreview(e.target.value)}
+                  maxLength={64}
+                  placeholder="مثلاً ParsNet VIP"
+                />
+              </Field>
+              <Field
+                label="قالب صفحهٔ سه‌بعدی اشتراک مشتریان"
+                hint="هر نماینده می‌تواند ظاهر اختصاصی صفحهٔ لینک اشتراک مشتریان خود را داشته باشد."
+              >
+                <TemplatePickerGrid
+                  value={resellerTemplate}
+                  onChange={setResellerTemplate}
+                  brandLabel={resellerBrandPreview.trim() || tenant?.name || "ParsNet VIP"}
+                  compact
+                />
+              </Field>
+            </>
           )}
         </FormSection>
         {isResellerForm ? (
@@ -794,6 +819,7 @@ function BrandingModal({
   close: () => void;
 }) {
   const [brand, setBrand] = useState("");
+  const [template, setTemplate] = useState<SubscriptionTemplateId>("obsidian-orb");
   const [info, setInfo] = useState<SubscriptionBrandingInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -813,6 +839,7 @@ function BrandingModal({
         if (controller.signal.aborted) return;
         setInfo(res.data);
         setBrand(res.data.subscription_brand ?? "");
+        setTemplate(resolveTemplateId(res.data.subscription_template));
       })
       .catch((err) => {
         if (err.name !== "AbortError") setError(errorText(err));
@@ -831,8 +858,9 @@ function BrandingModal({
     try {
       await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", {
         subscription_brand: brand.trim(),
+        subscription_template: template,
       });
-      saved("نام برند سابسکریپشن V2Ray ذخیره شد.");
+      saved("برند و قالب صفحهٔ اشتراک V2Ray ذخیره شد.");
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -848,19 +876,20 @@ function BrandingModal({
 
   return (
     <Modal
-      title="برند سابسکریپشن V2Ray"
+      title="برند و قالب صفحهٔ سابسکریپشن V2Ray"
+      wide
       close={() => {
         if (!busy) close();
       }}
     >
       <form className="grid min-w-0 grid-cols-1 gap-3.5" onSubmit={submit}>
         {loading ? (
-          <SkeletonRows rows={2} />
+          <SkeletonRows rows={3} />
         ) : (
           <>
             <Field
-              label="نام برند در اپلیکیشن V2Ray"
-              hint="این نام در عنوان پروفایل و نام کانفیگ‌های V2Ray مشتریان شما نمایش داده می‌شود. اگر خالی باشد، نام نمایندگی شما استفاده می‌شود."
+              label="نام برند در اپلیکیشن V2Ray و صفحهٔ وب اشتراک"
+              hint="این نام در عنوان پروفایل، نام کانفیگ‌ها و صفحهٔ وضعیت اشتراک مشتریان شما نمایش داده می‌شود. اگر خالی باشد، نام نمایندگی شما استفاده می‌شود."
             >
               <input
                 value={brand}
@@ -882,6 +911,17 @@ function BrandingModal({
                 </bdi>
               </p>
             </div>
+            <Field
+              label="قالب سه‌بعدی صفحهٔ لینک اشتراک"
+              hint="وقتی مشتری لینک اشتراک را در مرورگر باز می‌کند، وضعیت حجم، تاریخ و دکمه‌های اتصال با این قالب نمایش داده می‌شود."
+            >
+              <TemplatePickerGrid
+                value={template}
+                onChange={setTemplate}
+                brandLabel={previewBrand}
+                compact
+              />
+            </Field>
           </>
         )}
         {error && (
@@ -889,7 +929,7 @@ function BrandingModal({
             {error}
           </StatusBanner>
         )}
-        <footer className="mt-2 flex flex-wrap gap-2 border-t border-border pt-4">
+        <footer className="actions border-t border-border pt-4">
           <button className="primary" type="submit" disabled={busy || loading}>
             {busy ? "در حال ذخیره…" : "ذخیره"}
           </button>

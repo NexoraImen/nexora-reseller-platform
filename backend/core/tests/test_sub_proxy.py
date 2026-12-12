@@ -358,3 +358,212 @@ class SubProxyRewriterTests(SimpleTestCase):
         self.assertEqual(resp["subscription-userinfo"], "upload=1; download=2; total=100; expire=1900000000")
         self.assertEqual(resp["support-url"], "https://t.me/brillian_help")
         self.assertNotIn("profile-web-page-url", resp)
+
+
+class SubPageContentNegotiationTests(SimpleTestCase):
+    def _make_customer(self, *, brand="AtlasNet", template="solar-ring"):
+        reseller = SimpleNamespace(
+            id=uuid.uuid4(),
+            name="Nexora Partner",
+            status="active",
+            subscription_brand=brand,
+            subscription_template=template,
+            is_direct_admin=False,
+        )
+        return SimpleNamespace(
+            id=uuid.uuid4(),
+            reseller_id=reseller.id,
+            reseller=reseller,
+            status="active",
+            connectix_client_id=uuid.uuid4(),
+            connectix_username="seller4_user1",
+            subscription_token="tok_browser_test_999",
+            upstream_subscription_url="https://sub.upstream.example/raw/abc",
+        )
+
+    def test_vpn_clients_curl_and_raw_query_always_receive_raw_config(self):
+        factory = RequestFactory()
+        customer = self._make_customer()
+        upstream_uri = (
+            "vless://11111111-2222-3333-4444-555555555555@de.edge.example:443?security=tls#Nexora%20DE"
+        )
+        upstream_b64 = base64.b64encode(upstream_uri.encode("utf-8"))
+        upstream_resp = httpx.Response(
+            200,
+            content=upstream_b64,
+            headers={
+                "content-type": "text/plain; charset=utf-8",
+                "subscription-userinfo": "upload=10; download=20; total=1000; expire=1900000000",
+                "profile-update-interval": "12",
+            },
+        )
+        vpn_uas = [
+            "v2rayNG/1.8.23",
+            "v2rayN/6.45",
+            "HiddifyNext/2.3.1",
+            "Happ/2.1.0",
+            "Streisand/1.6.48",
+            "Shadowrocket/2142 CFNetwork/1496.0.7",
+            "sing-box/1.10.0",
+            "ClashMeta/1.18.0",
+            "NekoBox/1.3.1",
+            "curl/8.7.1",
+        ]
+        with (
+            patch.object(sub_proxy, "_lookup_customer_by_token", return_value=customer),
+            patch.object(sub_proxy, "_lookup_support_username", return_value="atlas_help"),
+            patch.object(sub_proxy, "is_safe_upstream_url", return_value=True),
+            patch.object(sub_proxy, "_fetch_upstream_subscription", return_value=upstream_resp),
+        ):
+            for ua in vpn_uas:
+                req = factory.get(
+                    "/sub/tok_browser_test_999",
+                    HTTP_USER_AGENT=ua,
+                    HTTP_ACCEPT="text/html,application/xhtml+xml,*/*;q=0.8",
+                )
+                resp = sub_proxy.white_label_subscription(req, "tok_browser_test_999")
+                self.assertEqual(resp.status_code, 200, msg=f"Failed for UA={ua}")
+                self.assertNotIn("text/html", resp["Content-Type"], msg=f"Got HTML for UA={ua}")
+                self.assertEqual(resp["profile-update-interval"], "12")
+                decoded = base64.b64decode(resp.content).decode("utf-8")
+                self.assertIn("AtlasNet", unquote(decoded))
+
+            # Explicit ?raw=1 overrides Safari browser headers
+            raw_browser_req = factory.get(
+                "/sub/tok_browser_test_999?raw=1",
+                HTTP_USER_AGENT="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
+                HTTP_ACCEPT="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            raw_resp = sub_proxy.white_label_subscription(raw_browser_req, "tok_browser_test_999")
+            self.assertEqual(raw_resp.status_code, 200)
+            self.assertNotIn("text/html", raw_resp["Content-Type"])
+
+            # Ambiguous Accept: */* defaults safely to raw
+            ambiguous_req = factory.get(
+                "/sub/tok_browser_test_999",
+                HTTP_USER_AGENT="Mozilla/5.0",
+                HTTP_ACCEPT="*/*",
+            )
+            amb_resp = sub_proxy.white_label_subscription(ambiguous_req, "tok_browser_test_999")
+            self.assertEqual(amb_resp.status_code, 200)
+            self.assertNotIn("text/html", amb_resp["Content-Type"])
+
+    @override_settings(NEXORA_SUB_DOMAIN="sub.atlas.example", NEXORA_DOMAIN="panel.nexora.example")
+    def test_browser_html_response_uses_reseller_brand_and_template_without_leakage(self):
+        factory = RequestFactory()
+        customer = self._make_customer(brand="AtlasNet VIP", template="porcelain-prism")
+        live_details = {
+            "id": str(customer.connectix_client_id),
+            "username": "seller4_user1",
+            "is_active": True,
+            "is_activated": True,
+            "is_expired": False,
+            "count_of_devices": 3,
+            "expire_date": "2030-01-15T12:00:00+00:00",
+            "active_plan": {
+                "title": "Nexora 50GB Monthly",
+                "used_traffic": 12.5,
+                "traffic_amount": 50.0,
+                "activated_at": "2026-12-01T10:00:00+00:00",
+                "expire_date": "2030-01-15T12:00:00+00:00",
+            },
+        }
+        req = factory.get(
+            "/sub/tok_browser_test_999",
+            HTTP_USER_AGENT="Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+            HTTP_ACCEPT="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
+        with (
+            patch.object(sub_proxy, "_lookup_customer_by_token", return_value=customer),
+            patch.object(sub_proxy, "_lookup_support_username", return_value="@atlas_support"),
+            patch.object(sub_proxy.cx, "show_client", return_value=live_details),
+        ):
+            resp = sub_proxy.white_label_subscription(req, "tok_browser_test_999")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("text/html", resp["Content-Type"])
+        self.assertEqual(resp["X-Robots-Tag"], "noindex, nofollow, noarchive")
+        body = resp.content.decode("utf-8")
+        self.assertIn("AtlasNet VIP", body)
+        self.assertIn("porcelain-prism", body)
+        self.assertIn("https://sub.atlas.example/sub/tok_browser_test_999", body)
+        self.assertIn("atlas_support", body)
+        self.assertNotIn("nexora", body.lower())
+        self.assertNotIn("connectix", body.lower())
+        self.assertNotIn("seller4_user1", body)
+        self.assertNotIn("sub.upstream.example", body)
+
+    def test_missing_telemetry_never_fabricates_fake_values(self):
+        factory = RequestFactory()
+        customer = self._make_customer(brand="QuietNet", template="cyber-tunnel")
+        req = factory.get("/sub/tok_browser_test_999")
+        with patch.object(sub_proxy, "_lookup_support_username", return_value=""):
+            payload = sub_proxy.build_subscription_page_payload(
+                req,
+                customer,
+                "tok_browser_test_999",
+                details=None,
+                userinfo_header="",
+            )
+        self.assertEqual(payload["status"], "unavailable")
+        self.assertIsNone(payload["traffic"]["used_gb"])
+        self.assertIsNone(payload["traffic"]["total_gb"])
+        self.assertIsNone(payload["traffic"]["remaining_gb"])
+        self.assertIsNone(payload["time"]["expire_at"])
+        self.assertIsNone(payload["time"]["days_remaining"])
+        self.assertIsNone(payload["plan"]["title"])
+        self.assertIsNone(payload["plan"]["count_of_devices"])
+        self.assertEqual(payload["support_username"], "")
+        self.assertTrue(payload["qr_svg_data_uri"].startswith("data:image/svg+xml"))
+
+    def test_status_precedence_rules(self):
+        factory = RequestFactory()
+        customer = self._make_customer()
+        req = factory.get("/sub/tok_browser_test_999")
+        with patch.object(sub_proxy, "_lookup_support_username", return_value=""):
+            # 1. Expired/disabled wins over ready
+            expired = sub_proxy.build_subscription_page_payload(
+                req,
+                customer,
+                "tok_browser_test_999",
+                details={"is_active": False, "is_activated": False, "is_expired": False},
+            )
+            self.assertEqual(expired["status"], "expired")
+
+            # 2. Awaiting first connection -> ready
+            ready = sub_proxy.build_subscription_page_payload(
+                req,
+                customer,
+                "tok_browser_test_999",
+                details={
+                    "is_active": True,
+                    "is_activated": False,
+                    "is_expired": False,
+                    "active_plan": {"title": "30GB", "used_traffic": 0, "traffic_amount": 30},
+                },
+            )
+            self.assertEqual(ready["status"], "ready")
+
+            # 3. Low remaining traffic (<= 20%) -> warning
+            warn = sub_proxy.build_subscription_page_payload(
+                req,
+                customer,
+                "tok_browser_test_999",
+                details={
+                    "is_active": True,
+                    "is_activated": True,
+                    "is_expired": False,
+                    "expire_date": "2030-06-01T00:00:00+00:00",
+                    "active_plan": {"title": "50GB", "used_traffic": 42, "traffic_amount": 50},
+                },
+            )
+            self.assertEqual(warn["status"], "warning")
+
+    def test_serve_subscription_asset_blocks_path_traversal(self):
+        factory = RequestFactory()
+        resp = sub_proxy.serve_subscription_asset(factory.get("/sub-assets/../index.html"), "../index.html")
+        self.assertEqual(resp.status_code, 404)
+        resp2 = sub_proxy.serve_subscription_asset(
+            factory.get("/sub-assets/..\\settings.py"), "..\\settings.py"
+        )
+        self.assertEqual(resp2.status_code, 404)
