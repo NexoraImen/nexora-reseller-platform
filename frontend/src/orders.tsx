@@ -741,7 +741,7 @@ function PurchaseModal({
           )}
 
           <Field label="طرح اشتراک">
-            <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 max-w-full items-center gap-1.5">
               <div className="min-w-0 flex-1">
                 <AnimatedSelect
                   name="plan"
@@ -860,8 +860,8 @@ function PurchaseModal({
                   placeholder="مثلاً علی احمدی"
                 />
               </Field>
-              <div className="grid gap-3">
-                <div className="grid gap-1.5">
+              <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0">
+                <div className="grid min-w-0 grid-cols-1 gap-1.5">
                   <PasswordInput
                     label="گذرواژهٔ سرویس (۵ تا ۸ نویسه)"
                     value={vpnPassword}
@@ -902,30 +902,30 @@ function PurchaseModal({
                     placeholder="09123456789"
                   />
                 </Field>
-                <div className="rounded-control border border-border bg-surface/70">
+                <div className="min-w-0 max-w-full overflow-hidden rounded-control border border-border bg-surface/70">
                   <button
                     type="button"
-                    className="flex min-h-9 w-full items-center justify-between gap-2 rounded-control border-0 bg-transparent px-3 py-2 text-xs font-medium text-muted hover:text-foreground"
+                    className="flex min-h-10 w-full items-center justify-between gap-2 rounded-control border-0 bg-transparent px-3 py-2 text-xs font-medium text-muted hover:text-foreground"
                     aria-expanded={showAdvanced}
                     onClick={() => setShowAdvanced((v) => !v)}
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      <SlidersHorizontal size={13} aria-hidden="true" />
-                      تنظیمات اختیاری اشتراک
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <SlidersHorizontal size={13} className="shrink-0" aria-hidden="true" />
+                      <span className="truncate">تنظیمات اختیاری اشتراک</span>
                       {activeAdvancedCount > 0 && (
-                        <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-accent-ink tabular-nums">
+                        <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-accent-ink tabular-nums">
                           {digits(activeAdvancedCount)} فعال
                         </span>
                       )}
                     </span>
                     {showAdvanced ? (
-                      <ChevronUp size={14} aria-hidden="true" />
+                      <ChevronUp size={14} className="shrink-0" aria-hidden="true" />
                     ) : (
-                      <ChevronDown size={14} aria-hidden="true" />
+                      <ChevronDown size={14} className="shrink-0" aria-hidden="true" />
                     )}
                   </button>
                   {showAdvanced && (
-                    <div className="grid gap-2 border-t border-border p-3">
+                    <div className="grid min-w-0 grid-cols-1 gap-2 border-t border-border p-2.5 sm:p-3 [&>*]:min-w-0">
                       <ToggleSwitch
                         label="شروع اعتبار پس از اولین اتصال"
                         description="زمان انقضای اشتراک از لحظهٔ اولین اتصال کاربر محاسبه شود"

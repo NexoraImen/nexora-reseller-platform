@@ -204,7 +204,7 @@ export function AnimatedSelect({
         ref={button}
         type="button"
         disabled={isDisabled}
-        className="secondary w-full justify-between px-3 text-[13px] font-medium"
+        className="secondary w-full min-w-0 max-w-full justify-between px-3 text-[13px] font-medium"
         aria-label={label}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -220,7 +220,7 @@ export function AnimatedSelect({
         }}
         onKeyDown={onKeyDown}
       >
-        <span className="truncate">
+        <span className="min-w-0 flex-1 truncate text-start">
           {options[selected]?.label ?? placeholder}
         </span>
         <ChevronDown

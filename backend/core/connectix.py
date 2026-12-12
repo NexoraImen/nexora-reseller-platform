@@ -723,11 +723,11 @@ def create_client(
             form_fields.append((key, (None, clean)))
     if enable_plan_after_first_login is not None:
         form_fields.append(
-            ("enable_plan_after_first_login", (None, "true" if enable_plan_after_first_login else "false"))
+            ("enable_plan_after_first_login", (None, "1" if enable_plan_after_first_login else "0"))
         )
     if is_child_protection_enabled is not None:
         form_fields.append(
-            ("is_child_protection_enabled", (None, "true" if is_child_protection_enabled else "false"))
+            ("is_child_protection_enabled", (None, "1" if is_child_protection_enabled else "0"))
         )
 
     try:
