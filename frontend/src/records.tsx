@@ -3238,16 +3238,21 @@ function QuickRenewModal({
               ""
             )}
           </span>
-          <div className="flex gap-2">
+          <div className="flex w-full gap-2 sm:w-auto">
             <button
               type="button"
-              className="primary text-xs"
+              className="primary flex-1 text-xs sm:flex-initial"
               disabled={busy || loading || !selectedPlan || !filteredPlans.length || insufficientBalance}
               onClick={confirmRenew}
             >
               {busy ? "در حال تمدید…" : "تأیید و تمدید اشتراک"}
             </button>
-            <button type="button" className="secondary text-xs" disabled={busy} onClick={close}>
+            <button
+              type="button"
+              className="secondary flex-1 text-xs sm:flex-initial"
+              disabled={busy}
+              onClick={close}
+            >
               انصراف
             </button>
           </div>

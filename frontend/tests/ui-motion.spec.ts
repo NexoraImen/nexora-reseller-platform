@@ -197,6 +197,12 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     expect(box).not.toBeNull();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(391);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.height).toBeGreaterThanOrEqual(160);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(844);
+    const bodyBox = await dialog.locator(".modal-scroll-body").boundingBox();
+    expect(bodyBox).not.toBeNull();
+    expect(bodyBox!.height).toBeGreaterThanOrEqual(80);
     await dialog.getByLabel("نام (الزامی)", { exact: true }).fill("پیش‌نویس آزمون حرکت");
     const formStatus = dialog.getByRole("combobox", { name: "وضعیت", exact: true });
     await formStatus.click();
