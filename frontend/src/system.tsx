@@ -5,10 +5,13 @@ import {
   Archive,
   CheckCircle2,
   CloudDownload,
+  CreditCard,
   Database,
   ExternalLink,
+  Pencil,
   Plus,
   RefreshCw,
+  Save,
   Settings,
   Sliders,
   Tag,
@@ -17,7 +20,7 @@ import {
 import { api, digits, normalizeDigits } from "./api";
 import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
-import { errorText, Field } from "./shared-ui";
+import { errorText, Field, Modal } from "./shared-ui";
 import {
   ConfirmDialog,
   CopyValueField,
@@ -26,6 +29,18 @@ import {
   SkeletonRows,
   StatusBanner,
 } from "./ui-primitives";
+
+type ConnectixBalanceInfo = {
+  wallet_balance: number;
+  currency: string;
+  debt_amount?: number | null;
+  current_invoice_amount?: number | null;
+  unpaid_invoices_amount?: number | null;
+  credit_limit?: number | null;
+  available_credit: number | null;
+  is_blocked?: boolean;
+  is_blocked_by_unpaid_invoice?: boolean;
+};
 
 type SystemStatusPayload = {
   version: string;
@@ -49,6 +64,7 @@ type SystemStatusPayload = {
     configured: boolean;
     base_url: string;
     spec_version: string;
+    balance?: ConnectixBalanceInfo | null;
   };
   commands: {
     update: string;
@@ -79,6 +95,251 @@ type CouponItem = {
   end_date?: string | null;
 };
 
+function formatTomanOrDash(value: number | null | undefined) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return "—";
+  return `${digits(Math.round(Number(value)))} تومان`;
+}
+
+function ConnectixBillingCard({ balance }: { balance: ConnectixBalanceInfo }) {
+  const unpaidAmount = balance.unpaid_invoices_amount ?? 0;
+  const debtAmount = balance.debt_amount ?? 0;
+  const items = [
+    {
+      label: "موجودی کیف پول",
+      value: formatTomanOrDash(balance.wallet_balance),
+      tone: "text-foreground",
+    },
+    {
+      label: "اعتبار قابل استفاده",
+      value: formatTomanOrDash(balance.available_credit),
+      tone: "text-success",
+    },
+    {
+      label: "بدهی فعلی",
+      value: formatTomanOrDash(balance.debt_amount),
+      tone: debtAmount > 0 ? "text-warning" : "text-foreground",
+    },
+    {
+      label: "فاکتور جاری",
+      value: formatTomanOrDash(balance.current_invoice_amount),
+      tone: "text-foreground",
+    },
+    {
+      label: "فاکتورهای پرداخت‌نشده",
+      value: formatTomanOrDash(balance.unpaid_invoices_amount),
+      tone: unpaidAmount > 0 ? "text-danger" : "text-foreground",
+    },
+    {
+      label: "سقف اعتبار",
+      value: formatTomanOrDash(balance.credit_limit),
+      tone: "text-foreground",
+    },
+  ];
+
+  return (
+    <section className="panel grid gap-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="m-0 flex items-center gap-2 text-base font-bold text-foreground">
+            <CreditCard size={17} aria-hidden="true" />
+            وضعیت حساب و صورتحساب سرور مرکزی Connectix
+          </h2>
+          <p className="mt-1 mb-0 text-xs text-muted">
+            موجودی، اعتبار مصرفی و وضعیت فاکتورهای فروشنده در سرور مرکزی
+          </p>
+        </div>
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+            balance.is_blocked_by_unpaid_invoice
+              ? "bg-danger-soft text-danger"
+              : unpaidAmount > 0
+                ? "bg-warning-soft text-warning"
+                : "bg-success-soft text-success"
+          }`}
+        >
+          {balance.is_blocked_by_unpaid_invoice
+            ? "مسدود به‌دلیل فاکتور پرداخت‌نشده"
+            : unpaidAmount > 0
+              ? "دارای فاکتور پرداخت‌نشده"
+              : "وضعیت مالی سالم"}
+        </span>
+      </div>
+
+      {balance.is_blocked_by_unpaid_invoice && (
+        <StatusBanner tone="error" className="text-xs">
+          <span>
+            <strong>خرید از سرور مرکزی مسدود شده است:</strong> تا زمان تسویهٔ فاکتور پرداخت‌نشده در پنل
+            اصلی Connectix، صدور اشتراک و تمدید سرویس برای نمایندگان انجام نخواهد شد.
+          </span>
+        </StatusBanner>
+      )}
+
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        {items.map((item) => (
+          <div
+            key={item.label}
+            className="rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5"
+          >
+            <span className="block text-[11.5px] text-muted">{item.label}</span>
+            <strong className={`mt-1 block text-sm font-bold tabular-nums ${item.tone}`}>
+              {item.value}
+            </strong>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function EditCouponModal({
+  coupon,
+  saved,
+  close,
+}: {
+  coupon: CouponItem;
+  saved: (msg: string) => void;
+  close: () => void;
+}) {
+  const initialMode: "percent" | "amount" =
+    coupon.per_cent && coupon.per_cent > 0 ? "percent" : "amount";
+  const [code, setCode] = useState(coupon.coupon_code);
+  const [mode, setMode] = useState<"percent" | "amount">(initialMode);
+  const [value, setValue] = useState(
+    initialMode === "percent"
+      ? String(coupon.per_cent ?? "")
+      : String(coupon.amount ?? ""),
+  );
+  const [limit, setLimit] = useState(
+    coupon.using_count !== null && coupon.using_count !== undefined
+      ? String(coupon.using_count)
+      : "",
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const trimmedCode = code.trim();
+    if (trimmedCode.length < 2 || trimmedCode.length > 64) {
+      setError("کد تخفیف باید بین ۲ تا ۶۴ نویسه باشد.");
+      return;
+    }
+    const cleanVal = normalizeDigits(value).replace(/[,٬_\s]/g, "");
+    const numericVal = Number(cleanVal);
+    if (!cleanVal || !Number.isSafeInteger(numericVal) || numericVal < 1) {
+      setError("مقدار تخفیف باید یک عدد صحیح بزرگ‌تر از صفر باشد.");
+      return;
+    }
+    if (mode === "percent" && numericVal > 100) {
+      setError("درصد تخفیف باید بین ۱ تا ۱۰۰ باشد.");
+      return;
+    }
+    let parsedLimit: number | null = null;
+    if (limit.trim()) {
+      const cleanLimit = normalizeDigits(limit).replace(/[,٬_\s]/g, "");
+      const numericLimit = Number(cleanLimit);
+      if (!cleanLimit || !Number.isSafeInteger(numericLimit) || numericLimit < 1) {
+        setError("سقف دفعات استفاده باید عدد صحیح بزرگ‌تر از صفر باشد.");
+        return;
+      }
+      parsedLimit = numericLimit;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/admin/connectix/coupons/${coupon.id}/update`, "POST", {
+        coupon_code: trimmedCode,
+        ...(mode === "percent"
+          ? { per_cent: numericVal, amount: null }
+          : { amount: numericVal, per_cent: null }),
+        using_count: parsedLimit,
+      });
+      saved(`کد تخفیف «${trimmedCode}» با موفقیت ویرایش شد.`);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`ویرایش کد تخفیف · ${coupon.coupon_code}`}
+      close={() => {
+        if (!busy) close();
+      }}
+    >
+      <form onSubmit={submit} className="grid gap-3">
+        <Field label="کد تخفیف" required>
+          <input
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            dir="ltr"
+            minLength={2}
+            maxLength={64}
+            required
+          />
+        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="نوع تخفیف">
+            <AnimatedSelect
+              name="edit_coupon_mode"
+              label="نوع تخفیف"
+              value={mode}
+              onChange={(val) => {
+                setMode(val as "percent" | "amount");
+                setValue("");
+              }}
+              options={[
+                { value: "percent", label: "درصدی (٪)" },
+                { value: "amount", label: "مبلغ ثابت (تومان)" },
+              ]}
+              className="w-full"
+            />
+          </Field>
+          <Field label={mode === "percent" ? "درصد (۱ تا ۱۰۰)" : "مبلغ (تومان)"} required>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              dir="ltr"
+              required
+              placeholder={mode === "percent" ? "15" : "50000"}
+            />
+          </Field>
+        </div>
+        <Field label="سقف دفعات استفاده (اختیاری — خالی = نامحدود)">
+          <input
+            type="text"
+            inputMode="numeric"
+            value={limit}
+            onChange={(e) => setLimit(e.target.value)}
+            dir="ltr"
+            placeholder="مثلاً 50"
+          />
+        </Field>
+
+        {error && (
+          <StatusBanner tone="error" className="text-xs">
+            {error}
+          </StatusBanner>
+        )}
+
+        <footer className="mt-2 flex flex-wrap gap-2 border-t border-border pt-4">
+          <button className="primary" type="submit" disabled={busy}>
+            <Save size={15} aria-hidden="true" />
+            {busy ? "در حال ذخیره…" : "ذخیرهٔ تغییرات"}
+          </button>
+          <button className="secondary" type="button" disabled={busy} onClick={close}>
+            انصراف
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
 export default function SystemPage() {
   const [tab, setTab] = useState<"updates" | "backup" | "connectix">("updates");
   const [status, setStatus] = useState<SystemStatusPayload | null>(null);
@@ -91,6 +352,7 @@ export default function SystemPage() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
+  const [editingCoupon, setEditingCoupon] = useState<CouponItem | null>(null);
   const [deletingCoupon, setDeletingCoupon] = useState<CouponItem | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const loadControllerRef = useRef<AbortController | null>(null);
@@ -412,6 +674,10 @@ export default function SystemPage() {
               </FormSection>
             </section>
 
+            {status.connectix.balance && (
+              <ConnectixBillingCard balance={status.connectix.balance} />
+            )}
+
             <section className="panel">
               <h2 className="m-0 mb-3 text-base font-bold text-foreground">خلاصهٔ داده‌های عملیاتی</h2>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
@@ -511,6 +777,10 @@ export default function SystemPage() {
             امکانات زیر مستقیماً به API رسمی تأییدشدهٔ پنل اصلی Connectix (نسخهٔ v
             {(status?.connectix.spec_version || "1.2.0").replace(/^v/i, "")}) متصل هستند. در صورت افزوده‌شدن تنظیمات جدیدتر در پنل اصلی، با خروجی‌گرفتن فایل OpenAPI جدید از بخش API Token قابل افزودن است.
           </div>
+
+          {status?.connectix?.balance && (
+            <ConnectixBillingCard balance={status.connectix.balance} />
+          )}
 
           <section className="panel grid gap-4">
             <div>
@@ -724,7 +994,16 @@ export default function SystemPage() {
                         </td>
                         <td className="text-end">
                           <span className="mobile-label" aria-hidden="true">عملیات</span>
-                          <div className="flex justify-end gap-1.5">
+                          <div className="flex flex-wrap justify-end gap-1.5">
+                            <button
+                              type="button"
+                              className="secondary min-h-8 px-2.5 py-1 text-xs"
+                              disabled={busy}
+                              onClick={() => setEditingCoupon(c)}
+                            >
+                              <Pencil size={13} aria-hidden="true" />
+                              ویرایش
+                            </button>
                             <button
                               type="button"
                               className="secondary min-h-8 px-2.5 py-1 text-xs"
@@ -768,6 +1047,17 @@ export default function SystemPage() {
       )}
 
       <AnimatePresence initial={false}>
+        {editingCoupon && (
+          <EditCouponModal
+            coupon={editingCoupon}
+            saved={(msg) => {
+              setEditingCoupon(null);
+              setNotice(msg);
+              setRevision((v) => v + 1);
+            }}
+            close={() => setEditingCoupon(null)}
+          />
+        )}
         {deletingCoupon && (
           <ConfirmDialog
             title="حذف کد تخفیف"

@@ -18,6 +18,7 @@ class Reseller(models.Model):
     permissions = models.JSONField(default=list)
     max_customers = models.PositiveIntegerField(default=100)
     low_balance_threshold_toman = models.BigIntegerField(default=200000)
+    is_direct_admin = models.BooleanField(default=False)
     version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -340,6 +341,7 @@ class TelegramBot(models.Model):
         default="به ربات فروش خوش آمدید! برای مشاهدهٔ طرح‌ها /plans و برای پشتیبانی /support را ارسال کنید.",
     )
     support_username = models.CharField(max_length=64, blank=True)
+    ui_config = models.JSONField(default=dict, blank=True)
     last_checked_at = models.DateTimeField(null=True, blank=True)
     last_error = models.CharField(max_length=255, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

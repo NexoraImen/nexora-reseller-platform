@@ -151,6 +151,22 @@ sys.exit(0 if payload.get("status") == "ok" else 1)
 ' <<<"$response"
 }
 
+wait_ready_check() {
+  local attempts="${NEXORA_READY_ATTEMPTS:-15}"
+  local delay="${NEXORA_READY_DELAY:-2}"
+  local i
+  for ((i = 1; i <= attempts; i++)); do
+    if ready_check 2>/dev/null; then
+      return 0
+    fi
+    if ((i < attempts)); then
+      printf '  Waiting for HTTPS readiness (%d/%d)...\n' "$i" "$attempts"
+      sleep "$delay"
+    fi
+  done
+  return 1
+}
+
 create_backup() {
   local label="$1"
   local backup_root stamp backup_path
@@ -299,7 +315,7 @@ case "$command_name" in
     fi
     compose run --rm migrate
     compose up -d app
-    if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && ready_check; then
+    if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && wait_ready_check; then
       printf '  %s✓%s Database restored and HTTPS readiness verified.\n' "$C_GREEN" "$C_RESET"
     else
       fail "Database restored, but HTTPS readiness check failed; run: nexora-reseller doctor"
@@ -362,7 +378,7 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
     compose build app web
     compose run --rm migrate
     compose up -d --force-recreate app web
-    if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && ready_check; then
+    if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && wait_ready_check; then
       printf '  %s✓%s Updated to %s and verified live HTTPS readiness.\n' "$C_GREEN" "$C_RESET" "$tag"
     else
       fail "Updated files to $tag, but HTTPS readiness check failed; inspect: nexora-reseller doctor & logs (safety backup: $LAST_BACKUP_PATH)"

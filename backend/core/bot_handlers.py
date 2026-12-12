@@ -36,28 +36,58 @@ ORDER_STATUS_FA = {
 
 PERMISSION_FA = PERMISSIONS
 
+STANDARD_MENU_CALLBACKS = {
+    "account": "nx:account",
+    "wallet": "nx:wallet",
+    "plans": "nx:plans",
+    "buy": "nx:buy",
+    "customers": "nx:customers:1",
+    "search": "nx:search",
+    "orders": "nx:orders",
+    "support": "nx:support",
+}
 
-def _reseller_main_keyboard() -> dict:
-    return {
-        "inline_keyboard": [
-            [
-                {"text": "👤 وضعیت حساب", "callback_data": "nx:account"},
-                {"text": "💰 کیف پول", "callback_data": "nx:wallet"},
-            ],
-            [
-                {"text": "🏷️ طرح‌ها و سود", "callback_data": "nx:plans"},
-                {"text": "🛒 ساخت مشتری و خرید", "callback_data": "nx:buy"},
-            ],
-            [
-                {"text": "👥 فهرست مشتریان", "callback_data": "nx:customers:1"},
-                {"text": "🔍 جست‌وجوی مشتری", "callback_data": "nx:search"},
-            ],
-            [
-                {"text": "📦 تاریخچهٔ سفارش‌ها", "callback_data": "nx:orders"},
-                {"text": "🆘 پشتیبانی", "callback_data": "nx:support"},
-            ],
-        ]
-    }
+
+def _pair_buttons(buttons: list[dict]) -> list[list[dict]]:
+    return [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+
+
+def _custom_keyboard_rows(cfg: dict) -> list[list[dict]]:
+    custom_btns: list[dict] = []
+    for btn in cfg.get("custom_buttons") or []:
+        if btn.get("type") == "url":
+            custom_btns.append({"text": btn["label"], "url": btn["value"]})
+        elif btn.get("type") == "text":
+            custom_btns.append({"text": btn["label"], "callback_data": f"nx:custom:{btn['id']}"})
+    rows = _pair_buttons(custom_btns)
+    channel_url = str(cfg.get("channel_url") or "").strip()
+    if channel_url:
+        rows.append([{"text": "📢 کانال اطلاع‌رسانی", "url": channel_url}])
+    return rows
+
+
+def _reseller_main_keyboard(bot: TelegramBot | None = None) -> dict:
+    from . import services
+
+    cfg = services.normalize_bot_ui_config(bot.ui_config if bot is not None else None)
+    std_btns = [
+        {"text": item["label"], "callback_data": STANDARD_MENU_CALLBACKS[item["key"]]}
+        for item in cfg["menu_buttons"]
+        if item.get("enabled", True) and item.get("key") in STANDARD_MENU_CALLBACKS
+    ]
+    rows = _pair_buttons(std_btns)
+    rows.extend(_custom_keyboard_rows(cfg))
+    return {"inline_keyboard": rows}
+
+
+def _find_custom_button_text(bot: TelegramBot, btn_id: str) -> str | None:
+    from . import services
+
+    cfg = services.normalize_bot_ui_config(bot.ui_config)
+    for btn in cfg.get("custom_buttons") or []:
+        if btn.get("id") == btn_id and btn.get("type") == "text":
+            return str(btn.get("value") or "")
+    return None
 
 
 def _format_traffic(amount) -> str:
@@ -122,12 +152,20 @@ def _format_customer_summary(cust: Customer, details: dict | None) -> tuple[str,
     return "\n".join(lines), {"inline_keyboard": buttons}
 
 
-def _send_qr_for_link(raw_token: str, chat_id: int, label: str, sub_link: str, markup: dict | None = None):
+def _send_qr_for_link(
+    raw_token: str,
+    chat_id: int,
+    label: str,
+    sub_link: str,
+    markup: dict | None = None,
+    *,
+    include_link: bool = True,
+):
     if not sub_link:
         tg.send_message(raw_token, chat_id, "لینک اشتراک برای این مشتری یافت نشد.", reply_markup=markup)
         return True, ""
     png_bytes = tg.build_qr_png(sub_link)
-    caption = f"کد QR اشتراک {label}\n\nلینک اتصال:\n{sub_link}"
+    caption = f"کد QR اشتراک {label}\n\nلینک اتصال:\n{sub_link}" if include_link else f"کد QR اشتراک {label}"
     ok, _, err = tg.send_photo(raw_token, chat_id, png_bytes, caption=caption, reply_markup=markup)
     if not ok:
         # Fallback cleanly to text link if photo delivery is mocked/disabled
@@ -251,7 +289,7 @@ def handle_webhook_update(bot_id, secret_header, payload):
                 chat_id,
                 f"حساب تلگرام شما به‌عنوان مدیر نمایندگی «{bot.reseller.name}» تأیید و متصل شد.\n"
                 "از منوی زیر می‌توانید همهٔ عملیات نمایندگی را انجام دهید:",
-                markup=_reseller_main_keyboard(),
+                markup=_reseller_main_keyboard(bot),
             )
             return 200, {"ok": True}
         _send_and_track(
@@ -310,13 +348,27 @@ def _handle_customer_interaction(
             _send_and_track(raw_token, bot, chat_id, "لینک اشتراک فعال برای حساب تلگرام شما یافت نشد.")
         return
 
-    markup = {
-        "inline_keyboard": [
-            [{"text": "🏷️ مشاهدهٔ طرح‌ها", "callback_data": "pub:plans"}],
-            [{"text": "📊 وضعیت اشتراک من", "callback_data": "pub:status"}],
-            [{"text": "🆘 پشتیبانی", "callback_data": "pub:support"}],
-        ]
-    }
+    cfg = services.normalize_bot_ui_config(bot.ui_config)
+    cust_rows = [
+        [{"text": "🏷️ مشاهدهٔ طرح‌ها", "callback_data": "pub:plans"}],
+        [{"text": "📊 وضعیت اشتراک من", "callback_data": "pub:status"}],
+        [{"text": "🆘 پشتیبانی", "callback_data": "pub:support"}],
+    ]
+    cust_rows.extend(_custom_keyboard_rows(cfg))
+    markup = {"inline_keyboard": cust_rows}
+
+    if callback_data.startswith("nx:custom:"):
+        btn_id = callback_data.split(":", 2)[2]
+        custom_txt = _find_custom_button_text(bot, btn_id)
+        _send_and_track(
+            raw_token,
+            bot,
+            chat_id,
+            custom_txt or "متن این دکمهٔ سفارشی در دسترس نیست.",
+            markup=markup,
+        )
+        return
+
     if callback_data == "pub:plans":
         command = "/plans"
     elif callback_data == "pub:status":
@@ -389,11 +441,17 @@ def _handle_customer_interaction(
         _send_and_track(raw_token, bot, chat_id, reply, markup=cust_markup)
         return
     if command == "/support":
-        reply = (
-            f"پشتیبانی: @{bot.support_username}"
-            if bot.support_username
-            else "شناسهٔ پشتیبانی توسط نماینده ثبت نشده است."
-        )
+        custom_support = str(cfg.get("support_text") or "").strip()
+        if custom_support:
+            reply = custom_support
+            if bot.support_username and bot.support_username not in reply:
+                reply = f"{reply}\n@{bot.support_username}"
+        else:
+            reply = (
+                f"پشتیبانی: @{bot.support_username}"
+                if bot.support_username
+                else "شناسهٔ پشتیبانی توسط نماینده ثبت نشده است."
+            )
         _send_and_track(raw_token, bot, chat_id, reply, markup=markup)
         return
     _send_and_track(
@@ -413,11 +471,20 @@ def _handle_operator_interaction(
     callback_data: str,
 ):
     reseller = bot.reseller
-    actor = User.objects.using("control").filter(reseller=reseller).first()
+    is_direct_admin = bool(getattr(reseller, "is_direct_admin", False))
+    actor = (
+        User.objects.using("control")
+        .filter(is_superuser=True, is_active=True)
+        .order_by("date_joined")
+        .first()
+        if is_direct_admin
+        else User.objects.using("control").filter(reseller=reseller).first()
+    )
     if not actor:
         _send_and_track(raw_token, bot, chat_id, "حساب کاربری نماینده برای این ربات یافت نشد.")
         return
 
+    cfg = services.normalize_bot_ui_config(bot.ui_config)
     action = callback_data.split(":")[1] if callback_data.startswith("nx:") else command.lstrip("/")
     permission = {
         "wallet": "wallet.read",
@@ -436,12 +503,25 @@ def _handle_operator_interaction(
     }.get(action)
     if command.startswith("/order"):
         permission = "orders.read"
-    try:
-        services.require_permission(actor, "customers.read")
-        if permission:
-            services.require_permission(actor, permission)
-    except APIException:
-        _send_and_track(raw_token, bot, chat_id, "مجوز انجام این عملیات برای نمایندگی فعال نیست.")
+    if not is_direct_admin:
+        try:
+            services.require_permission(actor, "customers.read")
+            if permission:
+                services.require_permission(actor, permission)
+        except APIException:
+            _send_and_track(raw_token, bot, chat_id, "مجوز انجام این عملیات برای نمایندگی فعال نیست.")
+            return
+
+    if callback_data.startswith("nx:custom:"):
+        btn_id = callback_data.split(":", 2)[2]
+        custom_txt = _find_custom_button_text(bot, btn_id)
+        _send_and_track(
+            raw_token,
+            bot,
+            chat_id,
+            custom_txt or "متن این دکمهٔ سفارشی در دسترس نیست.",
+            markup=_reseller_main_keyboard(bot),
+        )
         return
 
     if command in {"/cancel", "/start", "/help"} or callback_data in {"nx:menu", "nx:cancel"}:
@@ -459,14 +539,14 @@ def _handle_operator_interaction(
                 "/support — اطلاعات پشتیبانی\n"
                 "/cancel — لغو مرحلهٔ فعلی"
             )
-            _send_and_track(raw_token, bot, chat_id, help_text, markup=_reseller_main_keyboard())
+            _send_and_track(raw_token, bot, chat_id, help_text, markup=_reseller_main_keyboard(bot))
             return
         _send_and_track(
             raw_token,
             bot,
             chat_id,
             f"پنل عملیاتی نماینده «{reseller.name}» در نکسورا\nیکی از بخش‌های زیر را انتخاب کنید:",
-            markup=_reseller_main_keyboard(),
+            markup=_reseller_main_keyboard(bot),
         )
         return
 
@@ -481,7 +561,7 @@ def _handle_operator_interaction(
             f"تعداد مشتریان: {active_custs} از سقف {reseller.max_customers}\n"
             f"مجوزهای فعال: {perms}"
         )
-        _send_and_track(raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard())
+        _send_and_track(raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard(bot))
         return
 
     if command == "/wallet" or callback_data == "nx:wallet":
@@ -493,7 +573,7 @@ def _handle_operator_interaction(
         )
         if w["available"] < int(reseller.low_balance_threshold_toman or 0):
             txt += f"\n\n⚠️ هشدار کمبود موجودی: موجودی کمتر از حد آستانه ({int(reseller.low_balance_threshold_toman):,} تومان) است."
-        _send_and_track(raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard())
+        _send_and_track(raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard(bot))
         return
 
     if command == "/plans" or callback_data == "nx:plans":
@@ -504,7 +584,7 @@ def _handle_operator_interaction(
                 bot,
                 chat_id,
                 "هیچ طرح فعالی برای نمایندگی شما مجاز نیست.",
-                markup=_reseller_main_keyboard(),
+                markup=_reseller_main_keyboard(bot),
             )
             return
         lines = [f"🏷️ طرح‌های مجاز ({len(plans)} طرح):"]
@@ -521,12 +601,18 @@ def _handle_operator_interaction(
         return
 
     if command == "/support" or callback_data == "nx:support":
-        txt = (
-            f"پشتیبانی ثبت‌شده: @{bot.support_username}"
-            if bot.support_username
-            else "شناسهٔ پشتیبانی هنوز تنظیم نشده است."
-        )
-        _send_and_track(raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard())
+        custom_support = str(cfg.get("support_text") or "").strip()
+        if custom_support:
+            txt = custom_support
+            if bot.support_username and bot.support_username not in txt:
+                txt = f"{txt}\n@{bot.support_username}"
+        else:
+            txt = (
+                f"پشتیبانی ثبت‌شده: @{bot.support_username}"
+                if bot.support_username
+                else "شناسهٔ پشتیبانی هنوز تنظیم نشده است."
+            )
+        _send_and_track(raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard(bot))
         return
 
     if command == "/orders" or command.startswith("/order") or callback_data == "nx:orders":
@@ -538,7 +624,7 @@ def _handle_operator_interaction(
         )
         if not orders:
             _send_and_track(
-                raw_token, bot, chat_id, "هنوز سفارشی ثبت نشده است.", markup=_reseller_main_keyboard()
+                raw_token, bot, chat_id, "هنوز سفارشی ثبت نشده است.", markup=_reseller_main_keyboard(bot)
             )
             return
         lines = ["📦 آخرین سفارش‌های شما:"]
@@ -549,7 +635,7 @@ def _handle_operator_interaction(
                 f"• {o.plan_title} ({cust_name})\n"
                 f"  وضعیت: {status_fa} | کسر کیف پول: {o.wholesale_price_toman:,} | سود: {o.profit_toman:,} تومان"
             )
-        _send_and_track(raw_token, bot, chat_id, "\n".join(lines), markup=_reseller_main_keyboard())
+        _send_and_track(raw_token, bot, chat_id, "\n".join(lines), markup=_reseller_main_keyboard(bot))
         return
 
     if command == "/customers" or callback_data.startswith("nx:customers:"):
@@ -570,7 +656,7 @@ def _handle_operator_interaction(
         items = list(qs[(page - 1) * per_page : page * per_page])
         if not items:
             _send_and_track(
-                raw_token, bot, chat_id, "هنوز مشتری فعالی ثبت نشده است.", markup=_reseller_main_keyboard()
+                raw_token, bot, chat_id, "هنوز مشتری فعالی ثبت نشده است.", markup=_reseller_main_keyboard(bot)
             )
             return
         rows = [
@@ -621,7 +707,7 @@ def _handle_operator_interaction(
         cid = callback_data.split(":", 2)[2]
         cust = Customer.objects.using("control").filter(pk=cid, reseller=reseller).first()
         if not cust:
-            _send_and_track(raw_token, bot, chat_id, "مشتری یافت نشد.", markup=_reseller_main_keyboard())
+            _send_and_track(raw_token, bot, chat_id, "مشتری یافت نشد.", markup=_reseller_main_keyboard(bot))
             return
         details = cx.show_client(str(cust.connectix_client_id)) if cust.connectix_client_id else None
         msg, markup = _format_customer_summary(cust, details)
@@ -637,7 +723,7 @@ def _handle_operator_interaction(
                 bot,
                 chat_id,
                 "اشتراک متصل برای این مشتری یافت نشد.",
-                markup=_reseller_main_keyboard(),
+                markup=_reseller_main_keyboard(bot),
             )
             return
         details = cx.show_client(str(cust.connectix_client_id))
@@ -669,7 +755,7 @@ def _handle_operator_interaction(
     if callback_data.startswith("nx:toggle:"):
         parts = callback_data.split(":")
         cid, target_state = parts[2], parts[3] == "1"
-        if "customers.update" not in (reseller.permissions or []):
+        if not is_direct_admin and "customers.update" not in (reseller.permissions or []):
             _send_and_track(raw_token, bot, chat_id, "شما مجوز «ویرایش مشتری» ندارید.")
             return
         cust = Customer.objects.using("control").filter(pk=cid, reseller=reseller).first()
@@ -719,8 +805,13 @@ def _handle_operator_interaction(
             )
             return
         _, _, cid, plan_id = callback_data.split(":", 3)
+        provision_fn = (
+            services.provision_admin_direct_subscription
+            if is_direct_admin
+            else services.provision_connectix_subscription
+        )
         try:
-            order, _, _ = services.provision_connectix_subscription(
+            order, _, _ = provision_fn(
                 actor,
                 operation=PurchaseOrder.Operation.ADD_PLAN,
                 plan_id=plan_id,
@@ -760,7 +851,7 @@ def _handle_operator_interaction(
                 bot,
                 chat_id,
                 "هیچ طرح فعالی برای خرید مجاز نیست.",
-                markup=_reseller_main_keyboard(),
+                markup=_reseller_main_keyboard(bot),
             )
             return
         rows = [
@@ -826,8 +917,13 @@ def _handle_operator_interaction(
             plan_id = state.payload.get("plan_id")
             cust_name = state.payload.get("customer_name", "")
             _clear_state(bot, chat_id)
+            provision_fn = (
+                services.provision_admin_direct_subscription
+                if is_direct_admin
+                else services.provision_connectix_subscription
+            )
             try:
-                order, upstream_data, _ = services.provision_connectix_subscription(
+                order, upstream_data, _ = provision_fn(
                     actor,
                     operation=PurchaseOrder.Operation.CREATE_CLIENT,
                     plan_id=plan_id,
@@ -841,22 +937,33 @@ def _handle_operator_interaction(
                     bot,
                     chat_id,
                     f"❌ خرید انجام نشد: {exc.detail}",
-                    markup=_reseller_main_keyboard(),
+                    markup=_reseller_main_keyboard(bot),
                 )
                 return
             if order.status == PurchaseOrder.Status.SUCCEEDED:
+                show_qr = bool(cfg.get("show_qr_on_delivery", True))
+                show_link = bool(cfg.get("show_link_on_delivery", True))
                 creds = (upstream_data or {}).get("text_to_copy") or ""
                 summary = (
                     f"✅ اشتراک «{order.plan_title}» برای «{cust_name}» ساخته شد.\n"
                     f"کسر از کیف پول: {order.wholesale_price_toman:,} تومان | سود: {order.profit_toman:,} تومان"
                 )
-                if creds:
+                if creds and show_link:
                     summary += f"\n\n{creds}"
                 _send_and_track(raw_token, bot, chat_id, summary)
-                if order.connectix_client_id:
+                if order.connectix_client_id and (show_qr or show_link):
                     details = cx.show_client(str(order.connectix_client_id))
-                    if details and details.get("subscription_link"):
-                        _send_qr_for_link(raw_token, chat_id, cust_name, details["subscription_link"])
+                    sub_link = str((details or {}).get("subscription_link") or "").strip()
+                    if sub_link:
+                        if show_qr:
+                            _send_qr_for_link(raw_token, chat_id, cust_name, sub_link, include_link=show_link)
+                        elif show_link:
+                            _send_and_track(
+                                raw_token,
+                                bot,
+                                chat_id,
+                                f"🔗 لینک اشتراک «{cust_name}»:\n{sub_link}",
+                            )
                 return
             if order.status == PurchaseOrder.Status.UNKNOWN:
                 _send_and_track(
@@ -876,7 +983,7 @@ def _handle_operator_interaction(
         bot,
         chat_id,
         "دستور نامعتبر است. از منوی زیر یا /help استفاده کنید.",
-        markup=_reseller_main_keyboard(),
+        markup=_reseller_main_keyboard(bot),
     )
 
 
@@ -891,7 +998,11 @@ def _send_search_results(bot: TelegramBot, raw_token: str, chat_id: int, reselle
     )
     if not matches:
         _send_and_track(
-            raw_token, bot, chat_id, f"مشتری‌ای با عبارت «{clean}» یافت نشد.", markup=_reseller_main_keyboard()
+            raw_token,
+            bot,
+            chat_id,
+            f"مشتری‌ای با عبارت «{clean}» یافت نشد.",
+            markup=_reseller_main_keyboard(bot),
         )
         return
     rows = [

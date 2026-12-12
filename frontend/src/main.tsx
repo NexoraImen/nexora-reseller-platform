@@ -178,13 +178,15 @@ function App() {
   }
 
   function navigate(next: string) {
+    if (next !== "orders") setCreateCustomerIntent(0);
     setScreen(next);
     setDrawer(false);
   }
 
   function startCustomerProvisioning() {
     setCreateCustomerIntent((value) => value + 1);
-    navigate("orders");
+    setScreen("orders");
+    setDrawer(false);
   }
 
   const toggleTheme = () =>

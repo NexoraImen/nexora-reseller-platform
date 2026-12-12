@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence } from "motion/react";
 import {
   Activity,
@@ -16,7 +16,10 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Star,
+  Trash2,
   UserCheck,
+  UserPlus,
   Users,
   X,
   Zap,
@@ -30,11 +33,14 @@ import {
   orderStatusLabels,
   statusLabel,
   type ConnectixPlan,
+  type ConnectixPlanSnapshot,
   type Customer,
   type CustomerConnectixDetail,
+  type CustomerLiveService,
   type DashboardData,
   type Me,
   type Page,
+  type PlanPolicyRow,
   type RecordItem,
   type Reseller,
 } from "./api";
@@ -52,7 +58,63 @@ import {
   PasswordInput,
   SkeletonRows,
   StatusBanner,
+  ToggleSwitch,
 } from "./ui-primitives";
+
+const PINNED_PLANS_KEY = "nexora-pinned-plans";
+
+function loadPinnedPlanIds(): string[] {
+  try {
+    const raw = localStorage.getItem(PINNED_PLANS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePinnedPlanIds(ids: string[]): void {
+  try {
+    localStorage.setItem(PINNED_PLANS_KEY, JSON.stringify(ids));
+  } catch {
+    // Storage unavailable in restricted browser modes
+  }
+}
+
+const LIVE_STATUS_DOT_META: Record<
+  CustomerLiveService["status_tone"],
+  { dotClass: string; title: string }
+> = {
+  active: { dotClass: "bg-emerald-500", title: "فعال و متصل‌شده" },
+  ready: { dotClass: "bg-sky-500", title: "آمادهٔ اولین اتصال" },
+  warning: { dotClass: "bg-amber-500", title: "نزدیک انقضا یا حجم کم" },
+  expired: { dotClass: "bg-rose-500", title: "منقضی / اتمام حجم" },
+  disabled: { dotClass: "bg-slate-400", title: "غیرفعال" },
+};
+
+function formatTrafficGb(value: number): string {
+  return digits(Math.round(value * 100) / 100);
+}
+
+function mapAdminPlans(rows: PlanPolicyRow[]): ConnectixPlan[] {
+  return rows
+    .filter((p) => p.enabled && !p.is_archived)
+    .map((p) => ({
+      id: p.id,
+      title: p.title,
+      category_name: p.category_name,
+      sell_price: p.reseller_price_toman ?? p.upstream_price_toman,
+      reseller_price_toman: p.reseller_price_toman ?? p.upstream_price_toman,
+      retail_price_toman: p.retail_price_toman ?? p.reseller_price_toman ?? p.upstream_price_toman,
+      profit_toman: p.profit_toman,
+      profit_percent: p.profit_percent,
+      traffic_amount: p.traffic_amount,
+      full_period_text: p.full_period_text,
+      type: p.type,
+      count_of_devices: p.count_of_devices,
+    }));
+}
 
 const DEFAULT_FULL_SALES_PERMISSIONS = [
   "customers.read",
@@ -714,7 +776,10 @@ export default function Records({
   const isCustomerList = !admin || adminScope === "customers";
   const [resellers, setResellers] = useState<Reseller[]>([]);
   const [resellerFilter, setResellerFilter] = useState("");
+  const [customerScopeFilter, setCustomerScopeFilter] = useState<"" | "direct">("");
   const [linkedFilter, setLinkedFilter] = useState("");
+  const [copiedUsernameId, setCopiedUsernameId] = useState("");
+  const copyUsernameTimerRef = useRef<number | null>(null);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState("");
@@ -739,12 +804,28 @@ export default function Records({
   const canCreateCustomerWithService =
     permissions.includes("customers.create") &&
     permissions.includes("subscriptions.create");
-  const hasFilters = Boolean(query || status || linkedFilter || resellerFilter);
+  const hasFilters = Boolean(
+    query || status || linkedFilter || resellerFilter || customerScopeFilter,
+  );
   const path = isResellerList
     ? "/admin/resellers"
     : admin
       ? "/admin/customers"
       : "/customers";
+
+  useEffect(() => {
+    return () => {
+      if (copyUsernameTimerRef.current) window.clearTimeout(copyUsernameTimerRef.current);
+    };
+  }, []);
+
+  async function copyServiceUsername(customerId: string, username: string) {
+    const ok = await copyToClipboard(username);
+    if (!ok) return;
+    if (copyUsernameTimerRef.current) window.clearTimeout(copyUsernameTimerRef.current);
+    setCopiedUsernameId(customerId);
+    copyUsernameTimerRef.current = window.setTimeout(() => setCopiedUsernameId(""), 1800);
+  }
 
   useEffect(() => {
     if (!admin) return;
@@ -771,7 +852,12 @@ export default function Records({
       sort,
     });
     if (isCustomerList && linkedFilter) params.set("linked", linkedFilter);
-    if (admin && adminScope === "customers" && resellerFilter) params.set("reseller_id", resellerFilter);
+    if (admin && adminScope === "customers" && customerScopeFilter) {
+      params.set("scope", customerScopeFilter);
+    }
+    if (admin && adminScope === "customers" && resellerFilter) {
+      params.set("reseller_id", resellerFilter);
+    }
     api<Page>(
       `${path}?${params}`,
       "GET",
@@ -786,7 +872,7 @@ export default function Records({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [page, query, status, sort, linkedFilter, resellerFilter, revision, path, canRead, admin, adminScope, isCustomerList]);
+  }, [page, query, status, sort, linkedFilter, resellerFilter, customerScopeFilter, revision, path, canRead, admin, adminScope, isCustomerList]);
 
   function saved(message: string) {
     setEditing(undefined);
@@ -837,6 +923,7 @@ export default function Records({
                 setStatus("");
                 setLinkedFilter("");
                 setResellerFilter("");
+                setCustomerScopeFilter("");
                 setPage(1);
                 setQuery("");
                 setDraft("");
@@ -847,16 +934,40 @@ export default function Records({
               ]}
             />
           )}
-          {(isResellerList || (!admin && canCreateCustomerWithService)) && (
+          {isResellerList && (
             <MotionButton
               className="primary w-full sm:w-auto"
-              onClick={() => {
-                if (admin) setEditing(null);
-                else onCreateCustomer?.();
-              }}
+              onClick={() => setEditing(null)}
             >
               <Plus size={18} aria-hidden="true" />
-              {isResellerList ? "افزودن نماینده" : "افزودن مشتری و تحویل اشتراک"}
+              افزودن نماینده
+            </MotionButton>
+          )}
+          {admin && adminScope === "customers" && (
+            <>
+              <MotionButton
+                className="primary w-full sm:w-auto"
+                onClick={() => onCreateCustomer?.()}
+              >
+                <Plus size={18} aria-hidden="true" />
+                افزودن مشتری شخصی و تحویل اشتراک
+              </MotionButton>
+              <MotionButton
+                className="secondary w-full sm:w-auto"
+                onClick={() => setEditing(null)}
+              >
+                <UserPlus size={16} aria-hidden="true" />
+                ثبت پروندهٔ مشتری
+              </MotionButton>
+            </>
+          )}
+          {!admin && canCreateCustomerWithService && (
+            <MotionButton
+              className="primary w-full sm:w-auto"
+              onClick={() => onCreateCustomer?.()}
+            >
+              <Plus size={18} aria-hidden="true" />
+              افزودن مشتری و تحویل اشتراک
             </MotionButton>
           )}
         </div>
@@ -899,6 +1010,25 @@ export default function Records({
                 ).map((code) => ({ id: code, label: statusLabel[code] })),
               ]}
             />
+            {admin && adminScope === "customers" && (
+              <button
+                type="button"
+                aria-pressed={customerScopeFilter === "direct"}
+                className={`min-h-9 rounded-control border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  customerScopeFilter === "direct"
+                    ? "border-accent bg-accent-soft font-semibold text-accent-ink"
+                    : "border-border bg-surface text-muted hover:border-border-strong hover:text-foreground"
+                }`}
+                onClick={() => {
+                  const next = customerScopeFilter === "direct" ? "" : "direct";
+                  setCustomerScopeFilter(next);
+                  if (next === "direct") setResellerFilter("");
+                  setPage(1);
+                }}
+              >
+                مشتریان مستقیم من
+              </button>
+            )}
           </div>
 
           <form
@@ -985,6 +1115,7 @@ export default function Records({
                 value={resellerFilter}
                 onChange={(val) => {
                   setResellerFilter(val);
+                  if (val) setCustomerScopeFilter("");
                   setPage(1);
                 }}
                 options={[
@@ -1058,14 +1189,45 @@ export default function Records({
                     <tr>
                       <th>نام</th>
                       {admin && !isResellerList && <th>نماینده</th>}
-                      <th>وضعیت</th>
+                      <th>{isResellerList ? "وضعیت" : "وضعیت / مصرف"}</th>
                       <th>{isResellerList ? "سقف مشتریان" : "تماس / شناسه"}</th>
                       <th>تاریخ ایجاد</th>
                       <th className="text-end">عملیات</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {result.data.map((item) => (
+                    {result.data.map((item) => {
+                      const cust = !isResellerList ? (item as Customer) : null;
+                      const ls = cust?.live_service ?? null;
+                      const serviceUsername = ls?.username || cust?.connectix_username || "";
+                      const dotMeta = ls ? LIVE_STATUS_DOT_META[ls.status_tone] : null;
+                      const isUnlimited = ls
+                        ? ls.traffic_amount === "Unlimited" || ls.traffic_amount === null
+                        : false;
+                      const totalTraffic =
+                        ls && typeof ls.traffic_amount === "number" ? ls.traffic_amount : null;
+                      const remTraffic =
+                        ls && typeof ls.remaining_traffic === "number"
+                          ? ls.remaining_traffic
+                          : totalTraffic !== null
+                            ? Math.max(0, totalTraffic - (ls?.used_traffic ?? 0))
+                            : null;
+                      const remPct =
+                        ls && typeof ls.remaining_percent === "number"
+                          ? Math.max(0, Math.min(100, ls.remaining_percent))
+                          : totalTraffic && totalTraffic > 0 && remTraffic !== null
+                            ? Math.max(0, Math.min(100, Math.round((remTraffic / totalTraffic) * 100)))
+                            : 0;
+                      const barColor =
+                        remPct > 50
+                          ? "bg-emerald-500"
+                          : remPct >= 20
+                            ? "bg-amber-500"
+                            : "bg-rose-500";
+                      const expireDateText = ls?.expire_date
+                        ? new Date(ls.expire_date).toLocaleDateString("fa-IR")
+                        : "";
+                      return (
                       <tr key={item.id}>
                         <td className="font-medium text-foreground">
                           <span className="mobile-label" aria-hidden="true">
@@ -1074,32 +1236,130 @@ export default function Records({
                           <div className="min-w-0 flex flex-col items-end gap-0.5 text-end md:items-start md:text-start">
                             <span className="inline-flex max-w-full flex-wrap items-center justify-end gap-1.5 md:justify-start">
                               <span>{item.name}</span>
-                              {!isResellerList && (item as Customer).connectix_client_id && (
+                              {cust?.connectix_client_id && !ls && (
                                 <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-accent-ink">
                                   متصل
                                 </span>
                               )}
                             </span>
-                            {!isResellerList && (item as Customer).connectix_username && (
-                              <bdi dir="ltr" className="max-w-full truncate text-[11px] font-normal text-muted">
-                                {(item as Customer).connectix_username}
-                              </bdi>
+                            {cust && serviceUsername && (
+                              <span className="inline-flex max-w-full items-center gap-1.5 text-[11px] font-normal text-muted">
+                                {dotMeta && (
+                                  <span
+                                    className={`inline-block size-2 shrink-0 rounded-full ${dotMeta.dotClass}`}
+                                    title={dotMeta.title}
+                                    aria-label={dotMeta.title}
+                                  />
+                                )}
+                                <bdi dir="ltr" className="max-w-[165px] truncate">
+                                  {serviceUsername}
+                                </bdi>
+                                <button
+                                  type="button"
+                                  className="inline-flex size-5 min-h-0 shrink-0 items-center justify-center rounded border-0 bg-transparent p-0 text-muted transition-colors hover:bg-surface-secondary hover:text-foreground"
+                                  title="کپی نام کاربری"
+                                  aria-label={`کپی نام کاربری ${serviceUsername}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void copyServiceUsername(cust.id, serviceUsername);
+                                  }}
+                                >
+                                  {copiedUsernameId === cust.id ? (
+                                    <Check size={12} className="text-emerald-500" aria-hidden="true" />
+                                  ) : (
+                                    <Copy size={11} aria-hidden="true" />
+                                  )}
+                                </button>
+                              </span>
                             )}
                           </div>
                         </td>
                         {admin && !isResellerList && (
                           <td className="text-xs text-muted">
                             <span className="mobile-label" aria-hidden="true">نماینده</span>
-                            <span className="min-w-0 truncate">{(item as Customer).reseller_name || "—"}</span>
+                            {cust?.is_direct_admin ? (
+                              <span className="inline-flex items-center rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-accent-ink">
+                                فروش مستقیم
+                              </span>
+                            ) : (
+                              <span className="min-w-0 truncate">{cust?.reseller_name || "—"}</span>
+                            )}
                           </td>
                         )}
                         <td>
                           <span className="mobile-label" aria-hidden="true">
-                            وضعیت
+                            {isResellerList ? "وضعیت" : "وضعیت / مصرف"}
                           </span>
-                          <span className={`badge ${item.status}`}>
-                            {statusLabel[item.status]}
-                          </span>
+                          {ls ? (
+                            <div className="grid w-full min-w-[155px] max-w-[215px] gap-1 text-[11px] tabular-nums">
+                              <div className="flex flex-wrap items-center justify-end gap-1.5 md:justify-between">
+                                {isUnlimited ? (
+                                  <span className="inline-flex items-center gap-1 text-muted">
+                                    <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent-ink">
+                                      ∞ نامحدود
+                                    </span>
+                                    <span>مصرف: {formatTrafficGb(ls.used_traffic)} گیگ</span>
+                                  </span>
+                                ) : totalTraffic !== null && remTraffic !== null ? (
+                                  <span className="font-medium text-foreground">
+                                    باقیمانده {formatTrafficGb(remTraffic)} / کل {formatTrafficGb(totalTraffic)} گیگ
+                                  </span>
+                                ) : (
+                                  <span className="text-muted">{ls.status_label}</span>
+                                )}
+                                {ls.is_expired || (ls.days_remaining !== null && ls.days_remaining <= 0) ? (
+                                  <span
+                                    className="rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-400"
+                                    title={expireDateText ? `تاریخ انقضا: ${expireDateText}` : "منقضی"}
+                                  >
+                                    منقضی
+                                  </span>
+                                ) : ls.days_remaining !== null ? (
+                                  <span
+                                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      ls.days_remaining <= 3
+                                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                                        : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+                                    }`}
+                                    title={expireDateText ? `تاریخ انقضا: ${expireDateText}` : undefined}
+                                  >
+                                    {digits(ls.days_remaining)} روز مانده
+                                  </span>
+                                ) : !ls.is_activated ? (
+                                  <span
+                                    className="rounded-full bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-400"
+                                    title="آمادهٔ اولین اتصال"
+                                  >
+                                    آمادهٔ اتصال
+                                  </span>
+                                ) : !ls.is_active ? (
+                                  <span className="rounded-full bg-surface-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                                    غیرفعال
+                                  </span>
+                                ) : null}
+                              </div>
+                              {!isUnlimited && totalTraffic !== null && (
+                                <div
+                                  className="h-[5px] w-full overflow-hidden rounded-full bg-surface-secondary"
+                                  title={`${digits(remPct)}٪ حجم باقیمانده`}
+                                >
+                                  <div
+                                    className={`h-full rounded-full transition-all ${barColor}`}
+                                    style={{ width: `${remPct}%` }}
+                                  />
+                                </div>
+                              )}
+                              {expireDateText && (
+                                <span className="text-[10px] text-muted">
+                                  انقضا: {expireDateText}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className={`badge ${item.status}`}>
+                              {statusLabel[item.status]}
+                            </span>
+                          )}
                         </td>
                         <td className="tabular-nums">
                           <span className="mobile-label" aria-hidden="true">
@@ -1109,9 +1369,9 @@ export default function Records({
                             digits((item as Reseller).max_customers)
                           ) : (
                             <bdi className="min-w-0 truncate text-muted">
-                              {(item as Customer).phone ||
-                                (item as Customer).telegram_id ||
-                                (item as Customer).email ||
+                              {cust?.phone ||
+                                cust?.telegram_id ||
+                                cust?.email ||
                                 "—"}
                             </bdi>
                           )}
@@ -1129,14 +1389,13 @@ export default function Records({
                             عملیات
                           </span>
                           <div className="row-actions flex flex-wrap justify-end gap-2">
-                            {!admin &&
-                              !isResellerList &&
+                            {!isResellerList &&
                               item.status !== "archived" &&
-                              Boolean((item as Customer).connectix_client_id) &&
-                              permissions.includes("subscriptions.renew") && (
+                              Boolean(cust?.connectix_client_id) &&
+                              (admin || permissions.includes("subscriptions.renew")) && (
                                 <MotionButton
                                   className="primary px-3 py-1.5 text-xs"
-                                  onClick={() => setRenewingCustomer(item as Customer)}
+                                  onClick={() => setRenewingCustomer(cust!)}
                                 >
                                   <Zap size={14} aria-hidden="true" />
                                   تمدید سریع
@@ -1145,7 +1404,7 @@ export default function Records({
                             {!isResellerList && (admin || permissions.includes("subscriptions.read")) && (
                               <MotionButton
                                 className="secondary px-3 py-1.5 text-xs"
-                                onClick={() => setInspecting(item as Customer)}
+                                onClick={() => setInspecting(cust!)}
                               >
                                 <ShieldCheck size={14} aria-hidden="true" />
                                 مدیریت سرویس
@@ -1185,7 +1444,8 @@ export default function Records({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1219,6 +1479,7 @@ export default function Records({
                       setStatus("");
                       setLinkedFilter("");
                       setResellerFilter("");
+                      setCustomerScopeFilter("");
                       setPage(1);
                     }}
                   >
@@ -1271,8 +1532,8 @@ export default function Records({
           <CustomerServiceModal
             customer={inspecting}
             admin={admin}
-            canUpdate={!admin && permissions.includes("subscriptions.manage")}
-            canRenew={!admin && permissions.includes("subscriptions.renew")}
+            canUpdate={admin || permissions.includes("subscriptions.manage")}
+            canRenew={admin || permissions.includes("subscriptions.renew")}
             onOrderCompleted={() => setRevision((v) => v + 1)}
             close={() => setInspecting(null)}
           />
@@ -1280,6 +1541,7 @@ export default function Records({
         {renewingCustomer && (
           <QuickRenewModal
             customer={renewingCustomer}
+            admin={admin}
             onRenewed={() => setRevision((v) => v + 1)}
             completed={(msg) => {
               setRenewingCustomer(null);
@@ -1324,7 +1586,15 @@ function CustomerServiceModal({
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [deletingPlan, setDeletingPlan] = useState<ConnectixPlanSnapshot | null>(null);
+  const [confirmDeleteClient, setConfirmDeleteClient] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const copyTimerRef = useRef<number | null>(null);
+
+  const cxBasePath = admin
+    ? `/admin/customers/${customer.id}/connectix`
+    : `/customers/${customer.id}/connectix`;
+  const ordersEndpoint = admin ? "/admin/orders" : "/orders";
 
   useEffect(() => {
     return () => {
@@ -1339,24 +1609,34 @@ function CustomerServiceModal({
     const detailPath = admin
       ? `/admin/customers/${customer.id}/overview`
       : `/customers/${customer.id}/connectix`;
-    Promise.all([
-      api<{ data: CustomerConnectixDetail }>(detailPath, "GET", undefined, controller.signal),
-      ...(admin
-        ? []
-        : [api<{ data: DashboardData }>("/dashboard?days=30", "GET", undefined, controller.signal)]),
-    ])
-      .then(([res, dash]) => {
+    const detailPromise = api<{ data: CustomerConnectixDetail }>(
+      detailPath,
+      "GET",
+      undefined,
+      controller.signal,
+    );
+    const plansPromise = admin
+      ? api<{ data: { plans?: PlanPolicyRow[] } }>("/admin/plans", "GET", undefined, controller.signal)
+          .then((res) => ({ plans: mapAdminPlans(res.data?.plans ?? []), wallet: null as number | null }))
+          .catch(() => ({ plans: [] as ConnectixPlan[], wallet: null as number | null }))
+      : api<{ data: DashboardData }>("/dashboard?days=30", "GET", undefined, controller.signal)
+          .then((res) => ({
+            plans: res.data.connectix.enabled_plans ?? [],
+            wallet: res.data.wallet?.available ?? null,
+          }))
+          .catch(() => ({ plans: [] as ConnectixPlan[], wallet: null as number | null }));
+
+    Promise.all([detailPromise, plansPromise])
+      .then(([res, extra]) => {
+        if (controller.signal.aborted) return;
         setDetail(res.data);
         setNotes(res.data.connectix?.notes ?? "");
         setChildProtection(Boolean(res.data.connectix?.is_child_protection_enabled));
-        if (dash) {
-          const enabled = dash.data.connectix.enabled_plans ?? [];
-          setPlans(enabled);
-          setRenewPlanId((prev) =>
-            prev && enabled.some((p) => p.id === prev) ? prev : (enabled[0]?.id ?? ""),
-          );
-          setWalletAvailable(dash.data.wallet?.available ?? null);
-        }
+        setPlans(extra.plans);
+        setRenewPlanId((prev) =>
+          prev && extra.plans.some((p) => p.id === prev) ? prev : (extra.plans[0]?.id ?? ""),
+        );
+        setWalletAvailable(extra.wallet);
       })
       .catch((err) => {
         if (err.name !== "AbortError") setError(errorText(err));
@@ -1373,11 +1653,12 @@ function CustomerServiceModal({
     setError("");
     setNotice("");
     try {
-      await api(`/customers/${customer.id}/connectix/toggle-active`, "POST", {
+      await api(`${cxBasePath}/toggle-active`, "POST", {
         is_active: nextState,
       });
       setNotice(nextState ? "اشتراک فعال شد." : "اشتراک موقتاً غیرفعال شد.");
       setRevision((v) => v + 1);
+      onOrderCompleted();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -1396,12 +1677,13 @@ function CustomerServiceModal({
     setError("");
     setNotice("");
     try {
-      await api(`/customers/${customer.id}/connectix/extend`, "POST", {
+      await api(`${cxBasePath}/extend`, "POST", {
         client_plan_id: clientPlanId,
         extend_days: daysNum,
       });
       setNotice(`اشتراک به مدت ${digits(daysNum)} روز تمدید شد.`);
       setRevision((v) => v + 1);
+      onOrderCompleted();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -1421,7 +1703,7 @@ function CustomerServiceModal({
     setError("");
     setNotice("");
     try {
-      await api(`/customers/${customer.id}/connectix/update`, "POST", {
+      await api(`${cxBasePath}/update`, "POST", {
         ...(trimmedPassword ? { password: trimmedPassword } : {}),
         notes,
         is_child_protection_enabled: childProtection,
@@ -1429,8 +1711,57 @@ function CustomerServiceModal({
       setNewPassword("");
       setNotice("تنظیمات سرویس مشتری ذخیره شد.");
       setRevision((v) => v + 1);
+      onOrderCompleted();
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deletePlan() {
+    if (busy || !deletingPlan) return;
+    setBusy(true);
+    setDeleteError("");
+    setError("");
+    setNotice("");
+    try {
+      const res = await api<{
+        data: { ok: boolean; message?: string; refund_message?: string };
+      }>(`${cxBasePath}/delete-plan`, "POST", {
+        client_plan_id: deletingPlan.id,
+      });
+      const baseMsg = res.data?.message || `طرح «${deletingPlan.title}» حذف شد.`;
+      const refundMsg = res.data?.refund_message?.trim();
+      setDeletingPlan(null);
+      setNotice(refundMsg ? `${baseMsg} — ${refundMsg}` : baseMsg);
+      setRevision((v) => v + 1);
+      onOrderCompleted();
+    } catch (err) {
+      setDeleteError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteClient() {
+    if (busy) return;
+    setBusy(true);
+    setDeleteError("");
+    setError("");
+    setNotice("");
+    try {
+      const res = await api<{
+        data: { ok: boolean; message?: string; refund_message?: string };
+      }>(`${cxBasePath}/delete`, "POST");
+      const baseMsg = res.data?.message || "اکانت سرویس از سرور مرکزی حذف شد.";
+      const refundMsg = res.data?.refund_message?.trim();
+      setConfirmDeleteClient(false);
+      setNotice(refundMsg ? `${baseMsg} — ${refundMsg}` : baseMsg);
+      setRevision((v) => v + 1);
+      onOrderCompleted();
+    } catch (err) {
+      setDeleteError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -1443,7 +1774,7 @@ function CustomerServiceModal({
     setNotice("");
     try {
       const res = await api<{ data: { order: { status: string; plan_title: string } } }>(
-        "/orders",
+        ordersEndpoint,
         "POST",
         {
           operation: "add_plan",
@@ -1499,406 +1830,503 @@ function CustomerServiceModal({
   const renewCost = selectedRenewPlan?.reseller_price_toman ?? selectedRenewPlan?.sell_price ?? 0;
   const renewRetail = selectedRenewPlan?.retail_price_toman ?? renewCost;
   const renewProfit = renewRetail - renewCost;
-  const renewInsufficient = walletAvailable !== null && renewCost > walletAvailable;
+  const renewInsufficient = !admin && walletAvailable !== null && renewCost > walletAvailable;
   const canExtend = Boolean(canRenew && plan?.id && plan.traffic_amount !== "Unlimited");
 
   return (
-    <Modal
-      title={`مدیریت سرویس مشتری · ${customer.name}`}
-      wide
-      close={() => {
-        if (!busy) close();
-      }}
-    >
-      <div className="mb-4">
-        <AnimatedTabs
-          layoutPrefix="customer-detail-tabs"
-          label="بخش‌های پرونده مشتری"
-          value={tab}
-          onChange={setTab}
-          items={[
-            { id: "status", label: "وضعیت و مصرف", icon: <Activity size={14} /> },
-            { id: "connect", label: "لینک اتصال و QR کد", icon: <QrCode size={14} /> },
-            { id: "history", label: "طرح‌ها، سفارش‌ها و رویدادها", icon: <History size={14} /> },
-          ]}
-        />
-      </div>
-
-      {notice && (
-        <p role="status" className="success mb-3 text-xs">
-          {notice}
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="error mb-3 text-[13px]">
-          {error}
-        </p>
-      )}
-
-      {loading ? (
-        <p className="m-0 py-6 text-sm text-muted">در حال دریافت اطلاعات سرویس…</p>
-      ) : tab === "history" ? (
-        <div className="grid gap-4 text-[13px]">
-          {cx?.plans && cx.plans.length > 0 && (
-            <div>
-              <h3 className="m-0 mb-2 text-xs font-semibold text-muted">فهرست بسته‌های سرویس</h3>
-              <ul className="m-0 grid list-none gap-2 p-0">
-                {cx.plans.map((p) => (
-                  <li
-                    key={p.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs"
-                  >
-                    <strong className="text-foreground">{p.title}</strong>
-                    <span className="text-muted tabular-nums">
-                      مصرف: {digits(Number(p.used_traffic.toFixed(2)))} از{" "}
-                      {p.traffic_amount === "Unlimited" || p.traffic_amount === null
-                        ? "نامحدود"
-                        : `${digits(Number(p.traffic_amount))} گیگ`}
-                    </span>
-                    <span className={`badge ${p.is_active ? "active" : p.is_in_queue ? "suspended" : "inactive"}`}>
-                      {p.is_active ? "فعال" : p.is_in_queue ? "در صف" : "پایان‌یافته"}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div>
-            <h3 className="m-0 mb-2 flex items-center gap-1.5 text-xs font-semibold text-muted">
-              <ShoppingBag size={13} aria-hidden="true" />
-              تاریخچهٔ سفارش‌های مشتری ({digits(detail?.orders?.length ?? 0)})
-            </h3>
-            {detail?.orders?.length ? (
-              <ul className="m-0 grid list-none gap-2 p-0">
-                {detail.orders.map((ord) => (
-                  <li
-                    key={ord.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs"
-                  >
-                    <div>
-                      <strong className="text-foreground">{ord.plan_title}</strong>
-                      <span className="ms-2 text-muted">
-                        ({orderStatusLabels[ord.status] ?? ord.status})
-                      </span>
-                    </div>
-                    <span className="tabular-nums text-muted">
-                      همکاری: {digits(ord.wholesale_price_toman ?? ord.amount_toman)} · فروش:{" "}
-                      {digits(ord.retail_price_toman ?? ord.amount_toman)} تومان
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="m-0 text-xs text-muted">هنوز سفارشی برای این مشتری ثبت نشده است.</p>
-            )}
-          </div>
-
-          <div>
-            <h3 className="m-0 mb-2 text-xs font-semibold text-muted">
-              رویدادهای فعالیت مشتری ({digits(detail?.activities?.length ?? 0)})
-            </h3>
-            {detail?.activities?.length ? (
-              <ul className="m-0 grid list-none gap-1.5 p-0">
-                {detail.activities.map((act) => (
-                  <li
-                    key={act.id}
-                    className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs"
-                  >
-                    <span className="text-foreground">{auditLabels[act.action] ?? act.action}</span>
-                    <span className="tabular-nums text-muted">
-                      {new Date(act.created_at).toLocaleString("fa-IR")}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="m-0 text-xs text-muted">رویدادی ثبت نشده است.</p>
-            )}
-          </div>
+    <>
+      <Modal
+        title={`مدیریت سرویس مشتری · ${customer.name}`}
+        wide
+        close={() => {
+          if (!busy && !deletingPlan && !confirmDeleteClient) close();
+        }}
+      >
+        <div className="mb-4">
+          <AnimatedTabs
+            layoutPrefix="customer-detail-tabs"
+            label="بخش‌های پرونده مشتری"
+            value={tab}
+            onChange={setTab}
+            items={[
+              { id: "status", label: "وضعیت و مصرف", icon: <Activity size={14} /> },
+              { id: "connect", label: "لینک اتصال و QR کد", icon: <QrCode size={14} /> },
+              { id: "history", label: "طرح‌ها، سفارش‌ها و رویدادها", icon: <History size={14} /> },
+            ]}
+          />
         </div>
-      ) : !detail?.linked ? (
-        <div className="rounded-control border border-dashed border-border-strong bg-surface-tertiary p-6 text-center text-sm text-muted">
-          {admin
-            ? "این مشتری هنوز به اکانت سرویس متصل نشده است. از بخش «اکانت‌های سرویس» می‌توانید اکانت را به این پرونده متصل کنید."
-            : "این مشتری هنوز به اکانت سرویس متصل نشده است. از صفحهٔ «سفارش‌ها» می‌توانید اشتراک جدید صادر کنید."}
-        </div>
-      ) : !cx ? (
-        <div className="rounded-control border border-dashed border-border-strong bg-surface-tertiary p-6 text-center text-sm text-muted">
-          اطلاعات اشتراک از سرور مرکزی دریافت نشد ({detail.reason === "not_configured" ? "کلید اتصال تنظیم نشده" : "خطای ارتباط"}).
-        </div>
-      ) : tab === "connect" ? (
-        <div className="grid gap-4 text-[13px]">
-          {cx.subscription_link ? (
-            <>
-              <div className="flex flex-col items-center gap-3 rounded-control border border-border bg-surface-tertiary p-5">
-                {cx.qr_svg_data_uri ? (
-                  <img
-                    src={cx.qr_svg_data_uri}
-                    alt={`کد QR اشتراک ${cx.username}`}
-                    className="size-48 rounded-control border border-border bg-white p-2"
-                  />
-                ) : (
-                  <p className="m-0 text-xs text-muted">تولید تصویر QR ممکن نشد.</p>
-                )}
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  {cx.qr_svg_data_uri && (
-                    <a
-                      href={cx.qr_svg_data_uri}
-                      download={`${cx.username || "subscription"}-qr.svg`}
-                      className="secondary inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border px-3 text-xs font-medium text-foreground no-underline"
+
+        {notice && (
+          <StatusBanner tone="success" className="mb-3 text-xs">
+            {notice}
+          </StatusBanner>
+        )}
+        {error && (
+          <StatusBanner tone="error" className="mb-3 text-[13px]">
+            {error}
+          </StatusBanner>
+        )}
+
+        {loading ? (
+          <p className="m-0 py-6 text-sm text-muted">در حال دریافت اطلاعات سرویس…</p>
+        ) : tab === "history" ? (
+          <div className="grid gap-4 text-[13px]">
+            {cx?.plans && cx.plans.length > 0 && (
+              <div>
+                <h3 className="m-0 mb-2 text-xs font-semibold text-muted">فهرست بسته‌های سرویس</h3>
+                <ul className="m-0 grid list-none gap-2 p-0">
+                  {cx.plans.map((p) => (
+                    <li
+                      key={p.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs"
                     >
-                      <Download size={14} aria-hidden="true" />
-                      ذخیرهٔ کد QR
-                    </a>
-                  )}
-                  <MotionButton
-                    type="button"
-                    className="secondary px-3 text-xs"
-                    onClick={() => copyLink(cx.subscription_link!)}
-                  >
-                    {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                    {copied ? "لینک کپی شد" : "کپی لینک اتصال"}
-                  </MotionButton>
-                </div>
+                      <strong className="text-foreground">{p.title}</strong>
+                      <span className="text-muted tabular-nums">
+                        مصرف: {digits(Number(p.used_traffic.toFixed(2)))} از{" "}
+                        {p.traffic_amount === "Unlimited" || p.traffic_amount === null
+                          ? "نامحدود"
+                          : `${digits(Number(p.traffic_amount))} گیگ`}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`badge ${p.is_active ? "active" : p.is_in_queue ? "suspended" : "inactive"}`}>
+                          {p.is_active ? "فعال" : p.is_in_queue ? "در صف" : "پایان‌یافته"}
+                        </span>
+                        {canUpdate && (p.is_active || p.is_in_queue) && (
+                          <button
+                            type="button"
+                            className="danger min-h-8 px-2.5 py-1 text-[11.5px]"
+                            disabled={busy}
+                            onClick={() => {
+                              setDeleteError("");
+                              setDeletingPlan(p);
+                            }}
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                            لغو / حذف پلن
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
               </div>
-              <CopyValueField
-                label="نشانی اشتراک"
-                value={cx.subscription_link}
-              />
-            </>
-          ) : (
-            <p className="m-0 rounded-control border border-dashed border-border-strong bg-surface-tertiary p-5 text-center text-xs text-muted">
-              لینک اتصال از سرور مرکزی ارائه نشده است.
-            </p>
-          )}
-        </div>
-      ) : (
-        <div className="grid gap-3 text-[13px]">
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            <div className="flex items-center justify-between rounded-control border border-border bg-surface-tertiary px-3 py-2">
-              <span className="text-muted">نام کاربری سرویس</span>
-              <strong className="text-foreground" dir="ltr">{cx.username}</strong>
+            )}
+
+            <div>
+              <h3 className="m-0 mb-2 flex items-center gap-1.5 text-xs font-semibold text-muted">
+                <ShoppingBag size={13} aria-hidden="true" />
+                تاریخچهٔ سفارش‌های مشتری ({digits(detail?.orders?.length ?? 0)})
+              </h3>
+              {detail?.orders?.length ? (
+                <ul className="m-0 grid list-none gap-2 p-0">
+                  {detail.orders.map((ord) => (
+                    <li
+                      key={ord.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <strong className="text-foreground">{ord.plan_title}</strong>
+                        <span className="ms-2 text-muted">
+                          ({orderStatusLabels[ord.status] ?? ord.status})
+                        </span>
+                      </div>
+                      <span className="tabular-nums text-muted">
+                        همکاری: {digits(ord.wholesale_price_toman ?? ord.amount_toman)} · فروش:{" "}
+                        {digits(ord.retail_price_toman ?? ord.amount_toman)} تومان
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="m-0 text-xs text-muted">هنوز سفارشی برای این مشتری ثبت نشده است.</p>
+              )}
             </div>
-            <div className="flex items-center justify-between rounded-control border border-border bg-surface-tertiary px-3 py-2">
-              <span className="text-muted">وضعیت سرویس</span>
-              <span className={`badge ${cx.is_expired ? "suspended" : cx.is_active ? "active" : "inactive"}`}>
-                {cx.is_expired ? "منقضی" : cx.is_active ? "فعال" : "غیرفعال"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-control border border-dashed border-border-strong bg-surface-tertiary px-3 py-2 text-xs">
-              <span className="inline-flex items-center gap-1 text-muted">
-                <Lock size={12} aria-hidden="true" /> وضعیت آنلاین/آفلاین
-              </span>
-              <span className="text-muted">در سرور مرکزی ارائه نشده</span>
-            </div>
-            <div className="flex items-center justify-between rounded-control border border-dashed border-border-strong bg-surface-tertiary px-3 py-2 text-xs">
-              <span className="inline-flex items-center gap-1 text-muted">
-                <Lock size={12} aria-hidden="true" /> آخرین زمان اتصال
-              </span>
-              <span className="text-muted">در سرور مرکزی ارائه نشده</span>
+
+            <div>
+              <h3 className="m-0 mb-2 text-xs font-semibold text-muted">
+                رویدادهای فعالیت مشتری ({digits(detail?.activities?.length ?? 0)})
+              </h3>
+              {detail?.activities?.length ? (
+                <ul className="m-0 grid list-none gap-1.5 p-0">
+                  {detail.activities.map((act) => (
+                    <li
+                      key={act.id}
+                      className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs"
+                    >
+                      <span className="text-foreground">{auditLabels[act.action] ?? act.action}</span>
+                      <span className="tabular-nums text-muted">
+                        {new Date(act.created_at).toLocaleString("fa-IR")}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="m-0 text-xs text-muted">رویدادی ثبت نشده است.</p>
+              )}
             </div>
           </div>
-
-          {plan && (
-            <div className="grid gap-2 rounded-control border border-border bg-surface-tertiary px-3.5 py-3">
-              <div className="flex items-center justify-between">
-                <span className="text-muted">طرح فعال ({digits(cx.count_of_devices)} دستگاه)</span>
-                <strong className="text-foreground">{plan.title}</strong>
-              </div>
-              <div className="grid grid-cols-3 gap-2 text-center text-xs tabular-nums">
-                <div className="rounded border border-border bg-surface px-2 py-1.5">
-                  <span className="block text-[11px] text-muted">مصرف‌شده</span>
-                  <strong className="text-foreground">{digits(Number(used.toFixed(2)))} گیگ</strong>
-                </div>
-                <div className="rounded border border-border bg-surface px-2 py-1.5">
-                  <span className="block text-[11px] text-muted">حجم کل</span>
-                  <strong className="text-foreground">
-                    {quota === null ? "نامحدود" : `${digits(quota)} گیگ`}
-                  </strong>
-                </div>
-                <div className="rounded border border-border bg-surface px-2 py-1.5">
-                  <span className="block text-[11px] text-muted">باقیمانده</span>
-                  <strong className="text-success">
-                    {remaining === "Unlimited"
-                      ? "نامحدود"
-                      : remaining !== null
-                        ? `${digits(Number(remaining))} گیگ`
-                        : "ناموجود"}
-                  </strong>
-                </div>
-              </div>
-              {quota !== null && (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-secondary">
-                  <div className="h-full rounded-full bg-accent-ink" style={{ width: `${pct}%` }} />
-                </div>
-              )}
-              <div className="flex flex-wrap justify-between gap-2 text-[11.5px] text-muted tabular-nums">
-                <span>شروع: {plan.activated_at ? new Date(plan.activated_at).toLocaleDateString("fa-IR") : "نامشخص"}</span>
-                <span>انقضا: {cx.expire_date ? new Date(cx.expire_date).toLocaleDateString("fa-IR") : "نامشخص"}</span>
-              </div>
-            </div>
-          )}
-
-          {(canUpdate || canRenew) && (
-            <>
-              {(canUpdate || canExtend) && (
-                <FormSection
-                  title="کنترل وضعیت و تمدید زمانی"
-                  description="فعال‌سازی یا توقف لحظه‌ای سرویس و افزودن روزهای اعتبار"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    {canUpdate && (
-                      <MotionButton
-                        type="button"
-                        className={cx.is_active ? "danger px-3 py-1.5 text-xs" : "primary px-3 py-1.5 text-xs"}
-                        disabled={busy}
-                        onClick={() => toggleActive(!cx.is_active)}
-                      >
-                        {cx.is_active ? "غیرفعال‌سازی موقت" : "فعال‌سازی اشتراک"}
-                      </MotionButton>
-                    )}
-                    {canExtend && plan?.id && (
-                      <div className="flex items-center gap-1.5">
-                        <div className="input-shell min-h-9 w-28 px-2">
-                          <input
-                            value={extendDays}
-                            onChange={(e) => setExtendDays(e.target.value)}
-                            dir="ltr"
-                            inputMode="numeric"
-                            aria-label="تعداد روز تمدید"
-                            className="min-h-8 text-center text-xs"
-                          />
-                          <span className="input-adornment text-[11px]">روز</span>
-                        </div>
-                        <MotionButton
-                          type="button"
-                          className="secondary px-3 py-1.5 text-xs"
-                          disabled={busy}
-                          onClick={() => extendPlan(plan.id)}
-                        >
-                          تمدید روز
-                        </MotionButton>
-                      </div>
-                    )}
-                  </div>
-                </FormSection>
-              )}
-
-              {canRenew && plans.length > 0 && (
-                <FormSection
-                  title="تمدید یا تغییر با خرید طرح جدید"
-                  description="کسر هزینهٔ همکاری از کیف پول و اعمال فوری روی اشتراک"
-                >
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface px-3 py-2 text-xs">
-                    <span className="text-muted">موجودی کیف پول شما:</span>
-                    {walletAvailable === null ? (
-                      <span className="text-muted">موجودی: دسترسی مشاهده غیرفعال است</span>
-                    ) : (
-                      <strong className="font-semibold text-foreground tabular-nums">
-                        {digits(walletAvailable)} تومان
-                      </strong>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <AnimatedSelect
-                      name="renew_plan_select"
-                      label="طرح تمدید"
-                      value={renewPlanId}
-                      onChange={(next) => {
-                        if (next !== renewPlanId) {
-                          setRenewPlanId(next);
-                          setRenewKey(newIdempotencyKey());
-                        }
-                      }}
-                      options={plans.map((p) => ({
-                        value: p.id,
-                        label: `${p.title} (${digits(p.reseller_price_toman ?? p.sell_price)} تومان)`,
-                      }))}
-                      className="min-w-[220px] flex-1"
+        ) : !detail?.linked ? (
+          <div className="rounded-control border border-dashed border-border-strong bg-surface-tertiary p-6 text-center text-sm text-muted">
+            {admin
+              ? "این مشتری هنوز به اکانت سرویس متصل نشده است. از بخش «اکانت‌های سرویس» می‌توانید اکانت را به این پرونده متصل کنید."
+              : "این مشتری هنوز به اکانت سرویس متصل نشده است. از صفحهٔ «سفارش‌ها» می‌توانید اشتراک جدید صادر کنید."}
+          </div>
+        ) : !cx ? (
+          <div className="rounded-control border border-dashed border-border-strong bg-surface-tertiary p-6 text-center text-sm text-muted">
+            اطلاعات اشتراک از سرور مرکزی دریافت نشد ({detail.reason === "not_configured" ? "کلید اتصال تنظیم نشده" : "خطای ارتباط"}).
+          </div>
+        ) : tab === "connect" ? (
+          <div className="grid gap-4 text-[13px]">
+            {cx.subscription_link ? (
+              <>
+                <div className="flex flex-col items-center gap-3 rounded-control border border-border bg-surface-tertiary p-5">
+                  {cx.qr_svg_data_uri ? (
+                    <img
+                      src={cx.qr_svg_data_uri}
+                      alt={`کد QR اشتراک ${cx.username}`}
+                      className="size-48 rounded-control border border-border bg-white p-2"
                     />
+                  ) : (
+                    <p className="m-0 text-xs text-muted">تولید تصویر QR ممکن نشد.</p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {cx.qr_svg_data_uri && (
+                      <a
+                        href={cx.qr_svg_data_uri}
+                        download={`${cx.username || "subscription"}-qr.svg`}
+                        className="secondary inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border px-3 text-xs font-medium text-foreground no-underline"
+                      >
+                        <Download size={14} aria-hidden="true" />
+                        ذخیرهٔ کد QR
+                      </a>
+                    )}
                     <MotionButton
                       type="button"
-                      className="primary px-3 py-1.5 text-xs"
-                      disabled={busy || renewInsufficient}
-                      onClick={renewWithPlan}
+                      className="secondary px-3 text-xs"
+                      onClick={() => copyLink(cx.subscription_link!)}
                     >
-                      {busy ? "در حال ثبت…" : "ثبت و پرداخت از کیف پول"}
+                      {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                      {copied ? "لینک کپی شد" : "کپی لینک اتصال"}
                     </MotionButton>
                   </div>
-                  {selectedRenewPlan && (
-                    <span className="mt-1.5 inline-block text-[11.5px] text-muted tabular-nums">
-                      هزینهٔ کیف پول: {digits(renewCost)} تومان · سود شما:{" "}
-                      <strong className={renewProfit >= 0 ? "text-success" : "text-danger"}>
-                        {digits(renewProfit)} تومان
-                      </strong>
-                    </span>
-                  )}
-                  {renewInsufficient && (
-                    <StatusBanner tone="error" className="mt-2 py-2 text-xs">
-                      موجودی کیف پول برای خرید این طرح کافی نیست.
-                    </StatusBanner>
-                  )}
-                </FormSection>
-              )}
-
-              {canUpdate && <form onSubmit={saveServiceSettings} className="form-section grid gap-2.5">
-                <span className="text-xs font-semibold text-foreground">ویرایش تنظیمات سرویس مشتری</span>
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  <input
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="گذرواژهٔ جدید (اختیاری، ۵ تا ۱۲ نویسه)"
-                    dir="ltr"
-                    minLength={5}
-                    maxLength={12}
-                    className="py-1.5 text-xs"
-                  />
-                  <input
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="یادداشت سرویس (اختیاری)"
-                    maxLength={500}
-                    className="py-1.5 text-xs"
-                  />
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <label
-                    className="check-tile min-h-10 py-1.5 text-xs text-foreground"
-                    data-checked={childProtection ? "true" : "false"}
+                <CopyValueField
+                  label="نشانی اشتراک"
+                  value={cx.subscription_link}
+                />
+              </>
+            ) : (
+              <p className="m-0 rounded-control border border-dashed border-border-strong bg-surface-tertiary p-5 text-center text-xs text-muted">
+                لینک اتصال از سرور مرکزی ارائه نشده است.
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="grid gap-3 text-[13px]">
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <div className="flex items-center justify-between rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                <span className="text-muted">نام کاربری سرویس</span>
+                <strong className="text-foreground" dir="ltr">{cx.username}</strong>
+              </div>
+              <div className="flex items-center justify-between rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                <span className="text-muted">وضعیت سرویس</span>
+                <span className={`badge ${cx.is_expired ? "suspended" : cx.is_active ? "active" : "inactive"}`}>
+                  {cx.is_expired ? "منقضی" : cx.is_active ? "فعال" : "غیرفعال"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between rounded-control border border-dashed border-border-strong bg-surface-tertiary px-3 py-2 text-xs">
+                <span className="inline-flex items-center gap-1 text-muted">
+                  <Lock size={12} aria-hidden="true" /> وضعیت آنلاین/آفلاین
+                </span>
+                <span className="text-muted">در سرور مرکزی ارائه نشده</span>
+              </div>
+              <div className="flex items-center justify-between rounded-control border border-dashed border-border-strong bg-surface-tertiary px-3 py-2 text-xs">
+                <span className="inline-flex items-center gap-1 text-muted">
+                  <Lock size={12} aria-hidden="true" /> آخرین زمان اتصال
+                </span>
+                <span className="text-muted">در سرور مرکزی ارائه نشده</span>
+              </div>
+            </div>
+
+            {plan && (
+              <div className="grid gap-2 rounded-control border border-border bg-surface-tertiary px-3.5 py-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted">طرح فعال ({digits(cx.count_of_devices)} دستگاه)</span>
+                  <strong className="text-foreground">{plan.title}</strong>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center text-xs tabular-nums">
+                  <div className="rounded border border-border bg-surface px-2 py-1.5">
+                    <span className="block text-[11px] text-muted">مصرف‌شده</span>
+                    <strong className="text-foreground">{digits(Number(used.toFixed(2)))} گیگ</strong>
+                  </div>
+                  <div className="rounded border border-border bg-surface px-2 py-1.5">
+                    <span className="block text-[11px] text-muted">حجم کل</span>
+                    <strong className="text-foreground">
+                      {quota === null ? "نامحدود" : `${digits(quota)} گیگ`}
+                    </strong>
+                  </div>
+                  <div className="rounded border border-border bg-surface px-2 py-1.5">
+                    <span className="block text-[11px] text-muted">باقیمانده</span>
+                    <strong className="text-success">
+                      {remaining === "Unlimited"
+                        ? "نامحدود"
+                        : remaining !== null
+                          ? `${digits(Number(remaining))} گیگ`
+                          : "ناموجود"}
+                    </strong>
+                  </div>
+                </div>
+                {quota !== null && (
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-secondary">
+                    <div className="h-full rounded-full bg-accent-ink" style={{ width: `${pct}%` }} />
+                  </div>
+                )}
+                <div className="flex flex-wrap justify-between gap-2 text-[11.5px] text-muted tabular-nums">
+                  <span>شروع: {plan.activated_at ? new Date(plan.activated_at).toLocaleDateString("fa-IR") : "نامشخص"}</span>
+                  <span>انقضا: {cx.expire_date ? new Date(cx.expire_date).toLocaleDateString("fa-IR") : "نامشخص"}</span>
+                </div>
+              </div>
+            )}
+
+            {(canUpdate || canRenew) && (
+              <>
+                {(canUpdate || canExtend) && (
+                  <FormSection
+                    title="کنترل وضعیت و تمدید زمانی"
+                    description="فعال‌سازی یا توقف لحظه‌ای سرویس و افزودن روزهای اعتبار"
                   >
-                    <span className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={childProtection}
-                        onChange={(e) => setChildProtection(e.target.checked)}
-                      />
-                      <span className="font-medium">حالت محافظت کودک</span>
-                    </span>
-                  </label>
-                  <button className="secondary px-3 py-1.5 text-xs" type="submit" disabled={busy}>
-                    ذخیرهٔ تنظیمات سرویس
-                  </button>
-                </div>
-              </form>}
-            </>
-          )}
-        </div>
-      )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canUpdate && (
+                        <MotionButton
+                          type="button"
+                          className={cx.is_active ? "danger px-3 py-1.5 text-xs" : "primary px-3 py-1.5 text-xs"}
+                          disabled={busy}
+                          onClick={() => toggleActive(!cx.is_active)}
+                        >
+                          {cx.is_active ? "غیرفعال‌سازی موقت" : "فعال‌سازی اشتراک"}
+                        </MotionButton>
+                      )}
+                      {canExtend && plan?.id && (
+                        <div className="flex items-center gap-1.5">
+                          <div className="input-shell min-h-9 w-28 px-2">
+                            <input
+                              value={extendDays}
+                              onChange={(e) => setExtendDays(e.target.value)}
+                              dir="ltr"
+                              inputMode="numeric"
+                              aria-label="تعداد روز تمدید"
+                              className="min-h-8 text-center text-xs"
+                            />
+                            <span className="input-adornment text-[11px]">روز</span>
+                          </div>
+                          <MotionButton
+                            type="button"
+                            className="secondary px-3 py-1.5 text-xs"
+                            disabled={busy}
+                            onClick={() => extendPlan(plan.id)}
+                          >
+                            تمدید روز
+                          </MotionButton>
+                        </div>
+                      )}
+                    </div>
+                  </FormSection>
+                )}
 
-      <footer className="mt-5 flex justify-end border-t border-border pt-4">
-        <button
-          className="secondary"
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            if (!busy) close();
-          }}
-        >
-          بستن
-        </button>
-      </footer>
-    </Modal>
+                {canRenew && plans.length > 0 && (
+                  <FormSection
+                    title="تمدید یا تغییر با خرید طرح جدید"
+                    description={
+                      admin
+                        ? "کسر از اعتبار پنل اصلی و اعمال فوری روی اشتراک"
+                        : "کسر هزینهٔ همکاری از کیف پول و اعمال فوری روی اشتراک"
+                    }
+                  >
+                    {admin ? (
+                      <div className="mb-2 rounded-control border border-accent-border bg-accent-soft px-3 py-2 text-xs font-medium text-accent-ink">
+                        فروش مستقیم مدیر (کسر از اعتبار پنل اصلی)
+                      </div>
+                    ) : (
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface px-3 py-2 text-xs">
+                        <span className="text-muted">موجودی کیف پول شما:</span>
+                        {walletAvailable === null ? (
+                          <span className="text-muted">موجودی: دسترسی مشاهده غیرفعال است</span>
+                        ) : (
+                          <strong className="font-semibold text-foreground tabular-nums">
+                            {digits(walletAvailable)} تومان
+                          </strong>
+                        )}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <AnimatedSelect
+                        name="renew_plan_select"
+                        label="طرح تمدید"
+                        value={renewPlanId}
+                        onChange={(next) => {
+                          if (next !== renewPlanId) {
+                            setRenewPlanId(next);
+                            setRenewKey(newIdempotencyKey());
+                          }
+                        }}
+                        options={plans.map((p) => ({
+                          value: p.id,
+                          label: `${p.title} (${digits(p.reseller_price_toman ?? p.sell_price)} تومان)`,
+                        }))}
+                        className="min-w-[220px] flex-1"
+                      />
+                      <MotionButton
+                        type="button"
+                        className="primary px-3 py-1.5 text-xs"
+                        disabled={busy || renewInsufficient}
+                        onClick={renewWithPlan}
+                      >
+                        {busy
+                          ? "در حال ثبت…"
+                          : admin
+                            ? "ثبت تمدید مستقیم"
+                            : "ثبت و پرداخت از کیف پول"}
+                      </MotionButton>
+                    </div>
+                    {selectedRenewPlan && !admin && (
+                      <span className="mt-1.5 inline-block text-[11.5px] text-muted tabular-nums">
+                        هزینهٔ کیف پول: {digits(renewCost)} تومان · سود شما:{" "}
+                        <strong className={renewProfit >= 0 ? "text-success" : "text-danger"}>
+                          {digits(renewProfit)} تومان
+                        </strong>
+                      </span>
+                    )}
+                    {renewInsufficient && (
+                      <StatusBanner tone="error" className="mt-2 py-2 text-xs">
+                        موجودی کیف پول برای خرید این طرح کافی نیست.
+                      </StatusBanner>
+                    )}
+                  </FormSection>
+                )}
+
+                {canUpdate && (
+                  <form onSubmit={saveServiceSettings} className="form-section grid gap-3">
+                    <span className="text-xs font-semibold text-foreground">
+                      ویرایش تنظیمات سرویس مشتری
+                    </span>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <Field label="گذرواژهٔ جدید سرویس (اختیاری)">
+                        <input
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          placeholder="۵ تا ۱۲ نویسه"
+                          dir="ltr"
+                          minLength={5}
+                          maxLength={12}
+                          className="py-1.5 text-xs"
+                        />
+                      </Field>
+                      <Field label="یادداشت سرویس">
+                        <textarea
+                          value={notes}
+                          onChange={(e) => setNotes(e.target.value)}
+                          placeholder="یادداشت داخلی سرویس (اختیاری)"
+                          maxLength={500}
+                          rows={2}
+                          className="min-h-10 resize-y py-1.5 text-xs"
+                        />
+                      </Field>
+                    </div>
+                    <ToggleSwitch
+                      label="محافظت کودک"
+                      description="فیلتر محتوای بزرگسال روی این اکانت سرویس"
+                      checked={childProtection}
+                      disabled={busy}
+                      onChange={setChildProtection}
+                    />
+                    <div className="flex justify-end">
+                      <button className="secondary px-3 py-1.5 text-xs" type="submit" disabled={busy}>
+                        ذخیرهٔ تنظیمات سرویس
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {canUpdate && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-danger/30 bg-danger-soft/40 px-3.5 py-3 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <strong className="block text-foreground">حذف اکانت از سرور مرکزی</strong>
+                      <span className="text-[11.5px] text-muted">
+                        اکانت سرویس به‌طور کامل از سرور مرکزی حذف می‌شود؛ پروندهٔ مشتری در نکسورا باقی می‌ماند.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="danger min-h-9 shrink-0 px-3 py-1.5 text-xs"
+                      disabled={busy}
+                      onClick={() => {
+                        setDeleteError("");
+                        setConfirmDeleteClient(true);
+                      }}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      حذف کامل اکانت از سرور مرکزی
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        <footer className="mt-5 flex justify-end border-t border-border pt-4">
+          <button
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              if (!busy) close();
+            }}
+          >
+            بستن
+          </button>
+        </footer>
+      </Modal>
+
+      <AnimatePresence initial={false}>
+        {deletingPlan && (
+          <ConfirmDialog
+            title="لغو / حذف پلن سرویس"
+            description={`طرح «${deletingPlan.title}» از اکانت مشتری «${customer.name}» حذف شود؟`}
+            details="در صورت واجد شرایط بودن طبق قوانین سرور مرکزی، پیام بازگشت وجه پس از حذف نمایش داده می‌شود."
+            confirmLabel="تأیید حذف پلن"
+            busyLabel="در حال حذف…"
+            busy={busy}
+            error={deleteError}
+            onConfirm={deletePlan}
+            onClose={() => {
+              if (!busy) {
+                setDeletingPlan(null);
+                setDeleteError("");
+              }
+            }}
+          />
+        )}
+        {confirmDeleteClient && (
+          <ConfirmDialog
+            title="حذف کامل اکانت از سرور مرکزی"
+            description={`اکانت سرویس «${cx?.username || customer.name}» برای همیشه از سرور مرکزی حذف شود؟`}
+            details="این عملیات غیرقابل بازگشت است و اتصال مشتری در نکسورا قطع می‌شود. در صورت وجود بازگشت وجه، پیام رسمی سرور مرکزی نمایش داده خواهد شد."
+            confirmLabel="حذف کامل اکانت"
+            busyLabel="در حال حذف…"
+            busy={busy}
+            error={deleteError}
+            onConfirm={deleteClient}
+            onClose={() => {
+              if (!busy) {
+                setConfirmDeleteClient(false);
+                setDeleteError("");
+              }
+            }}
+          />
+        )}
+      </AnimatePresence>
+    </>
   );
 }
 
@@ -1917,11 +2345,13 @@ type QuickRenewProvision = {
 
 function QuickRenewModal({
   customer,
+  admin = false,
   onRenewed,
   completed,
   close,
 }: {
   customer: Customer;
+  admin?: boolean;
   onRenewed?: () => void;
   completed: (msg: string) => void;
   close: () => void;
@@ -1929,6 +2359,8 @@ function QuickRenewModal({
   const [plans, setPlans] = useState<ConnectixPlan[]>([]);
   const [walletAvailable, setWalletAvailable] = useState<number | null>(null);
   const [connectixReason, setConnectixReason] = useState("");
+  const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinnedPlanIds);
+  const [planQuery, setPlanQuery] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const [loading, setLoading] = useState(true);
@@ -1955,15 +2387,34 @@ function QuickRenewModal({
     setLoading(true);
     setError("");
     setConnectixReason("");
-    api<{ data: DashboardData }>("/dashboard?days=30", "GET", undefined, controller.signal)
-      .then((res) => {
-        const enabled = res.data.connectix.enabled_plans ?? [];
+    const request = admin
+      ? api<{ data: { plans?: PlanPolicyRow[] }; meta?: { available?: boolean } }>(
+          "/admin/plans",
+          "GET",
+          undefined,
+          controller.signal,
+        ).then((res) => ({
+          enabled: mapAdminPlans(res.data?.plans ?? []),
+          reason: res.meta?.available ? "" : "not_configured",
+          wallet: null as number | null,
+        }))
+      : api<{ data: DashboardData }>(
+          "/dashboard?days=30",
+          "GET",
+          undefined,
+          controller.signal,
+        ).then((res) => ({
+          enabled: res.data.connectix.enabled_plans ?? [],
+          reason: res.data.connectix.reason ?? "",
+          wallet: res.data.wallet?.available ?? null,
+        }));
+
+    request
+      .then(({ enabled, reason, wallet }) => {
+        if (controller.signal.aborted) return;
         setPlans(enabled);
-        setConnectixReason(res.data.connectix.reason ?? "");
-        setWalletAvailable(res.data.wallet?.available ?? null);
-        setSelectedId((prev) =>
-          prev && enabled.some((p) => p.id === prev) ? prev : (enabled[0]?.id ?? ""),
-        );
+        setConnectixReason(reason);
+        setWalletAvailable(wallet);
       })
       .catch((err) => {
         if (err.name !== "AbortError") {
@@ -1977,13 +2428,47 @@ function QuickRenewModal({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [revision]);
+  }, [admin, revision]);
+
+  const sortedPlans = useMemo(() => {
+    const pinnedSet = new Set(pinnedIds);
+    return [...plans].sort((a, b) => {
+      const aPinned = pinnedSet.has(a.id) ? 0 : 1;
+      const bPinned = pinnedSet.has(b.id) ? 0 : 1;
+      return aPinned - bPinned;
+    });
+  }, [plans, pinnedIds]);
+
+  const filteredPlans = useMemo(() => {
+    const q = planQuery.trim().toLowerCase();
+    if (!q) return sortedPlans;
+    return sortedPlans.filter(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        (p.category_name ?? "").toLowerCase().includes(q) ||
+        (p.full_period_text ?? "").toLowerCase().includes(q),
+    );
+  }, [sortedPlans, planQuery]);
+
+  useEffect(() => {
+    if (filteredPlans.length && (!selectedId || !filteredPlans.some((p) => p.id === selectedId))) {
+      setSelectedId(filteredPlans[0].id);
+    }
+  }, [filteredPlans, selectedId]);
+
+  function togglePinPlan(id: string) {
+    setPinnedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [id, ...prev];
+      savePinnedPlanIds(next);
+      return next;
+    });
+  }
 
   const selectedPlan = plans.find((p) => p.id === selectedId);
   const cost = selectedPlan?.reseller_price_toman ?? selectedPlan?.sell_price ?? 0;
   const retail = selectedPlan?.retail_price_toman ?? cost;
   const profit = retail - cost;
-  const insufficientBalance = walletAvailable !== null && cost > walletAvailable;
+  const insufficientBalance = !admin && walletAvailable !== null && cost > walletAvailable;
 
   async function confirmRenew() {
     if (busy || !selectedId) return;
@@ -1995,7 +2480,7 @@ function QuickRenewModal({
           order: { status: string; plan_title: string };
           provisioning?: QuickRenewProvision;
         };
-      }>("/orders", "POST", {
+      }>(admin ? "/admin/orders" : "/orders", "POST", {
         operation: "add_plan",
         customer_id: customer.id,
         plan_id: selectedId,
@@ -2170,7 +2655,9 @@ function QuickRenewModal({
             ) : null}
           </span>
           <span className="text-muted tabular-nums">
-            {walletAvailable === null ? (
+            {admin ? (
+              <strong className="text-accent-ink">کسر از اعتبار پنل اصلی</strong>
+            ) : walletAvailable === null ? (
               "موجودی: دسترسی مشاهده غیرفعال است"
             ) : (
               <>
@@ -2219,56 +2706,109 @@ function QuickRenewModal({
             </StatusBanner>
           )
         ) : (
-          <div className="grid max-h-[42dvh] gap-2 overflow-auto pe-1" role="radiogroup" aria-label="انتخاب طرح تمدید">
-            {plans.map((plan) => {
-              const pCost = plan.reseller_price_toman ?? plan.sell_price;
-              const pRetail = plan.retail_price_toman ?? pCost;
-              const pProfit = pRetail - pCost;
-              const active = plan.id === selectedId;
-              const affordable = walletAvailable === null || pCost <= walletAvailable;
-              return (
-                <button
-                  key={plan.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  onClick={() => {
-                    if (plan.id !== selectedId) {
-                      setSelectedId(plan.id);
-                      setIdempotencyKey(newIdempotencyKey());
-                    }
-                  }}
-                  className={`flex w-full items-center justify-between gap-3 rounded-control border px-3.5 py-3 text-start transition-colors ${
-                    active
-                      ? "border-accent bg-accent-soft/70"
-                      : "border-border bg-surface hover:border-border-strong hover:bg-surface-secondary"
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <strong className="block truncate text-[13.5px] font-semibold text-foreground">
-                      {plan.title}
-                    </strong>
-                    <span className="mt-0.5 block text-[11.5px] text-muted tabular-nums">
-                      {plan.full_period_text || "دورهٔ استاندارد"}
-                      {plan.count_of_devices ? ` · ${digits(plan.count_of_devices)} دستگاه` : ""}
-                      {plan.traffic_amount === null || plan.traffic_amount === "Unlimited"
-                        ? " · نامحدود"
-                        : plan.traffic_amount
-                          ? ` · ${digits(Number(plan.traffic_amount))} گیگ`
-                          : ""}
-                    </span>
-                  </div>
-                  <div className="shrink-0 text-end tabular-nums">
-                    <strong className={`block text-[13px] font-bold ${affordable ? "text-foreground" : "text-danger"}`}>
-                      {digits(pCost)} تومان
-                    </strong>
-                    <span className={`block text-[11px] ${pProfit >= 0 ? "text-success" : "text-danger"}`}>
-                      سود: {digits(pProfit)}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
+          <div className="grid gap-2.5">
+            {plans.length > 3 && (
+              <div className="input-shell min-h-9">
+                <span className="input-adornment" aria-hidden="true">
+                  <Search size={14} className="text-muted" />
+                </span>
+                <input
+                  type="search"
+                  value={planQuery}
+                  onChange={(e) => setPlanQuery(e.target.value)}
+                  placeholder="جست‌وجوی طرح تمدید…"
+                  aria-label="جست‌وجوی طرح تمدید"
+                  className="text-xs"
+                />
+                {planQuery && (
+                  <button
+                    type="button"
+                    className="input-icon-btn"
+                    aria-label="پاک‌کردن جست‌وجوی طرح"
+                    onClick={() => setPlanQuery("")}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {filteredPlans.length === 0 ? (
+              <p className="m-0 rounded-control border border-dashed border-border-strong bg-surface-tertiary p-4 text-center text-xs text-muted">
+                طرحی با عبارت «{planQuery}» پیدا نشد.
+              </p>
+            ) : (
+              <div className="grid max-h-[42dvh] gap-2 overflow-auto pe-1" role="radiogroup" aria-label="انتخاب طرح تمدید">
+                {filteredPlans.map((plan) => {
+                  const pCost = plan.reseller_price_toman ?? plan.sell_price;
+                  const pRetail = plan.retail_price_toman ?? pCost;
+                  const pProfit = pRetail - pCost;
+                  const active = plan.id === selectedId;
+                  const isPinned = pinnedIds.includes(plan.id);
+                  const affordable = admin || walletAvailable === null || pCost <= walletAvailable;
+                  return (
+                    <div
+                      key={plan.id}
+                      className={`flex items-stretch gap-1 rounded-control border transition-colors ${
+                        active
+                          ? "border-accent bg-accent-soft/70"
+                          : "border-border bg-surface hover:border-border-strong hover:bg-surface-secondary"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => {
+                          if (plan.id !== selectedId) {
+                            setSelectedId(plan.id);
+                            setIdempotencyKey(newIdempotencyKey());
+                          }
+                        }}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-control border-0 bg-transparent px-3.5 py-2.5 text-start"
+                      >
+                        <div className="min-w-0">
+                          <strong className="block truncate text-[13.5px] font-semibold text-foreground">
+                            {plan.title}
+                          </strong>
+                          <span className="mt-0.5 block text-[11.5px] text-muted tabular-nums">
+                            {plan.full_period_text || "دورهٔ استاندارد"}
+                            {plan.count_of_devices ? ` · ${digits(plan.count_of_devices)} دستگاه` : ""}
+                            {plan.traffic_amount === null || plan.traffic_amount === "Unlimited"
+                              ? " · نامحدود"
+                              : plan.traffic_amount
+                                ? ` · ${digits(Number(plan.traffic_amount))} گیگ`
+                                : ""}
+                          </span>
+                        </div>
+                        <div className="shrink-0 text-end tabular-nums">
+                          <strong className={`block text-[13px] font-bold ${affordable ? "text-foreground" : "text-danger"}`}>
+                            {digits(pCost)} تومان
+                          </strong>
+                          {!admin && (
+                            <span className={`block text-[11px] ${pProfit >= 0 ? "text-success" : "text-danger"}`}>
+                              سود: {digits(pProfit)}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={isPinned}
+                        aria-label={isPinned ? `حذف سنجاق ${plan.title}` : `سنجاق کردن ${plan.title}`}
+                        title={isPinned ? "حذف از علاقه‌مندی‌ها" : "سنجاق به بالای فهرست"}
+                        onClick={() => togglePinPlan(plan.id)}
+                        className={`inline-flex min-h-0 shrink-0 items-center justify-center rounded-e-control border-0 border-s border-border/60 bg-transparent px-2.5 transition-colors hover:bg-surface-tertiary ${
+                          isPinned ? "text-amber-500" : "text-muted hover:text-foreground"
+                        }`}
+                      >
+                        <Star size={14} className={isPinned ? "fill-current" : ""} aria-hidden="true" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -2287,13 +2827,17 @@ function QuickRenewModal({
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
           <span className="text-xs text-muted tabular-nums">
             {selectedPlan ? (
-              <>
-                کسر از کیف پول: {digits(cost)} تومان (سود{" "}
-                <span className={profit >= 0 ? "text-success" : "text-danger"}>
-                  {digits(profit)}
-                </span>
-                )
-              </>
+              admin ? (
+                <>کسر از اعتبار پنل اصلی: {digits(cost)} تومان</>
+              ) : (
+                <>
+                  کسر از کیف پول: {digits(cost)} تومان (سود{" "}
+                  <span className={profit >= 0 ? "text-success" : "text-danger"}>
+                    {digits(profit)}
+                  </span>
+                  )
+                </>
+              )
             ) : (
               ""
             )}
@@ -2302,7 +2846,7 @@ function QuickRenewModal({
             <button
               type="button"
               className="primary text-xs"
-              disabled={busy || loading || !selectedPlan || insufficientBalance}
+              disabled={busy || loading || !selectedPlan || !filteredPlans.length || insufficientBalance}
               onClick={confirmRenew}
             >
               {busy ? "در حال تمدید…" : "تأیید و تمدید اشتراک"}

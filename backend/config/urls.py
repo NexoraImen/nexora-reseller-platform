@@ -27,7 +27,31 @@ urlpatterns = [
     path("api/v1/admin/customers", views.AdminCustomers.as_view()),
     path("api/v1/admin/customers/<uuid:pk>", views.AdminCustomerDetail.as_view()),
     path("api/v1/admin/customers/<uuid:pk>/overview", views.AdminCustomerOverview.as_view()),
+    path(
+        "api/v1/admin/customers/<uuid:pk>/connectix/toggle-active",
+        views.AdminCustomerConnectixToggle.as_view(),
+    ),
+    path(
+        "api/v1/admin/customers/<uuid:pk>/connectix/extend",
+        views.AdminCustomerConnectixExtend.as_view(),
+    ),
+    path(
+        "api/v1/admin/customers/<uuid:pk>/connectix/update",
+        views.AdminCustomerConnectixUpdate.as_view(),
+    ),
+    path(
+        "api/v1/admin/customers/<uuid:pk>/connectix/delete-plan",
+        views.AdminCustomerConnectixDeletePlan.as_view(),
+    ),
+    path(
+        "api/v1/admin/customers/<uuid:pk>/connectix/delete",
+        views.AdminCustomerConnectixDelete.as_view(),
+    ),
+    path("api/v1/admin/resellers/<uuid:pk>/bot", views.AdminResellerBot.as_view()),
     path("api/v1/admin/resellers/<uuid:pk>/bot/status", views.AdminBotStatus.as_view()),
+    path("api/v1/admin/direct-bot", views.AdminDirectBot.as_view()),
+    path("api/v1/admin/direct-bot/pairing-code", views.AdminDirectBotPairingCode.as_view()),
+    path("api/v1/admin/direct-bot/test", views.AdminDirectBotTest.as_view()),
     path("api/v1/admin/wallets", views.AdminWallets.as_view()),
     path("api/v1/admin/bots", views.AdminBots.as_view()),
     path("api/v1/admin/connectix/clients", views.AdminConnectixClients.as_view()),
@@ -39,10 +63,26 @@ urlpatterns = [
     path("api/v1/admin/system/status", system_ops.AdminSystemStatus.as_view()),
     path("api/v1/admin/system/backup-export", system_ops.AdminSystemBackupExport.as_view()),
     path(
+        "api/v1/admin/connectix/plans/reorder",
+        system_ops.AdminUpstreamPlanReorder.as_view(),
+    ),
+    path(
         "api/v1/admin/connectix/plans/<str:plan_id>/visibility",
         system_ops.AdminUpstreamPlanVisibility.as_view(),
     ),
+    path(
+        "api/v1/admin/connectix/plans/<str:plan_id>/update",
+        system_ops.AdminUpstreamPlanUpdate.as_view(),
+    ),
+    path(
+        "api/v1/admin/connectix/plans/<str:plan_id>/delete",
+        system_ops.AdminUpstreamPlanDelete.as_view(),
+    ),
     path("api/v1/admin/connectix/coupons", system_ops.AdminConnectixCoupons.as_view()),
+    path(
+        "api/v1/admin/connectix/coupons/<str:coupon_id>/update",
+        system_ops.AdminConnectixCouponUpdate.as_view(),
+    ),
     path(
         "api/v1/admin/connectix/coupons/<str:coupon_id>/status",
         system_ops.AdminConnectixCouponStatus.as_view(),
@@ -67,6 +107,8 @@ urlpatterns = [
     path("api/v1/customers/<uuid:pk>/connectix/toggle-active", views.CustomerConnectixToggle.as_view()),
     path("api/v1/customers/<uuid:pk>/connectix/extend", views.CustomerConnectixExtend.as_view()),
     path("api/v1/customers/<uuid:pk>/connectix/update", views.CustomerConnectixUpdate.as_view()),
+    path("api/v1/customers/<uuid:pk>/connectix/delete-plan", views.CustomerConnectixDeletePlan.as_view()),
+    path("api/v1/customers/<uuid:pk>/connectix/delete", views.CustomerConnectixDelete.as_view()),
     path("api/v1/customers/<uuid:pk>/archive", views.Archive.as_view()),
     path("api/v1/schema", SpectacularAPIView.as_view()),
 ]

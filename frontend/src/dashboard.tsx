@@ -704,7 +704,7 @@ export function Overview({
           index={2}
           label="موجودی بالادستی (تومان)"
           value={Math.round(data.connectix.balance.wallet_balance)}
-          note={`اعتبار باقیمانده: ${toman(data.connectix.balance.available_credit)}`}
+          note={`اعتبار باقیمانده: ${toman(data.connectix.balance.available_credit ?? 0)}`}
           icon={<Wallet size={17} aria-hidden="true" />}
         />
       ) : admin && data.wallet ? (
@@ -909,6 +909,41 @@ export function Overview({
           </span>
         </StatusBanner>
       )}
+
+      {admin &&
+        data?.connectix.balance &&
+        (data.connectix.balance.is_blocked_by_unpaid_invoice ||
+          (data.connectix.balance.unpaid_invoices_amount ?? 0) > 0) && (
+          <StatusBanner
+            tone={data.connectix.balance.is_blocked_by_unpaid_invoice ? "error" : "warning"}
+            className="mt-4 text-xs"
+            action={
+              <button
+                type="button"
+                className="secondary min-h-8 px-3 py-1 text-xs"
+                onClick={() => navigate("system")}
+              >
+                بررسی صورتحساب
+              </button>
+            }
+          >
+            {data.connectix.balance.is_blocked_by_unpaid_invoice ? (
+              <span>
+                <strong>خرید از سرور مرکزی مسدود شده است:</strong> به دلیل فاکتور پرداخت‌نشده
+                {(data.connectix.balance.unpaid_invoices_amount ?? 0) > 0
+                  ? ` (${toman(data.connectix.balance.unpaid_invoices_amount ?? 0)})`
+                  : ""}
+                ، صدور اشتراک جدید تا زمان تسویه در پنل بالادستی متوقف است.
+              </span>
+            ) : (
+              <span>
+                <strong>فاکتور پرداخت‌نشده در سرور مرکزی:</strong> مبلغ{" "}
+                {toman(data.connectix.balance.unpaid_invoices_amount ?? 0)} فاکتور تسویه‌نشده ثبت
+                شده است؛ پیش از مسدودشدن خریدها نسبت به تسویه اقدام کنید.
+              </span>
+            )}
+          </StatusBanner>
+        )}
 
       <div
         className="stats my-5 grid grid-cols-2 gap-3 sm:gap-4 min-[1200px]:grid-cols-4"
