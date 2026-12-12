@@ -74,6 +74,7 @@ class ResellerInput(StrictSerializer):
     low_balance_threshold_toman = serializers.IntegerField(
         min_value=0, max_value=10_000_000_000, required=False
     )
+    subscription_brand = serializers.CharField(max_length=64, required=False, allow_blank=True)
     expected_version = serializers.IntegerField(min_value=1, required=False, write_only=True)
 
     def validate(self, attrs):
@@ -101,9 +102,14 @@ class ResellerOutput(serializers.ModelSerializer):
             "permissions",
             "max_customers",
             "low_balance_threshold_toman",
+            "subscription_brand",
             "version",
             "created_at",
         ]
+
+
+class SubscriptionBrandingInput(StrictSerializer):
+    subscription_brand = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
 
 
 class LoginInput(StrictSerializer):

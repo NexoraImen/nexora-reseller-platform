@@ -2,6 +2,7 @@ from datetime import datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.contrib.auth import login, logout
 from django.db.models import Count, Prefetch, Q, Sum
 from django.db.models.functions import TruncDate
@@ -14,14 +15,14 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import serializers
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import connectix as cx
-from . import services
+from . import services, sub_proxy
 from . import telegram as tg
 from .models import (
     AuditLog,
@@ -64,6 +65,7 @@ from .serializers import (
     ResellerInput,
     ResellerOutput,
     ResellerRetailPriceBatchInput,
+    SubscriptionBrandingInput,
     VersionInput,
     WalletAdjustmentInput,
     WalletJournalOutput,
@@ -774,8 +776,17 @@ class CustomerConnectixDelete(APIView):
             raise ValidationError({"service": result.get("message") or "حذف اکانت سرویس انجام نشد."})
         customer.connectix_client_id = None
         customer.connectix_username = ""
+        customer.upstream_subscription_url = ""
         customer.version += 1
-        customer.save(update_fields=["connectix_client_id", "connectix_username", "version", "updated_at"])
+        customer.save(
+            update_fields=[
+                "connectix_client_id",
+                "connectix_username",
+                "upstream_subscription_url",
+                "version",
+                "updated_at",
+            ]
+        )
         services.audit(
             request.user,
             tenant,
@@ -830,8 +841,13 @@ def _build_order_response(order, upstream_data, replayed: bool) -> Response:
                         hydrated.customer.save(
                             using="control", update_fields=["connectix_username", "updated_at"]
                         )
-                sub_link = str(live.get("subscription_link") or "").strip()
-                if sub_link:
+                raw_sub_link = str(live.get("subscription_link") or "").strip()
+                if raw_sub_link:
+                    sub_link = (
+                        sub_proxy.resolve_public_subscription_link(hydrated.customer, raw_sub_link)
+                        if hydrated.customer
+                        else raw_sub_link
+                    )
                     prov["subscription_link"] = sub_link
                     prov["qr_svg_data_uri"] = tg.build_qr_svg_data_uri(sub_link)
                 if live.get("expire_date"):
@@ -1201,10 +1217,17 @@ class AdminCustomerConnectixDelete(APIView):
             raise ValidationError({"service": result.get("message") or "حذف اکانت سرویس انجام نشد."})
         customer.connectix_client_id = None
         customer.connectix_username = ""
+        customer.upstream_subscription_url = ""
         customer.version += 1
         customer.save(
             using="control",
-            update_fields=["connectix_client_id", "connectix_username", "version", "updated_at"],
+            update_fields=[
+                "connectix_client_id",
+                "connectix_username",
+                "upstream_subscription_url",
+                "version",
+                "updated_at",
+            ],
         )
         services.audit(
             request.user,
@@ -1446,3 +1469,97 @@ def telegram_webhook(request, bot_id):
     payload = request.data if isinstance(request.data, dict) else {}
     code, body = services.process_telegram_webhook(bot_id, secret_header, payload)
     return Response(body, status=code)
+
+
+def _branding_payload(tenant: Reseller) -> dict[str, object]:
+    sub_domain = str(getattr(settings, "NEXORA_SUB_DOMAIN", "") or "").strip()
+    panel_domain = str(getattr(settings, "NEXORA_DOMAIN", "") or "").strip()
+    return {
+        "subscription_brand": tenant.subscription_brand,
+        "effective_brand": sub_proxy.effective_brand_for_reseller(tenant),
+        "subscription_domain": sub_domain or panel_domain,
+        "white_label_enabled": bool(sub_domain or panel_domain),
+    }
+
+
+def _resolve_branding_tenant(user) -> Reseller:
+    if user.is_superuser:
+        services.require_admin(user)
+        return services.get_or_create_admin_direct_reseller(user)
+    if not user.is_authenticated or not user.reseller_id:
+        raise PermissionDenied()
+    tenant = Reseller.objects.using("control").get(pk=user.reseller_id)
+    if tenant.status != Reseller.Status.ACTIVE:
+        raise PermissionDenied()
+    return tenant
+
+
+class SubscriptionBranding(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        tenant = _resolve_branding_tenant(request.user)
+        return Response({"data": _branding_payload(tenant)})
+
+    @extend_schema(request=SubscriptionBrandingInput, responses=OpenApiTypes.OBJECT)
+    def put(self, request):
+        tenant = _resolve_branding_tenant(request.user)
+        data = validated(SubscriptionBrandingInput, request)
+        tenant.subscription_brand = str(data.get("subscription_brand") or "").strip()[:64]
+        tenant.save(using="control", update_fields=["subscription_brand"])
+        services.audit(
+            request.user,
+            tenant,
+            "reseller.branding_updated",
+            fields=["subscription_brand"],
+            using="control",
+        )
+        return Response({"data": _branding_payload(tenant)})
+
+
+def _rotate_customer_subscription_link(customer: Customer) -> tuple[str, str]:
+    upstream_url = str(customer.upstream_subscription_url or "").strip()
+    if not upstream_url:
+        details = cx.show_client(str(customer.connectix_client_id))
+        upstream_url = str((details or {}).get("subscription_link") or "").strip()
+    token = sub_proxy.ensure_customer_subscription_token(customer, upstream_url=upstream_url, rotate=True)
+    base = sub_proxy.get_white_label_base_url()
+    sub_link = f"{base}/sub/{token}" if base else upstream_url
+    qr_svg = tg.build_qr_svg_data_uri(sub_link) if sub_link else ""
+    return sub_link, qr_svg
+
+
+class CustomerRotateSubLink(APIView):
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        tenant = services.require_permission(request.user, "subscriptions.manage")
+        customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        sub_link, qr_svg = _rotate_customer_subscription_link(customer)
+        services.audit(
+            request.user,
+            tenant,
+            "customer.sub_link_rotated",
+            customer=customer,
+            fields=["subscription_token"],
+        )
+        return Response({"data": {"subscription_link": sub_link, "qr_svg_data_uri": qr_svg}})
+
+
+class AdminCustomerRotateSubLink(APIView):
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        customer = Customer.objects.using("control").select_related("reseller").get(pk=pk)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        sub_link, qr_svg = _rotate_customer_subscription_link(customer)
+        services.audit(
+            request.user,
+            customer.reseller,
+            "customer.sub_link_rotated",
+            customer=customer,
+            fields=["subscription_token"],
+            using="control",
+        )
+        return Response({"data": {"subscription_link": sub_link, "qr_svg_data_uri": qr_svg}})

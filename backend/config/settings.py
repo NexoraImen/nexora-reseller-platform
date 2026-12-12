@@ -4,7 +4,16 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 DEBUG = os.environ.get("NEXORA_DEBUG") == "1"
-ALLOWED_HOSTS = os.environ.get("NEXORA_ALLOWED_HOSTS", "localhost,127.0.0.1,testserver").split(",")
+NEXORA_DOMAIN = os.environ.get("NEXORA_DOMAIN", "").strip().lower()
+NEXORA_SUB_DOMAIN = os.environ.get("NEXORA_SUB_DOMAIN", "").strip().lower()
+NEXORA_SUB_STRIP_TERMS = os.environ.get("NEXORA_SUB_STRIP_TERMS", "nexora,connectix").strip()
+ALLOWED_HOSTS = [
+    h.strip()
+    for h in os.environ.get("NEXORA_ALLOWED_HOSTS", "localhost,127.0.0.1,testserver").split(",")
+    if h.strip()
+]
+if NEXORA_SUB_DOMAIN and NEXORA_SUB_DOMAIN not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(NEXORA_SUB_DOMAIN)
 INSTALLED_APPS = [
     "django.contrib.auth",
     "django.contrib.contenttypes",

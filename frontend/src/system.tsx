@@ -8,6 +8,7 @@ import {
   CreditCard,
   Database,
   ExternalLink,
+  Globe,
   Pencil,
   Plus,
   RefreshCw,
@@ -17,7 +18,7 @@ import {
   Tag,
   Trash2,
 } from "lucide-react";
-import { api, digits, normalizeDigits } from "./api";
+import { api, digits, normalizeDigits, type SubscriptionBrandingInfo } from "./api";
 import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
 import { errorText, Field, Modal } from "./shared-ui";
@@ -65,6 +66,12 @@ type SystemStatusPayload = {
     base_url: string;
     spec_version: string;
     balance?: ConnectixBalanceInfo | null;
+  };
+  subscription?: {
+    domain: string;
+    custom_sub_domain: string;
+    white_label_enabled: boolean;
+    command_set_sub_domain: string;
   };
   commands: {
     update: string;
@@ -355,6 +362,9 @@ export default function SystemPage() {
   const [editingCoupon, setEditingCoupon] = useState<CouponItem | null>(null);
   const [deletingCoupon, setDeletingCoupon] = useState<CouponItem | null>(null);
   const [deleteError, setDeleteError] = useState("");
+  const [branding, setBranding] = useState<SubscriptionBrandingInfo | null>(null);
+  const [adminBrand, setAdminBrand] = useState("");
+  const [brandBusy, setBrandBusy] = useState(false);
   const loadControllerRef = useRef<AbortController | null>(null);
 
   // New coupon form
@@ -370,7 +380,7 @@ export default function SystemPage() {
     setLoading(true);
     setError("");
     try {
-      const [sysRes, plansRes, coupRes] = await Promise.all([
+      const [sysRes, plansRes, coupRes, brandRes] = await Promise.all([
         api<{ data: SystemStatusPayload }>(
           `/admin/system/status${forceRelease ? "?refresh=1" : ""}`,
           "GET",
@@ -389,12 +399,22 @@ export default function SystemPage() {
           undefined,
           controller.signal,
         ).catch(() => null),
+        api<{ data: SubscriptionBrandingInfo }>(
+          "/branding",
+          "GET",
+          undefined,
+          controller.signal,
+        ).catch(() => null),
       ]);
       if (controller.signal.aborted) return;
       setStatus(sysRes.data);
       setPlans(plansRes?.data?.plans ?? []);
       setCoupons(coupRes?.data ?? []);
       setCouponsAvailable(Boolean(coupRes?.meta?.available));
+      if (brandRes?.data) {
+        setBranding(brandRes.data);
+        setAdminBrand(brandRes.data.subscription_brand ?? "");
+      }
     } catch (err) {
       if ((err as Error)?.name !== "AbortError") {
         setError(errorText(err));
@@ -412,6 +432,26 @@ export default function SystemPage() {
       loadControllerRef.current?.abort();
     };
   }, [revision, loadAll]);
+
+  async function saveAdminBrand(event: FormEvent) {
+    event.preventDefault();
+    if (brandBusy) return;
+    setBrandBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", {
+        subscription_brand: adminBrand.trim(),
+      });
+      setBranding(res.data);
+      setAdminBrand(res.data.subscription_brand ?? "");
+      setNotice("برند V2Ray فروش مستقیم مدیر ذخیره شد.");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBrandBusy(false);
+    }
+  }
 
   async function downloadJsonBackup() {
     setExporting(true);
@@ -677,6 +717,79 @@ export default function SystemPage() {
             {status.connectix.balance && (
               <ConnectixBillingCard balance={status.connectix.balance} />
             )}
+
+            <section className="panel grid min-w-0 grid-cols-1 gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="m-0 flex items-center gap-2 text-base font-bold text-foreground">
+                    <Globe size={17} aria-hidden="true" />
+                    لینک اشتراک اختصاصی V2Ray (White-Label)
+                  </h2>
+                  <p className="mt-1 mb-0 text-xs text-muted">
+                    دامنهٔ فعال تحویل لینک اشتراک و نام برند فروش مستقیم مدیر در اپلیکیشن V2Ray
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex shrink-0 items-center rounded-full px-3 py-1 text-xs font-semibold ${
+                    status.subscription?.custom_sub_domain
+                      ? "bg-success-soft text-success"
+                      : "bg-accent-soft text-accent-ink"
+                  }`}
+                >
+                  {status.subscription?.custom_sub_domain
+                    ? "دامنهٔ خنثی فعال"
+                    : "فعال روی دامنهٔ پنل"}
+                </span>
+              </div>
+
+              <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0 rounded-control border border-border bg-surface-tertiary p-3.5">
+                  <span className="block text-xs text-muted">دامنهٔ فعال لینک اشتراک</span>
+                  <strong
+                    className="mt-1 block truncate font-mono text-sm font-bold text-foreground"
+                    dir="ltr"
+                  >
+                    {status.subscription?.domain ||
+                      branding?.subscription_domain ||
+                      (typeof window !== "undefined" ? window.location.host : "—")}
+                  </strong>
+                </div>
+
+                <form
+                  onSubmit={saveAdminBrand}
+                  className="grid min-w-0 grid-cols-1 gap-2 rounded-control border border-border bg-surface-tertiary p-3.5 [&_.field]:mb-0"
+                >
+                  <Field label="برند V2Ray فروش مستقیم مدیر">
+                    <div className="flex min-w-0 gap-2">
+                      <input
+                        value={adminBrand}
+                        onChange={(e) => setAdminBrand(e.target.value)}
+                        maxLength={64}
+                        placeholder="مثلاً Nexora VIP"
+                        className="min-w-0 flex-1"
+                      />
+                      <button
+                        type="submit"
+                        className="primary shrink-0 px-3 text-xs"
+                        disabled={brandBusy}
+                      >
+                        <Save size={14} aria-hidden="true" />
+                        {brandBusy ? "ذخیره…" : "ذخیره"}
+                      </button>
+                    </div>
+                  </Field>
+                </form>
+              </div>
+
+              <CopyValueField
+                label="تنظیم زیردامنهٔ خنثی روی سرور"
+                value={
+                  status.subscription?.command_set_sub_domain ||
+                  "sudo nexora-reseller sub-domain sub.yourdomain.com"
+                }
+                hint="با تنظیم یک زیردامنهٔ خنثی (رکورد A به IP سرور) و اجرای دستور بالا، نام دامنهٔ پنل مدیریت حتی داخل نشانی لینک اشتراک نیز دیده نخواهد شد."
+              />
+            </section>
 
             <section className="panel">
               <h2 className="m-0 mb-3 text-base font-bold text-foreground">خلاصهٔ داده‌های عملیاتی</h2>

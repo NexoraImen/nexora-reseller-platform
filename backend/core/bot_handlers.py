@@ -13,6 +13,7 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException
 
 from . import connectix as cx
+from . import sub_proxy
 from . import telegram as tg
 from .db import tenant_context
 from .models import (
@@ -341,9 +342,8 @@ def _handle_customer_interaction(
         )
         details = cx.show_client(str(cust.connectix_client_id)) if cust else None
         if cust and details and details.get("subscription_link"):
-            _send_qr_for_link(
-                raw_token, chat_id, details.get("username") or cust.name, details["subscription_link"]
-            )
+            public_link = sub_proxy.resolve_public_subscription_link(cust, details["subscription_link"])
+            _send_qr_for_link(raw_token, chat_id, details.get("username") or cust.name, public_link)
         else:
             _send_and_track(raw_token, bot, chat_id, "لینک اشتراک فعال برای حساب تلگرام شما یافت نشد.")
         return
@@ -730,12 +730,13 @@ def _handle_operator_interaction(
         if not details or not details.get("subscription_link"):
             _send_and_track(raw_token, bot, chat_id, "لینک اشتراک در حال حاضر از سرور مرکزی دریافت نشد.")
             return
+        public_link = sub_proxy.resolve_public_subscription_link(cust, details["subscription_link"])
         if action == "link":
             _send_and_track(
                 raw_token,
                 bot,
                 chat_id,
-                f"🔗 لینک اشتراک «{cust.name}»:\n{details['subscription_link']}",
+                f"🔗 لینک اشتراک «{cust.name}»:\n{public_link}",
                 markup={
                     "inline_keyboard": [[{"text": "بازگشت به مشتری", "callback_data": f"nx:cust:{cust.id}"}]]
                 },
@@ -745,7 +746,7 @@ def _handle_operator_interaction(
                 raw_token,
                 chat_id,
                 cust.name,
-                details["subscription_link"],
+                public_link,
                 markup={
                     "inline_keyboard": [[{"text": "بازگشت به مشتری", "callback_data": f"nx:cust:{cust.id}"}]]
                 },
@@ -953,7 +954,12 @@ def _handle_operator_interaction(
                 _send_and_track(raw_token, bot, chat_id, summary)
                 if order.connectix_client_id and (show_qr or show_link):
                     details = cx.show_client(str(order.connectix_client_id))
-                    sub_link = str((details or {}).get("subscription_link") or "").strip()
+                    raw_sub_link = str((details or {}).get("subscription_link") or "").strip()
+                    sub_link = (
+                        sub_proxy.resolve_public_subscription_link(order.customer, raw_sub_link)
+                        if (raw_sub_link and order.customer)
+                        else raw_sub_link
+                    )
                     if sub_link:
                         if show_qr:
                             _send_qr_for_link(raw_token, chat_id, cust_name, sub_link, include_link=show_link)

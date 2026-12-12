@@ -53,7 +53,7 @@ def read_installed_version() -> str:
             val = path.read_text(encoding="utf-8").strip()
             if val:
                 return val
-    return "0.4.2"
+    return "0.5.0"
 
 
 def _parse_semver(version_text: str) -> tuple[int, ...]:
@@ -142,6 +142,8 @@ class AdminSystemStatus(APIView):
         }
         configured = cx.is_configured()
         balance = cx.get_balance() if configured else None
+        sub_domain = str(getattr(settings, "NEXORA_SUB_DOMAIN", "") or "").strip()
+        panel_domain = str(getattr(settings, "NEXORA_DOMAIN", "") or "").strip()
 
         return Response(
             {
@@ -155,12 +157,19 @@ class AdminSystemStatus(APIView):
                         "spec_version": "1.2.0",
                         "balance": balance,
                     },
+                    "subscription": {
+                        "domain": sub_domain or panel_domain,
+                        "custom_sub_domain": sub_domain,
+                        "white_label_enabled": bool(sub_domain or panel_domain),
+                        "command_set_sub_domain": "sudo nexora-reseller sub-domain sub.yourdomain.com",
+                    },
                     "commands": {
                         "update": "sudo nexora-reseller update",
                         "backup": "sudo nexora-reseller backup",
                         "restore": "sudo nexora-reseller restore /var/backups/nexora-reseller-platform/<file>.dump",
                         "doctor": "sudo nexora-reseller doctor",
                         "token": "sudo nexora-reseller token",
+                        "sub_domain": "sudo nexora-reseller sub-domain sub.yourdomain.com",
                     },
                 }
             }

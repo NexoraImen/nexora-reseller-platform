@@ -79,8 +79,15 @@ export type Reseller = {
   permissions: string[];
   max_customers: number;
   low_balance_threshold_toman?: number;
+  subscription_brand?: string;
   version: number;
   created_at: string;
+};
+export type SubscriptionBrandingInfo = {
+  subscription_brand: string;
+  effective_brand: string;
+  subscription_domain: string;
+  white_label_enabled: boolean;
 };
 export type CustomerLiveService = {
   username: string;
@@ -486,6 +493,7 @@ export const auditLabels: Record<string, string> = {
   "customer.connectix_extended": "تمدید زمانی اشتراک",
   "customer.connectix_plan_deleted": "حذف پلن اشتراک",
   "customer.connectix_deleted": "حذف اکانت سرویس بالادستی",
+  "customer.sub_link_rotated": "تعویض لینک اشتراک اختصاصی",
   "upstream.plan_updated": "ویرایش طرح در سرور مرکزی",
   "upstream.plan_deleted": "حذف طرح از سرور مرکزی",
   "upstream.plans_reordered": "مرتب‌سازی طرح‌های سرور مرکزی",
@@ -501,6 +509,7 @@ export const auditLabels: Record<string, string> = {
   "subscription.resolved_succeeded": "تأیید دستی سفارش",
   "subscription.resolved_failed": "لغو و بازگشت رزرو سفارش",
   "reseller.plan_policies_updated": "تنظیم طرح‌ها و قیمت‌گذاری نماینده",
+  "reseller.branding_updated": "ویرایش برند سابسکریپشن V2Ray",
   "bot.configured": "پیکربندی ربات تلگرام",
   "bot.status_updated": "تغییر وضعیت ربات تلگرام",
   "system.backup_exported": "خروجی پشتیبان منطقی",

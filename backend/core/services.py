@@ -13,6 +13,7 @@ from django.utils.crypto import salted_hmac
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, Throttled, ValidationError
 
 from . import connectix as cx
+from . import sub_proxy
 from . import telegram as tg
 from .api import Conflict
 from .db import tenant_context
@@ -462,10 +463,17 @@ def unlink_connectix_customer(actor, customer_id, expected_version):
         tenant = Reseller.objects.using("control").get(pk=customer.reseller_id)
         customer.connectix_client_id = None
         customer.connectix_username = ""
+        customer.upstream_subscription_url = ""
         customer.version += 1
         customer.save(
             using="control",
-            update_fields=["connectix_client_id", "connectix_username", "version", "updated_at"],
+            update_fields=[
+                "connectix_client_id",
+                "connectix_username",
+                "upstream_subscription_url",
+                "version",
+                "updated_at",
+            ],
         )
         audit(
             actor,
@@ -1759,7 +1767,11 @@ def enrich_customer_service_details(customer: Customer, *, using="default"):
             details["plans"] = [
                 p for p in (_attach_remaining(item) for item in (details.get("plans") or [])) if p is not None
             ]
-            sub_link = details.get("subscription_link") or ""
+            raw_sub_link = str(details.get("subscription_link") or "").strip()
+            sub_link = (
+                sub_proxy.resolve_public_subscription_link(customer, raw_sub_link) if raw_sub_link else ""
+            )
+            details["subscription_link"] = sub_link
             details["qr_svg_data_uri"] = tg.build_qr_svg_data_uri(sub_link) if sub_link else ""
             details.setdefault("is_child_protection_enabled", False)
             details.setdefault("notes", "")
