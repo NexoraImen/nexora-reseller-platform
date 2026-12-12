@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence } from "motion/react";
 import {
   AlertTriangle,
@@ -11,9 +11,13 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Search,
   Send,
   ShoppingBag,
+  SlidersHorizontal,
   Sparkles,
+  Star,
+  X,
   XCircle,
 } from "lucide-react";
 import {
@@ -40,7 +44,29 @@ import {
   PasswordInput,
   SkeletonRows,
   StatusBanner,
+  ToggleSwitch,
 } from "./ui-primitives";
+
+const PINNED_PLANS_KEY = "nexora-pinned-plans";
+
+function loadPinnedPlanIds(): string[] {
+  try {
+    const raw = localStorage.getItem(PINNED_PLANS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePinnedPlanIds(ids: string[]): void {
+  try {
+    localStorage.setItem(PINNED_PLANS_KEY, JSON.stringify(ids));
+  } catch {
+    // Storage unavailable in restricted browser modes
+  }
+}
 
 function newIdempotencyKey(): string {
   return typeof crypto !== "undefined" && crypto.randomUUID
@@ -103,11 +129,13 @@ type ProvisionResponse = {
 function InstantDeliveryModal({
   order,
   provisioning,
+  admin = false,
   onNewOrder,
   close,
 }: {
   order: PurchaseOrderItem;
   provisioning: ProvisionPayload;
+  admin?: boolean;
   onNewOrder?: () => void;
   close: () => void;
 }) {
@@ -179,7 +207,9 @@ function InstantDeliveryModal({
     setHydrateErr("");
     try {
       const res = await api<{ data: CustomerConnectixDetail }>(
-        `/customers/${targetCustomerId}/connectix`,
+        admin
+          ? `/admin/customers/${targetCustomerId}/overview`
+          : `/customers/${targetCustomerId}/connectix`,
       );
       const cx = res.data.connectix;
       if (cx && (cx.subscription_link || cx.qr_svg_data_uri)) {
@@ -410,6 +440,7 @@ function PurchaseModal({
   plans,
   customers,
   walletAvailable,
+  admin = false,
   canCreate,
   canRenew,
   lowBalanceThreshold = 200000,
@@ -419,6 +450,7 @@ function PurchaseModal({
   plans: ConnectixPlan[];
   customers: Customer[];
   walletAvailable: number | null;
+  admin?: boolean;
   canCreate: boolean;
   canRenew: boolean;
   lowBalanceThreshold?: number;
@@ -431,22 +463,50 @@ function PurchaseModal({
   const [operation, setOperation] = useState<"create_client" | "add_plan">(
     canCreate ? "create_client" : "add_plan",
   );
-  const [planId, setPlanId] = useState(plans[0]?.id ?? "");
+  const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinnedPlanIds);
+  const [planQuery, setPlanQuery] = useState("");
+  const sortedPlans = useMemo(() => {
+    const pinnedSet = new Set(pinnedIds);
+    return [...plans].sort((a, b) => {
+      const aPinned = pinnedSet.has(a.id) ? 0 : 1;
+      const bPinned = pinnedSet.has(b.id) ? 0 : 1;
+      return aPinned - bPinned;
+    });
+  }, [plans, pinnedIds]);
+  const filteredPlans = useMemo(() => {
+    const q = planQuery.trim().toLowerCase();
+    if (!q) return sortedPlans;
+    return sortedPlans.filter(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        (p.category_name ?? "").toLowerCase().includes(q) ||
+        (p.full_period_text ?? "").toLowerCase().includes(q),
+    );
+  }, [sortedPlans, planQuery]);
+  const pinnedPlans = useMemo(() => {
+    const pinnedSet = new Set(pinnedIds);
+    return filteredPlans.filter((p) => pinnedSet.has(p.id));
+  }, [filteredPlans, pinnedIds]);
+
+  const [planId, setPlanId] = useState(sortedPlans[0]?.id ?? "");
   const [customerId, setCustomerId] = useState(linkedCustomers[0]?.id ?? "");
   const [customerName, setCustomerName] = useState("");
   const [vpnPassword, setVpnPassword] = useState("");
   const [vpnPasswordRevealed, setVpnPasswordRevealed] = useState(false);
   const [phone, setPhone] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [enableAfterFirstLogin, setEnableAfterFirstLogin] = useState(false);
+  const [childProtection, setChildProtection] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const [hadError, setHadError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (plans.length && (!planId || !plans.some((p) => p.id === planId))) {
-      setPlanId(plans[0].id);
+    if (filteredPlans.length && (!planId || !filteredPlans.some((p) => p.id === planId))) {
+      setPlanId(filteredPlans[0].id);
     }
-  }, [plans, planId]);
+  }, [filteredPlans, planId]);
 
   useEffect(() => {
     const linked = customers.filter(
@@ -456,6 +516,14 @@ function PurchaseModal({
       setCustomerId(linked[0].id);
     }
   }, [customers, customerId]);
+
+  function togglePinPlan(id: string) {
+    setPinnedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [id, ...prev];
+      savePinnedPlanIds(next);
+      return next;
+    });
+  }
 
   function rotateIfErrored() {
     if (hadError) {
@@ -471,11 +539,14 @@ function PurchaseModal({
   }
 
   const selectedPlan = plans.find((p) => p.id === planId);
+  const isSelectedPinned = Boolean(planId && pinnedIds.includes(planId));
   const price = selectedPlan?.reseller_price_toman ?? selectedPlan?.sell_price ?? 0;
   const retail = selectedPlan?.retail_price_toman ?? price;
   const expectedProfit = retail - price;
-  const remainingAfter = walletAvailable !== null ? walletAvailable - price : null;
-  const insufficientBalance = walletAvailable !== null && price > walletAvailable;
+  const remainingAfter = !admin && walletAvailable !== null ? walletAvailable - price : null;
+  const insufficientBalance = !admin && walletAvailable !== null && price > walletAvailable;
+  const activeAdvancedCount =
+    (enableAfterFirstLogin ? 1 : 0) + (childProtection ? 1 : 0);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -503,6 +574,8 @@ function PurchaseModal({
               idempotency_key: idempotencyKey,
               customer_name: customerName.trim(),
               vpn_password: vpnPassword,
+              enable_plan_after_first_login: enableAfterFirstLogin,
+              is_child_protection_enabled: childProtection,
               ...(phone.trim() ? { phone: phone.trim() } : {}),
             }
           : {
@@ -511,7 +584,11 @@ function PurchaseModal({
               idempotency_key: idempotencyKey,
               customer_id: customerId,
             };
-      const res = await api<ProvisionResponse>("/orders", "POST", payload);
+      const res = await api<ProvisionResponse>(
+        admin ? "/admin/orders" : "/orders",
+        "POST",
+        payload,
+      );
       const order = res.data.order;
       if (order.status === "unknown") {
         completed(
@@ -543,24 +620,38 @@ function PurchaseModal({
 
   return (
     <Modal
-      title={operation === "create_client" ? "ساخت مشتری و تحویل اشتراک" : "خرید / صدور اشتراک سرویس"}
+      title={
+        admin
+          ? operation === "create_client"
+            ? "فروش مستقیم و ساخت مشتری شخصی"
+            : "صدور مستقیم پلن برای مشتری"
+          : operation === "create_client"
+            ? "ساخت مشتری و تحویل اشتراک"
+            : "خرید / صدور اشتراک سرویس"
+      }
       close={() => {
         if (!busy) close();
       }}
     >
       <form onSubmit={submit}>
-        <div className="mb-4 flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5 text-xs">
-          <span className="text-muted">موجودی کیف پول شما:</span>
-          {walletAvailable === null ? (
-            <span className="font-medium text-muted">
-              موجودی: دسترسی مشاهده غیرفعال است
-            </span>
-          ) : (
-            <strong className="font-bold text-foreground tabular-nums">
-              {digits(walletAvailable)} تومان
-            </strong>
-          )}
-        </div>
+        {admin ? (
+          <div className="mb-4 flex items-center justify-between gap-2 rounded-control border border-accent-border bg-accent-soft px-3.5 py-2.5 text-xs text-accent-ink">
+            <span className="font-semibold">فروش مستقیم مدیر (کسر از اعتبار پنل اصلی)</span>
+          </div>
+        ) : (
+          <div className="mb-4 flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5 text-xs">
+            <span className="text-muted">موجودی کیف پول شما:</span>
+            {walletAvailable === null ? (
+              <span className="font-medium text-muted">
+                موجودی: دسترسی مشاهده غیرفعال است
+              </span>
+            ) : (
+              <strong className="font-bold text-foreground tabular-nums">
+                {digits(walletAvailable)} تومان
+              </strong>
+            )}
+          </div>
+        )}
 
         <div className="mb-4">
           <span className="mb-1.5 block text-[12.5px] font-medium text-muted">
@@ -585,21 +676,96 @@ function PurchaseModal({
           title="انتخاب طرح و مشخصات سرویس"
           description="طرح اشتراک و اطلاعات مشتری دریافت‌کننده را مشخص کنید."
         >
+          {plans.length > 4 && (
+            <div className="mb-2">
+              <div className="input-shell min-h-9">
+                <span className="input-adornment" aria-hidden="true">
+                  <Search size={14} className="text-muted" />
+                </span>
+                <input
+                  type="search"
+                  value={planQuery}
+                  onChange={(e) => setPlanQuery(e.target.value)}
+                  placeholder="جست‌وجوی طرح…"
+                  aria-label="جست‌وجوی طرح اشتراک"
+                  className="text-xs"
+                />
+                {planQuery && (
+                  <button
+                    type="button"
+                    className="input-icon-btn"
+                    aria-label="پاک‌کردن جست‌وجوی طرح"
+                    onClick={() => setPlanQuery("")}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <Field label="طرح اشتراک">
-            <AnimatedSelect
-              name="plan"
-              label="طرح اشتراک"
-              value={planId}
-              onChange={(next) => {
-                if (next !== planId) rotateIfErrored();
-                setPlanId(next);
-              }}
-              options={plans.map((p) => ({
-                value: p.id,
-                label: `${p.title} (${digits(p.reseller_price_toman ?? p.sell_price)} تومان)`,
-              }))}
-              className="w-full"
-            />
+            <div className="flex items-center gap-1.5">
+              <div className="min-w-0 flex-1">
+                <AnimatedSelect
+                  name="plan"
+                  label="طرح اشتراک"
+                  value={planId}
+                  onChange={(next) => {
+                    if (next !== planId) rotateIfErrored();
+                    setPlanId(next);
+                  }}
+                  options={filteredPlans.map((p) => ({
+                    value: p.id,
+                    label: `${pinnedIds.includes(p.id) ? "★ " : ""}${p.title} (${digits(p.reseller_price_toman ?? p.sell_price)} تومان)`,
+                  }))}
+                  className="w-full"
+                />
+              </div>
+              {plans.length > 1 && planId && (
+                <button
+                  type="button"
+                  className={`secondary min-h-11 shrink-0 px-2.5 ${
+                    isSelectedPinned ? "border-amber-400/60 bg-amber-500/10 text-amber-600 dark:text-amber-400" : ""
+                  }`}
+                  aria-label={isSelectedPinned ? "حذف از طرح‌های سنجاق‌شده" : "سنجاق کردن طرح به علاقه‌مندی‌ها"}
+                  title={isSelectedPinned ? "حذف سنجاق" : "سنجاق کردن به بالای فهرست"}
+                  aria-pressed={isSelectedPinned}
+                  onClick={() => togglePinPlan(planId)}
+                >
+                  <Star size={15} className={isSelectedPinned ? "fill-current" : ""} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            {planQuery.trim() && filteredPlans.length === 0 && (
+              <p className="mt-1 mb-0 text-[11.5px] text-muted">
+                طرحی با این عبارت پیدا نشد.
+              </p>
+            )}
+            {pinnedPlans.length > 0 && plans.length > 1 && (
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {pinnedPlans.slice(0, 5).map((p) => {
+                  const active = p.id === planId;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`min-h-7 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                        active
+                          ? "border-accent bg-accent-soft text-accent-ink"
+                          : "border-border bg-surface text-muted hover:border-border-strong hover:text-foreground"
+                      }`}
+                      onClick={() => {
+                        if (p.id !== planId) rotateIfErrored();
+                        setPlanId(p.id);
+                      }}
+                    >
+                      ★ {p.title}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </Field>
 
           {operation === "create_client" ? (
@@ -658,6 +824,51 @@ function PurchaseModal({
                     placeholder="09123456789"
                   />
                 </Field>
+                <div className="rounded-control border border-border bg-surface/70">
+                  <button
+                    type="button"
+                    className="flex min-h-9 w-full items-center justify-between gap-2 rounded-control border-0 bg-transparent px-3 py-2 text-xs font-medium text-muted hover:text-foreground"
+                    aria-expanded={showAdvanced}
+                    onClick={() => setShowAdvanced((v) => !v)}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <SlidersHorizontal size={13} aria-hidden="true" />
+                      تنظیمات اختیاری اشتراک
+                      {activeAdvancedCount > 0 && (
+                        <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-accent-ink tabular-nums">
+                          {digits(activeAdvancedCount)} فعال
+                        </span>
+                      )}
+                    </span>
+                    {showAdvanced ? (
+                      <ChevronUp size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronDown size={14} aria-hidden="true" />
+                    )}
+                  </button>
+                  {showAdvanced && (
+                    <div className="grid gap-2 border-t border-border p-3">
+                      <ToggleSwitch
+                        label="شروع اعتبار پس از اولین اتصال"
+                        description="زمان انقضای اشتراک از لحظهٔ اولین اتصال کاربر محاسبه شود"
+                        checked={enableAfterFirstLogin}
+                        onChange={(next) => {
+                          rotateIfErrored();
+                          setEnableAfterFirstLogin(next);
+                        }}
+                      />
+                      <ToggleSwitch
+                        label="محافظت کودک (فیلتر محتوای بزرگسال)"
+                        description="مسدودسازی محتوای غیراخلاقی روی این اشتراک"
+                        checked={childProtection}
+                        onChange={(next) => {
+                          rotateIfErrored();
+                          setChildProtection(next);
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
             </>
           ) : (
@@ -687,46 +898,65 @@ function PurchaseModal({
         </FormSection>
 
         {selectedPlan && (
-          <div className="my-3 grid gap-2 rounded-[12px] border border-border-strong bg-surface-secondary/75 px-4 py-3 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-muted">کسر از کیف پول (نرخ همکاری):</span>
-              <strong className="font-bold text-foreground tabular-nums">
-                {digits(price)} تومان
-              </strong>
+          admin ? (
+            <div className="my-3 grid gap-2 rounded-[12px] border border-border-strong bg-surface-secondary/75 px-4 py-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-muted">هزینهٔ کسر از پنل اصلی:</span>
+                <strong className="font-bold text-foreground tabular-nums">
+                  {digits(price)} تومان
+                </strong>
+              </div>
+              {retail !== price && (
+                <div className="flex items-center justify-between">
+                  <span className="text-muted">قیمت فروش پیشنهادی:</span>
+                  <span className="font-medium text-foreground tabular-nums">
+                    {digits(retail)} تومان
+                  </span>
+                </div>
+              )}
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-muted">قیمت فروش به مشتری:</span>
-              <span className="font-medium text-foreground tabular-nums">
-                {digits(retail)} تومان
-              </span>
-            </div>
-            <div className="flex items-center justify-between border-t border-border pt-2">
-              <span className="text-muted">سود خالص شما:</span>
-              <strong
-                className={`font-bold tabular-nums ${expectedProfit >= 0 ? "text-success" : "text-danger"}`}
-              >
-                {digits(expectedProfit)} تومان
-              </strong>
-            </div>
-            {remainingAfter !== null && (
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="text-muted">موجودی پس از خرید:</span>
-                <span className="text-muted tabular-nums">
-                  {remainingAfter >= 0 ? `${digits(remainingAfter)} تومان` : "کسری موجودی"}
+          ) : (
+            <div className="my-3 grid gap-2 rounded-[12px] border border-border-strong bg-surface-secondary/75 px-4 py-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-muted">کسر از کیف پول (نرخ همکاری):</span>
+                <strong className="font-bold text-foreground tabular-nums">
+                  {digits(price)} تومان
+                </strong>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted">قیمت فروش به مشتری:</span>
+                <span className="font-medium text-foreground tabular-nums">
+                  {digits(retail)} تومان
                 </span>
               </div>
-            )}
-            {insufficientBalance && (
-              <StatusBanner tone="error" className="mt-1 py-2 text-xs">
-                موجودی کیف پول برای این طرح کافی نیست.
-              </StatusBanner>
-            )}
-            {remainingAfter !== null && !insufficientBalance && remainingAfter < lowBalanceThreshold && (
-              <span className="mt-1 block text-warning">
-                پس از این خرید موجودی شما به کمتر از حد آستانه ({digits(lowBalanceThreshold)} تومان) می‌رسد.
-              </span>
-            )}
-          </div>
+              <div className="flex items-center justify-between border-t border-border pt-2">
+                <span className="text-muted">سود خالص شما:</span>
+                <strong
+                  className={`font-bold tabular-nums ${expectedProfit >= 0 ? "text-success" : "text-danger"}`}
+                >
+                  {digits(expectedProfit)} تومان
+                </strong>
+              </div>
+              {remainingAfter !== null && (
+                <div className="flex items-center justify-between text-[11.5px]">
+                  <span className="text-muted">موجودی پس از خرید:</span>
+                  <span className="text-muted tabular-nums">
+                    {remainingAfter >= 0 ? `${digits(remainingAfter)} تومان` : "کسری موجودی"}
+                  </span>
+                </div>
+              )}
+              {insufficientBalance && (
+                <StatusBanner tone="error" className="mt-1 py-2 text-xs">
+                  موجودی کیف پول برای این طرح کافی نیست.
+                </StatusBanner>
+              )}
+              {remainingAfter !== null && !insufficientBalance && remainingAfter < lowBalanceThreshold && (
+                <span className="mt-1 block text-warning">
+                  پس از این خرید موجودی شما به کمتر از حد آستانه ({digits(lowBalanceThreshold)} تومان) می‌رسد.
+                </span>
+              )}
+            </div>
+          )
         )}
 
         {error && (
@@ -742,11 +972,16 @@ function PurchaseModal({
             disabled={
               busy ||
               !plans.length ||
+              !filteredPlans.length ||
               insufficientBalance ||
               (operation === "add_plan" && !linkedCustomers.length)
             }
           >
-            {busy ? "در حال ثبت…" : "تأیید و پرداخت از کیف پول"}
+            {busy
+              ? "در حال ثبت…"
+              : admin
+                ? "تأیید و صدور اشتراک مستقیم"
+                : "تأیید و پرداخت از کیف پول"}
           </button>
           <button
             className="secondary"
@@ -894,11 +1129,13 @@ export default function OrdersPage({
   const canReadCustomers = !admin && permissions.includes("customers.read");
   const canReadPlans = !admin && permissions.includes("plans.read");
   const canReadWallet = !admin && permissions.includes("wallet.read");
-  const canCreate = Boolean(
-    permissions.includes("subscriptions.create") &&
-      permissions.includes("customers.create"),
-  );
-  const canRenew = Boolean(permissions.includes("subscriptions.renew"));
+  const canCreate =
+    admin ||
+    Boolean(
+      permissions.includes("subscriptions.create") &&
+        permissions.includes("customers.create"),
+    );
+  const canRenew = admin || Boolean(permissions.includes("subscriptions.renew"));
   const [orders, setOrders] = useState<PurchaseOrderItem[]>([]);
   const [plans, setPlans] = useState<ConnectixPlan[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -920,7 +1157,6 @@ export default function OrdersPage({
   const [buying, setBuying] = useState(false);
   const [resolving, setResolving] = useState<PurchaseOrderItem | null>(null);
   const [revision, setRevision] = useState(0);
-  const [handledCustomerIntent, setHandledCustomerIntent] = useState(0);
   const copyCredsTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -939,24 +1175,51 @@ export default function OrdersPage({
       : null;
 
     if (admin) {
-      const dashPromise = api<{ data: DashboardData }>(
-        "/dashboard?days=30",
+      const plansPromise = api<{
+        data: { plans?: PlanPolicyRow[] };
+        meta?: { available?: boolean };
+      }>("/admin/plans", "GET", undefined, controller.signal);
+      const custPromise = api<{ data: Customer[] }>(
+        "/admin/customers?per_page=100",
         "GET",
         undefined,
         controller.signal,
       );
-      Promise.allSettled([ordersPromise, dashPromise])
-        .then(([ordResult, dashResult]) => {
+      Promise.allSettled([ordersPromise, plansPromise, custPromise])
+        .then(([ordResult, plansResult, custResult]) => {
           if (controller.signal.aborted) return;
           if (ordResult.status === "fulfilled" && ordResult.value) {
             setOrders(ordResult.value.data);
           } else if (ordResult.status === "rejected" && ordResult.reason?.name !== "AbortError") {
             setError(errorText(ordResult.reason));
           }
-          if (dashResult.status === "fulfilled") {
-            setConnectixReady(dashResult.value.data.connectix.available);
-            setConnectixReason(dashResult.value.data.connectix.reason ?? "");
-            setPlans(dashResult.value.data.connectix.enabled_plans ?? []);
+          if (plansResult.status === "fulfilled") {
+            const rawPlans = plansResult.value.data?.plans ?? [];
+            const enabled: ConnectixPlan[] = rawPlans
+              .filter((p) => p.enabled && !p.is_archived)
+              .map((p) => ({
+                id: p.id,
+                title: p.title,
+                category_name: p.category_name,
+                sell_price: p.reseller_price_toman ?? p.upstream_price_toman,
+                reseller_price_toman: p.reseller_price_toman ?? p.upstream_price_toman,
+                retail_price_toman: p.retail_price_toman ?? p.reseller_price_toman ?? p.upstream_price_toman,
+                profit_toman: p.profit_toman,
+                profit_percent: p.profit_percent,
+                traffic_amount: p.traffic_amount,
+                full_period_text: p.full_period_text,
+                type: p.type,
+                count_of_devices: p.count_of_devices,
+              }));
+            setConnectixReady(Boolean(plansResult.value.meta?.available));
+            setConnectixReason("");
+            setPlans(enabled);
+          } else {
+            setConnectixReady(false);
+            setPlans([]);
+          }
+          if (custResult.status === "fulfilled") {
+            setCustomers(custResult.value.data);
           }
         })
         .finally(() => {
@@ -1076,14 +1339,15 @@ export default function OrdersPage({
   }, [admin, canReadOrders, canReadCustomers, canReadPlans, canReadWallet, revision]);
 
   useEffect(() => {
-    if (admin || createCustomerIntent <= handledCustomerIntent || loading) return;
-    setHandledCustomerIntent(createCustomerIntent);
+    if (!createCustomerIntent || loading) return;
     onCustomerIntentHandled?.();
     if (!canCreate || !connectixReady || !plans.length) {
       setError(
         connectixReason === "permission_denied"
           ? "دسترسی مشاهدهٔ طرح‌ها یا صدور اشتراک برای حساب شما فعال نیست."
-          : "صدور اشتراک فعلاً در دسترس نیست؛ تنظیم سرویس یا دسترسی حساب را با مدیر بررسی کنید.",
+          : admin
+            ? "صدور اشتراک مستقیم فعلاً در دسترس نیست؛ اتصال سرور مرکزی و فعال بودن طرح‌ها را بررسی کنید."
+            : "صدور اشتراک فعلاً در دسترس نیست؛ تنظیم سرویس یا دسترسی حساب را با مدیر بررسی کنید.",
       );
       return;
     }
@@ -1096,7 +1360,6 @@ export default function OrdersPage({
     connectixReady,
     connectixReason,
     createCustomerIntent,
-    handledCustomerIntent,
     loading,
     onCustomerIntentHandled,
     plans.length,
@@ -1126,7 +1389,7 @@ export default function OrdersPage({
           </h1>
           <p className="mt-1 mb-0 text-[13.5px] text-muted">
             {admin
-              ? "نظارت بر تمام خریدهای نمایندگان و تعیین تکلیف سفارش‌های نامشخص"
+              ? "فروش مستقیم اشتراک، نظارت بر خریدهای نمایندگان و تعیین تکلیف سفارش‌های نامشخص"
               : "ساخت کاربر جدید، افزودن پلن و پیگیری سود و کسر از کیف پول"}
           </p>
         </div>
@@ -1139,7 +1402,7 @@ export default function OrdersPage({
             <RefreshCw size={16} aria-hidden="true" />
             تازه‌سازی
           </MotionButton>
-          {!admin && (canCreate || canRenew) && (
+          {(admin || canCreate || canRenew) && (
             <MotionButton
               className="primary"
               disabled={!connectixReady || !plans.length}
@@ -1149,7 +1412,7 @@ export default function OrdersPage({
               }}
             >
               <Plus size={18} aria-hidden="true" />
-              خرید / صدور اشتراک
+              {admin ? "خرید / صدور اشتراک مستقیم" : "خرید / صدور اشتراک"}
             </MotionButton>
           )}
         </div>
@@ -1406,6 +1669,7 @@ export default function OrdersPage({
             plans={plans}
             customers={customers}
             walletAvailable={walletAvailable}
+            admin={admin}
             canCreate={canCreate}
             canRenew={canRenew}
             lowBalanceThreshold={lowBalanceThreshold}
@@ -1425,6 +1689,7 @@ export default function OrdersPage({
           <InstantDeliveryModal
             order={delivered.order}
             provisioning={delivered.provisioning}
+            admin={admin}
             onNewOrder={() => {
               setDelivered(null);
               setCredentialsText("");

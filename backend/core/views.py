@@ -37,6 +37,7 @@ from .models import (
 )
 from .policy import PERMISSIONS, PROFILES
 from .serializers import (
+    AdminCustomerCreateInput,
     AdminPlanCheckPriceInput,
     AdminPlanCreateInput,
     AdminPlanRuleInput,
@@ -45,6 +46,7 @@ from .serializers import (
     BotStatusInput,
     ConnectixLinkInput,
     ConnectixUnlinkInput,
+    CustomerConnectixDeletePlanInput,
     CustomerConnectixExtendInput,
     CustomerConnectixToggleInput,
     CustomerInput,
@@ -101,6 +103,17 @@ def _parse_uuid_param(raw: str, field_name: str = "reseller_id") -> UUID:
         raise ValidationError({field_name: "شناسهٔ نماینده معتبر نیست."}) from None
 
 
+def _attach_live_service(rows: list[dict]) -> None:
+    client_ids = [str(row["connectix_client_id"]) for row in rows if row.get("connectix_client_id")]
+    try:
+        live_map = cx.get_live_clients_map(client_ids) if client_ids else {}
+    except Exception:
+        live_map = {}
+    for row in rows:
+        cid = str(row["connectix_client_id"]) if row.get("connectix_client_id") else ""
+        row["live_service"] = live_map.get(cid) if cid else None
+
+
 @method_decorator(csrf_protect, name="dispatch")
 class Login(APIView):
     permission_classes = [AllowAny]
@@ -155,7 +168,7 @@ class Dashboard(APIView):
     def get(self, request):
         if request.user.is_superuser:
             services.require_admin(request.user)
-            resellers = Reseller.objects.using("control")
+            resellers = Reseller.objects.using("control").filter(is_direct_admin=False)
             customers = Customer.objects.using("control")
             counts = {
                 "resellers": resellers.count(),
@@ -369,12 +382,27 @@ class Resellers(Collection):
     @extend_schema(
         operation_id="admin_resellers_list",
         responses=ResellerOutput(many=True),
-        parameters=[OpenApiParameter("q"), OpenApiParameter("status"), OpenApiParameter("sort")],
+        parameters=[
+            OpenApiParameter("q"),
+            OpenApiParameter("status"),
+            OpenApiParameter("sort"),
+            OpenApiParameter("include_direct"),
+        ],
     )
     def get(self, request):
         services.require_admin(request.user)
+        include_direct = request.query_params.get("include_direct", "")
+        if include_direct not in {"", "0", "1", "true", "false"}:
+            raise ValidationError({"include_direct": "مقدار پارامتر معتبر نیست."})
+        qs = Reseller.objects.using("control")
+        if include_direct not in {"1", "true"}:
+            qs = qs.filter(is_direct_admin=False)
         return self.listing(
-            request, Reseller.objects.using("control"), ResellerOutput, Reseller.Status.values
+            request,
+            qs,
+            ResellerOutput,
+            Reseller.Status.values,
+            extra_filters=("include_direct",),
         )
 
     @extend_schema(request=ResellerInput, responses={201: RESELLER_RESPONSE})
@@ -415,13 +443,15 @@ class Customers(Collection):
     )
     def get(self, request):
         services.require_permission(request.user, "customers.read")
-        return self.listing(
+        res = self.listing(
             request,
             Customer.objects.filter(reseller_id=request.user.reseller_id),
             CustomerOutput,
             Customer.Status.values,
             extra_filters=("linked",),
         )
+        _attach_live_service(res.data["data"])
+        return res
 
     @extend_schema(request=CustomerInput, responses={201: CUSTOMER_RESPONSE})
     def post(self, request):
@@ -479,7 +509,9 @@ class AdminWallets(APIView):
     @extend_schema(responses=OpenApiTypes.OBJECT)
     def get(self, request):
         services.require_admin(request.user)
-        resellers = list(Reseller.objects.using("control").order_by("name", "id"))
+        resellers = list(
+            Reseller.objects.using("control").filter(is_direct_admin=False).order_by("name", "id")
+        )
         accounts = WalletAccount.objects.using("control").filter(
             currency="IRT",
             account_type__in=[WalletAccount.AccountType.AVAILABLE, WalletAccount.AccountType.HELD],
@@ -687,6 +719,119 @@ class CustomerConnectixUpdate(APIView):
         return Response({"data": updated})
 
 
+class CustomerConnectixDeletePlan(APIView):
+    @extend_schema(request=CustomerConnectixDeletePlanInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        tenant = services.require_permission(request.user, "subscriptions.manage")
+        customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        data = validated(CustomerConnectixDeletePlanInput, request)
+        result = cx.delete_client_plan(str(customer.connectix_client_id), str(data["client_plan_id"]))
+        if result["outcome"] != "succeeded":
+            raise ValidationError({"service": result.get("message") or "حذف طرح سرویس انجام نشد."})
+        services.audit(
+            request.user,
+            tenant,
+            "customer.connectix_plan_deleted",
+            customer=customer,
+            fields=["client_plan_id"],
+        )
+        return Response(
+            {
+                "data": {
+                    "ok": True,
+                    "message": result.get("message") or "طرح سرویس با موفقیت حذف شد.",
+                    "refund_message": result.get("refund_message") or "",
+                }
+            }
+        )
+
+
+class CustomerConnectixDelete(APIView):
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        tenant = services.require_permission(request.user, "subscriptions.manage")
+        customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        result = cx.delete_client(str(customer.connectix_client_id))
+        if result["outcome"] != "succeeded":
+            raise ValidationError({"service": result.get("message") or "حذف اکانت سرویس انجام نشد."})
+        customer.connectix_client_id = None
+        customer.connectix_username = ""
+        customer.version += 1
+        customer.save(update_fields=["connectix_client_id", "connectix_username", "version", "updated_at"])
+        services.audit(
+            request.user,
+            tenant,
+            "customer.connectix_deleted",
+            customer=customer,
+            fields=["connectix_client_id"],
+        )
+        return Response(
+            {
+                "data": {
+                    "ok": True,
+                    "message": result.get("message") or "اکانت سرویس با موفقیت حذف شد.",
+                    "refund_message": result.get("refund_message") or "",
+                }
+            }
+        )
+
+
+def _build_order_response(order, upstream_data, replayed: bool) -> Response:
+    hydrated = PurchaseOrder.objects.using("control").select_related("customer", "reseller").get(pk=order.id)
+    serialized = PurchaseOrderOutput(hydrated).data
+    if hydrated.status == PurchaseOrder.Status.FAILED:
+        return Response(
+            {
+                "error": {
+                    "code": "upstream_rejected",
+                    "message_fa": hydrated.error_message
+                    or "سفارش توسط سرور مرکزی رد شد و مبلغ رزروشده آزاد گردید.",
+                    "fields": {"order": serialized},
+                }
+            },
+            status=422,
+        )
+    payload: dict[str, object] = {"order": serialized, "replayed": replayed}
+    if hydrated.status == PurchaseOrder.Status.SUCCEEDED:
+        prov: dict[str, object] = {}
+        client_id = str((upstream_data or {}).get("client_id") or hydrated.connectix_client_id or "").strip()
+        if client_id:
+            prov["client_id"] = client_id
+        if hydrated.customer_id:
+            prov["customer_id"] = str(hydrated.customer_id)
+            prov["customer_name"] = hydrated.customer.name
+        if upstream_data and upstream_data.get("text_to_copy"):
+            prov["text_to_copy"] = upstream_data.get("text_to_copy")
+        if client_id:
+            live = cx.show_client(client_id)
+            if live:
+                if live.get("username"):
+                    prov["username"] = live["username"]
+                    if hydrated.customer and not hydrated.customer.connectix_username:
+                        hydrated.customer.connectix_username = str(live["username"])[:120]
+                        hydrated.customer.save(
+                            using="control", update_fields=["connectix_username", "updated_at"]
+                        )
+                sub_link = str(live.get("subscription_link") or "").strip()
+                if sub_link:
+                    prov["subscription_link"] = sub_link
+                    prov["qr_svg_data_uri"] = tg.build_qr_svg_data_uri(sub_link)
+                if live.get("expire_date"):
+                    prov["expire_date"] = live["expire_date"]
+                if live.get("count_of_devices") is not None:
+                    prov["count_of_devices"] = live["count_of_devices"]
+                if live.get("active_plan"):
+                    prov["active_plan"] = live["active_plan"]
+        if prov:
+            payload["provisioning"] = prov
+    http_status = 202 if hydrated.status == PurchaseOrder.Status.UNKNOWN else (200 if replayed else 201)
+    return Response({"data": payload}, status=http_status)
+
+
 class ResellerOrders(APIView):
     @extend_schema(responses=envelope("ResellerOrdersListResponse", PurchaseOrderOutput(many=True)))
     def get(self, request):
@@ -703,59 +848,7 @@ class ResellerOrders(APIView):
         order, upstream_data, replayed = services.provision_connectix_subscription(
             request.user, **validated(ProvisionOrderInput, request)
         )
-        hydrated = (
-            PurchaseOrder.objects.using("control").select_related("customer", "reseller").get(pk=order.id)
-        )
-        serialized = PurchaseOrderOutput(hydrated).data
-        if hydrated.status == PurchaseOrder.Status.FAILED:
-            return Response(
-                {
-                    "error": {
-                        "code": "upstream_rejected",
-                        "message_fa": hydrated.error_message
-                        or "سفارش توسط سرور مرکزی رد شد و مبلغ رزروشده آزاد گردید.",
-                        "fields": {"order": serialized},
-                    }
-                },
-                status=422,
-            )
-        payload = {"order": serialized, "replayed": replayed}
-        if hydrated.status == PurchaseOrder.Status.SUCCEEDED:
-            prov: dict[str, object] = {}
-            client_id = str(
-                (upstream_data or {}).get("client_id") or hydrated.connectix_client_id or ""
-            ).strip()
-            if client_id:
-                prov["client_id"] = client_id
-            if hydrated.customer_id:
-                prov["customer_id"] = str(hydrated.customer_id)
-                prov["customer_name"] = hydrated.customer.name
-            if upstream_data and upstream_data.get("text_to_copy"):
-                prov["text_to_copy"] = upstream_data.get("text_to_copy")
-            if client_id:
-                live = cx.show_client(client_id)
-                if live:
-                    if live.get("username"):
-                        prov["username"] = live["username"]
-                        if hydrated.customer and not hydrated.customer.connectix_username:
-                            hydrated.customer.connectix_username = str(live["username"])[:120]
-                            hydrated.customer.save(
-                                using="control", update_fields=["connectix_username", "updated_at"]
-                            )
-                    sub_link = str(live.get("subscription_link") or "").strip()
-                    if sub_link:
-                        prov["subscription_link"] = sub_link
-                        prov["qr_svg_data_uri"] = tg.build_qr_svg_data_uri(sub_link)
-                    if live.get("expire_date"):
-                        prov["expire_date"] = live["expire_date"]
-                    if live.get("count_of_devices") is not None:
-                        prov["count_of_devices"] = live["count_of_devices"]
-                    if live.get("active_plan"):
-                        prov["active_plan"] = live["active_plan"]
-            if prov:
-                payload["provisioning"] = prov
-        http_status = 202 if hydrated.status == PurchaseOrder.Status.UNKNOWN else (200 if replayed else 201)
-        return Response({"data": payload}, status=http_status)
+        return _build_order_response(order, upstream_data, replayed)
 
 
 class AdminOrders(APIView):
@@ -768,6 +861,14 @@ class AdminOrders(APIView):
             .order_by("-created_at", "id")[:50]
         )
         return Response({"data": PurchaseOrderOutput(orders, many=True).data})
+
+    @extend_schema(request=ProvisionOrderInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        services.require_admin(request.user)
+        order, upstream_data, replayed = services.provision_admin_direct_subscription(
+            request.user, **validated(ProvisionOrderInput, request)
+        )
+        return _build_order_response(order, upstream_data, replayed)
 
 
 class AdminOrderResolve(APIView):
@@ -901,24 +1002,53 @@ class AdminCustomers(Collection):
     @extend_schema(responses=OpenApiTypes.OBJECT)
     def get(self, request):
         services.require_admin(request.user)
+        scope = request.query_params.get("scope", "")
+        if scope not in {"", "all", "direct", "resellers"}:
+            raise ValidationError({"scope": "مقدار فیلتر دامنه نامعتبر است."})
         qs = Customer.objects.using("control").select_related("reseller")
+        if scope == "direct":
+            qs = qs.filter(reseller__is_direct_admin=True)
+        elif scope == "resellers":
+            qs = qs.filter(reseller__is_direct_admin=False)
         res = self.listing(
             request,
             qs,
             CustomerOutput,
             Customer.Status.values,
-            extra_filters=("reseller_id", "linked"),
+            extra_filters=("reseller_id", "linked", "scope"),
         )
-        reseller_names = {str(r.id): r.name for r in Reseller.objects.using("control").all()}
-        # Attach reseller_name without breaking existing serializer output
+        resellers_by_id = {str(r.id): r for r in Reseller.objects.using("control").all()}
+        # Attach reseller_name & is_direct_admin without breaking existing serializer output
         by_id = {
             str(row.id): str(row.reseller_id) for row in qs.filter(id__in=[d["id"] for d in res.data["data"]])
         }
         for row in res.data["data"]:
             rid = by_id.get(row["id"])
+            reseller_obj = resellers_by_id.get(rid or "")
             row["reseller_id"] = rid
-            row["reseller_name"] = reseller_names.get(rid or "", "")
+            row["reseller_name"] = reseller_obj.name if reseller_obj else ""
+            row["is_direct_admin"] = bool(reseller_obj.is_direct_admin) if reseller_obj else False
+        _attach_live_service(res.data["data"])
         return res
+
+    @extend_schema(request=AdminCustomerCreateInput, responses={201: OpenApiTypes.OBJECT})
+    def post(self, request):
+        services.require_admin(request.user)
+        customer, tenant = services.create_admin_customer(
+            request.user, validated(AdminCustomerCreateInput, request)
+        )
+        return Response(
+            {
+                "data": {
+                    **CustomerOutput(customer).data,
+                    "reseller_id": str(tenant.id),
+                    "reseller_name": tenant.name,
+                    "is_direct_admin": bool(tenant.is_direct_admin),
+                    "live_service": None,
+                }
+            },
+            status=201,
+        )
 
 
 class AdminCustomerDetail(APIView):
@@ -956,6 +1086,131 @@ class AdminCustomerOverview(APIView):
         return Response({"data": services.enrich_customer_service_details(customer, using="control")})
 
 
+class AdminCustomerConnectixToggle(APIView):
+    @extend_schema(request=CustomerConnectixToggleInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        customer = Customer.objects.using("control").select_related("reseller").get(pk=pk)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        data = validated(CustomerConnectixToggleInput, request)
+        result = cx.set_client_active(
+            client_id=str(customer.connectix_client_id), is_active=data["is_active"]
+        )
+        if result["outcome"] != "succeeded":
+            raise ValidationError({"service": result["message"] or "تغییر وضعیت انجام نشد."})
+        services.audit(
+            request.user,
+            customer.reseller,
+            "customer.connectix_toggled",
+            customer=customer,
+            fields=["is_active"],
+            using="control",
+        )
+        return Response({"data": {"is_active": data["is_active"]}})
+
+
+class AdminCustomerConnectixExtend(APIView):
+    @extend_schema(request=CustomerConnectixExtendInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        customer = Customer.objects.using("control").select_related("reseller").get(pk=pk)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        data = validated(CustomerConnectixExtendInput, request)
+        result = cx.extend_client_plan(
+            client_id=str(customer.connectix_client_id),
+            client_plan_id=str(data["client_plan_id"]),
+            extend_days=data["extend_days"],
+        )
+        if result["outcome"] != "succeeded":
+            raise ValidationError({"service": result["message"] or "تمدید زمانی انجام نشد."})
+        services.audit(
+            request.user,
+            customer.reseller,
+            "customer.connectix_extended",
+            customer=customer,
+            fields=["extend_days"],
+            using="control",
+        )
+        return Response({"data": result["data"]})
+
+
+class AdminCustomerConnectixUpdate(APIView):
+    @extend_schema(request=CustomerServiceUpdateInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        data = validated(CustomerServiceUpdateInput, request)
+        updated = services.admin_update_customer_service(request.user, pk, data)
+        return Response({"data": updated})
+
+
+class AdminCustomerConnectixDeletePlan(APIView):
+    @extend_schema(request=CustomerConnectixDeletePlanInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        customer = Customer.objects.using("control").select_related("reseller").get(pk=pk)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        data = validated(CustomerConnectixDeletePlanInput, request)
+        result = cx.delete_client_plan(str(customer.connectix_client_id), str(data["client_plan_id"]))
+        if result["outcome"] != "succeeded":
+            raise ValidationError({"service": result.get("message") or "حذف طرح سرویس انجام نشد."})
+        services.audit(
+            request.user,
+            customer.reseller,
+            "customer.connectix_plan_deleted",
+            customer=customer,
+            fields=["client_plan_id"],
+            using="control",
+        )
+        return Response(
+            {
+                "data": {
+                    "ok": True,
+                    "message": result.get("message") or "طرح سرویس با موفقیت حذف شد.",
+                    "refund_message": result.get("refund_message") or "",
+                }
+            }
+        )
+
+
+class AdminCustomerConnectixDelete(APIView):
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        customer = Customer.objects.using("control").select_related("reseller").get(pk=pk)
+        if not customer.connectix_client_id:
+            raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
+        result = cx.delete_client(str(customer.connectix_client_id))
+        if result["outcome"] != "succeeded":
+            raise ValidationError({"service": result.get("message") or "حذف اکانت سرویس انجام نشد."})
+        customer.connectix_client_id = None
+        customer.connectix_username = ""
+        customer.version += 1
+        customer.save(
+            using="control",
+            update_fields=["connectix_client_id", "connectix_username", "version", "updated_at"],
+        )
+        services.audit(
+            request.user,
+            customer.reseller,
+            "customer.connectix_deleted",
+            customer=customer,
+            fields=["connectix_client_id"],
+            using="control",
+        )
+        return Response(
+            {
+                "data": {
+                    "ok": True,
+                    "message": result.get("message") or "اکانت سرویس با موفقیت حذف شد.",
+                    "refund_message": result.get("refund_message") or "",
+                }
+            }
+        )
+
+
 class ReportsSummary(APIView):
     @extend_schema(responses=OpenApiTypes.OBJECT)
     def get(self, request):
@@ -989,6 +1244,7 @@ class ResellerBot(APIView):
             welcome_message=data.get("welcome_message"),
             support_username=data.get("support_username"),
             owner_telegram_id=data["owner_telegram_id"] if "owner_telegram_id" in data else ...,
+            ui_config=data["ui_config"] if "ui_config" in data else ...,
         )
         return Response(
             {
@@ -1027,7 +1283,7 @@ class AdminBots(APIView):
     @extend_schema(responses=OpenApiTypes.OBJECT)
     def get(self, request):
         services.require_admin(request.user)
-        resellers = list(Reseller.objects.using("control").order_by("name", "id"))
+        resellers = list(Reseller.objects.using("control").order_by("-is_direct_admin", "name", "id"))
         bots = {b.reseller_id: b for b in TelegramBot.objects.using("control").all()}
         counts = {
             row["reseller_id"]: row["c"]
@@ -1040,11 +1296,121 @@ class AdminBots(APIView):
                 "reseller_id": str(r.id),
                 "reseller_name": r.name,
                 "reseller_status": r.status,
+                "is_direct_admin": bool(r.is_direct_admin),
                 "bot": services.sanitize_bot(bots.get(r.id), counts.get(r.id, 0)),
             }
             for r in resellers
         ]
         return Response({"data": rows})
+
+
+class AdminResellerBot(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request, pk):
+        services.require_admin(request.user)
+        tenant = Reseller.objects.using("control").get(pk=pk)
+        bot = TelegramBot.objects.using("control").filter(reseller_id=tenant.id).first()
+        updates = TelegramUpdateLog.objects.using("control").filter(reseller_id=tenant.id).count()
+        return Response(
+            {
+                "data": {
+                    "reseller_id": str(tenant.id),
+                    "reseller_name": tenant.name,
+                    "is_direct_admin": bool(tenant.is_direct_admin),
+                    "bot": services.sanitize_bot(bot, updates),
+                    "webhook_path": f"/api/v1/telegram/webhook/{bot.id}" if bot else None,
+                }
+            }
+        )
+
+    @extend_schema(request=BotConfigInput, responses=OpenApiTypes.OBJECT)
+    def put(self, request, pk):
+        services.require_admin(request.user)
+        data = validated(BotConfigInput, request)
+        bot, plain_secret, updates = services.admin_configure_bot(
+            request.user,
+            pk,
+            bot_token=data.get("bot_token", ""),
+            welcome_message=data.get("welcome_message"),
+            support_username=data.get("support_username"),
+            owner_telegram_id=data["owner_telegram_id"] if "owner_telegram_id" in data else ...,
+            ui_config=data["ui_config"] if "ui_config" in data else ...,
+        )
+        return Response(
+            {
+                "data": {
+                    "bot": services.sanitize_bot(bot, updates),
+                    "webhook_path": f"/api/v1/telegram/webhook/{bot.id}",
+                    **({"webhook_secret": plain_secret} if plain_secret else {}),
+                }
+            }
+        )
+
+
+class AdminDirectBot(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        tenant = services.get_or_create_admin_direct_reseller(request.user)
+        bot = TelegramBot.objects.using("control").filter(reseller_id=tenant.id).first()
+        updates = TelegramUpdateLog.objects.using("control").filter(reseller_id=tenant.id).count()
+        return Response(
+            {
+                "data": {
+                    "reseller_id": str(tenant.id),
+                    "reseller_name": tenant.name,
+                    "is_direct_admin": True,
+                    "bot": services.sanitize_bot(bot, updates),
+                    "webhook_path": f"/api/v1/telegram/webhook/{bot.id}" if bot else None,
+                }
+            }
+        )
+
+    @extend_schema(request=BotConfigInput, responses=OpenApiTypes.OBJECT)
+    def put(self, request):
+        tenant = services.get_or_create_admin_direct_reseller(request.user)
+        data = validated(BotConfigInput, request)
+        bot, plain_secret, updates = services.admin_configure_bot(
+            request.user,
+            tenant.id,
+            bot_token=data.get("bot_token", ""),
+            welcome_message=data.get("welcome_message"),
+            support_username=data.get("support_username"),
+            owner_telegram_id=data["owner_telegram_id"] if "owner_telegram_id" in data else ...,
+            ui_config=data["ui_config"] if "ui_config" in data else ...,
+        )
+        return Response(
+            {
+                "data": {
+                    "bot": services.sanitize_bot(bot, updates),
+                    "webhook_path": f"/api/v1/telegram/webhook/{bot.id}",
+                    **({"webhook_secret": plain_secret} if plain_secret else {}),
+                }
+            }
+        )
+
+
+class AdminDirectBotPairingCode(APIView):
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        tenant = services.get_or_create_admin_direct_reseller(request.user)
+        code, expires = services.admin_generate_bot_pairing_code(request.user, tenant.id)
+        return Response({"data": {"code": code, "expires_at": expires.isoformat()}})
+
+
+class AdminDirectBotTest(APIView):
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        tenant = services.get_or_create_admin_direct_reseller(request.user)
+        bot, ok, err, updates = services.admin_test_bot(request.user, tenant.id)
+        return Response(
+            {
+                "data": {
+                    "ok": ok,
+                    "message": "اتصال با تلگرام برقرار است." if ok else (err or "خطای اتصال به تلگرام"),
+                    "bot": services.sanitize_bot(bot, updates),
+                }
+            }
+        )
 
 
 class AdminBotStatus(APIView):

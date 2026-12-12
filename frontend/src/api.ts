@@ -82,6 +82,22 @@ export type Reseller = {
   version: number;
   created_at: string;
 };
+export type CustomerLiveService = {
+  username: string;
+  is_active: boolean;
+  is_activated: boolean;
+  is_expired: boolean;
+  expire_date: string | null;
+  days_remaining: number | null;
+  count_of_devices: number;
+  plan_title: string | null;
+  used_traffic: number;
+  traffic_amount: number | "Unlimited" | null;
+  remaining_traffic: number | "Unlimited" | null;
+  remaining_percent: number | null;
+  status_tone: "active" | "ready" | "warning" | "expired" | "disabled";
+  status_label: string;
+};
 export type Customer = {
   id: string;
   name: string;
@@ -92,6 +108,8 @@ export type Customer = {
   connectix_username?: string;
   reseller_id?: string;
   reseller_name?: string;
+  is_direct_admin?: boolean;
+  live_service?: CustomerLiveService | null;
   status: string;
   version: number;
   created_at: string;
@@ -234,6 +252,25 @@ export type SubscriptionsSummary = {
   total_profit_toman?: number;
   currency: string;
 };
+export type BotMenuButton = {
+  key: string;
+  label: string;
+  enabled: boolean;
+};
+export type BotCustomButton = {
+  id: string;
+  label: string;
+  type: "url" | "text";
+  value: string;
+};
+export type BotUiConfig = {
+  menu_buttons: BotMenuButton[];
+  custom_buttons: BotCustomButton[];
+  support_text: string;
+  channel_url: string;
+  show_qr_on_delivery: boolean;
+  show_link_on_delivery: boolean;
+};
 export type TelegramBotItem = {
   id: string | null;
   status: "unconfigured" | "active" | "disabled" | "error";
@@ -244,6 +281,7 @@ export type TelegramBotItem = {
   owner_telegram_id?: number | null;
   welcome_message: string;
   support_username: string;
+  ui_config?: BotUiConfig;
   last_checked_at: string | null;
   last_error: string;
   updates_count: number;
@@ -252,6 +290,7 @@ export type AdminBotRow = {
   reseller_id: string;
   reseller_name: string;
   reseller_status: string;
+  is_direct_admin?: boolean;
   bot: TelegramBotItem;
 };
 export type PlanPolicyRow = {
@@ -383,8 +422,13 @@ export type DashboardData = {
     balance?: {
       wallet_balance: number;
       currency: string;
-      available_credit: number;
+      debt_amount?: number;
+      current_invoice_amount?: number | null;
+      unpaid_invoices_amount?: number;
+      credit_limit?: number | null;
+      available_credit: number | null;
       is_blocked: boolean;
+      is_blocked_by_unpaid_invoice?: boolean;
     };
     enabled_plans?: ConnectixPlan[];
   };
@@ -434,6 +478,12 @@ export const auditLabels: Record<string, string> = {
   "customer.connectix_updated": "ویرایش مشخصات سرویس مشتری",
   "customer.connectix_toggled": "تغییر وضعیت اشتراک",
   "customer.connectix_extended": "تمدید زمانی اشتراک",
+  "customer.connectix_plan_deleted": "حذف پلن اشتراک",
+  "customer.connectix_deleted": "حذف اکانت سرویس بالادستی",
+  "upstream.plan_updated": "ویرایش طرح در سرور مرکزی",
+  "upstream.plan_deleted": "حذف طرح از سرور مرکزی",
+  "upstream.plans_reordered": "مرتب‌سازی طرح‌های سرور مرکزی",
+  "upstream.coupon_updated": "ویرایش کد تخفیف سرور مرکزی",
   "wallet.credited": "شارژ کیف پول",
   "wallet.debited": "کسر از کیف پول",
   "wallet.recharge_requested": "ثبت درخواست شارژ کیف پول",

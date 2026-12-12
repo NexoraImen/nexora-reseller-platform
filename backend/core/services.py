@@ -32,12 +32,71 @@ from .models import (
     WalletEntry,
     WalletJournal,
 )
-from .policy import PROFILES
+from .policy import PERMISSIONS, PROFILES
 
 
 def require_admin(user):
     if not user.is_authenticated or not user.is_superuser or user.reseller_id:
         raise PermissionDenied()
+
+
+def get_or_create_admin_direct_reseller(admin_user=None) -> Reseller:
+    """Return the singleton direct-admin Reseller portfolio used for Admin's own customers & direct sales."""
+    if admin_user is not None:
+        require_admin(admin_user)
+    with transaction.atomic(using="control"):
+        tenant = Reseller.objects.using("control").filter(is_direct_admin=True).order_by("created_at").first()
+        if tenant is None:
+            tenant = Reseller.objects.using("control").create(
+                name="فروش مستقیم مدیر",
+                status=Reseller.Status.ACTIVE,
+                permissions=list(PERMISSIONS),
+                max_customers=100000,
+                low_balance_threshold_toman=0,
+                is_direct_admin=True,
+            )
+            ensure_wallet_accounts(tenant, using="control")
+        return tenant
+
+
+def create_admin_customer(actor, data):
+    """Create a customer on behalf of Admin (defaults to direct-admin personal portfolio)."""
+    require_admin(actor)
+    clean = dict(data)
+    clean.pop("expected_version", None)
+    reseller_id = clean.pop("reseller_id", None)
+    if reseller_id is None:
+        direct_tenant = get_or_create_admin_direct_reseller(actor)
+        target_reseller_id = direct_tenant.id
+    else:
+        target_reseller_id = reseller_id
+
+    with transaction.atomic(using="control"):
+        tenant = Reseller.objects.using("control").select_for_update().get(pk=target_reseller_id)
+        if not tenant.is_direct_admin:
+            pending_customers = (
+                PurchaseOrder.objects.using("control")
+                .filter(
+                    reseller=tenant,
+                    customer__isnull=True,
+                    operation=PurchaseOrder.Operation.CREATE_CLIENT,
+                    status__in=[
+                        PurchaseOrder.Status.RESERVED,
+                        PurchaseOrder.Status.DISPATCHING,
+                        PurchaseOrder.Status.UNKNOWN,
+                    ],
+                )
+                .count()
+            )
+            if (
+                Customer.objects.using("control").filter(reseller=tenant).exclude(status="archived").count()
+                + pending_customers
+                >= tenant.max_customers
+            ):
+                raise Conflict("سقف مشتریان مجاز نماینده تکمیل شده است.")
+        customer = Customer.objects.using("control").create(reseller=tenant, **clean)
+        audit(actor, tenant, "customer.created", customer=customer, using="control")
+        return customer, tenant
 
 
 def require_permission(user, permission, *, lock=False):
@@ -496,6 +555,7 @@ def provision_connectix_subscription(
     email="",
     telegram_id="",
     enable_plan_after_first_login=None,
+    is_child_protection_enabled=None,
 ):
     required_perm = (
         "subscriptions.create"
@@ -520,6 +580,7 @@ def provision_connectix_subscription(
                 "email": email,
                 "telegram_id": telegram_id,
                 "enable_plan_after_first_login": enable_plan_after_first_login,
+                "is_child_protection_enabled": is_child_protection_enabled,
             },
             sort_keys=True,
             ensure_ascii=False,
@@ -745,6 +806,7 @@ def provision_connectix_subscription(
             email=email or (customer.email if customer else ""),
             telegram_id=telegram_id,
             enable_plan_after_first_login=enable_plan_after_first_login,
+            is_child_protection_enabled=is_child_protection_enabled,
         )
     else:
         result = cx.add_plan_to_client(
@@ -838,6 +900,228 @@ def provision_connectix_subscription(
         order.save(using="control")
         audit(
             user,
+            tenant,
+            "subscription.purchase_unknown",
+            customer=order.customer,
+            fields=["operation", "plan_id"],
+            using="control",
+        )
+        return order, None, False
+
+
+def provision_admin_direct_subscription(
+    actor,
+    *,
+    operation,
+    plan_id,
+    idempotency_key,
+    customer_id=None,
+    customer_name="",
+    vpn_password="",
+    phone="",
+    email="",
+    telegram_id="",
+    enable_plan_after_first_login=None,
+    is_child_protection_enabled=None,
+):
+    """Provision or renew a Connectix subscription directly as Admin (no reseller wallet deduction)."""
+    require_admin(actor)
+    clean_key = idempotency_key.strip()
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            {
+                "admin_direct": True,
+                "operation": operation,
+                "customer_id": str(customer_id or ""),
+                "plan_id": str(plan_id),
+                "customer_name": customer_name.strip(),
+                "vpn_password": vpn_password,
+                "phone": phone,
+                "email": email,
+                "telegram_id": telegram_id,
+                "enable_plan_after_first_login": enable_plan_after_first_login,
+                "is_child_protection_enabled": is_child_protection_enabled,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+    if customer_id:
+        customer_ref = Customer.objects.using("control").select_related("reseller").get(pk=customer_id)
+        target_reseller_id = customer_ref.reseller_id
+    else:
+        direct_tenant = get_or_create_admin_direct_reseller(actor)
+        target_reseller_id = direct_tenant.id
+
+    with transaction.atomic(using="control"):
+        tenant = Reseller.objects.using("control").select_for_update().get(pk=target_reseller_id)
+        existing = (
+            PurchaseOrder.objects.using("control")
+            .select_for_update()
+            .filter(reseller=tenant, idempotency_key=clean_key)
+            .first()
+        )
+        if existing:
+            if existing.request_fingerprint != fingerprint:
+                raise Conflict("این کلید یکتا قبلاً با مشخصات متفاوتی استفاده شده است.")
+            return existing, None, True
+
+    if not cx.is_configured():
+        raise ValidationError({"service": "اتصال سرور مرکزی در تنظیمات سامانه پیکربندی نشده است."})
+    plans = cx.get_enabled_plans()
+    if plans is None:
+        raise ValidationError({"service": "دریافت فهرست طرح‌های فعال از سرور مرکزی ممکن نشد."})
+    selected_plan = next((p for p in plans if str(p.get("id")) == str(plan_id)), None)
+    if selected_plan is None:
+        raise ValidationError({"plan_id": "طرح انتخاب‌شده در فهرست طرح‌های فعال وجود ندارد."})
+
+    meta_map = _upstream_plan_metadata_map()
+    meta = meta_map.get(str(plan_id)) or {}
+    upstream_sell_price = max(0, cx._as_int(selected_plan.get("sell_price")))
+    upstream_price = max(0, cx._as_int(meta.get("price"))) or upstream_sell_price
+    profit_toman = upstream_sell_price - upstream_price
+    plan_title = str(selected_plan.get("seller_persian_title") or selected_plan.get("title") or "")[:160]
+
+    upstream_balance = cx.get_balance()
+    if upstream_balance is not None and upstream_balance.get("is_blocked_by_unpaid_invoice"):
+        raise Conflict("حساب اصلی سرور مرکزی به‌علت فاکتور پرداخت‌نشده موقتاً مسدود است.")
+
+    # Step 1: Create RESERVED order with amount_toman=0 (no reseller wallet deduction)
+    with transaction.atomic(using="control"):
+        tenant = Reseller.objects.using("control").select_for_update().get(pk=target_reseller_id)
+        existing = (
+            PurchaseOrder.objects.using("control")
+            .select_for_update()
+            .filter(reseller=tenant, idempotency_key=clean_key)
+            .first()
+        )
+        if existing:
+            if existing.request_fingerprint != fingerprint:
+                raise Conflict("این کلید یکتا قبلاً با مشخصات متفاوتی استفاده شده است.")
+            return existing, None, True
+
+        customer = None
+        if customer_id:
+            customer = Customer.objects.using("control").select_for_update().get(pk=customer_id)
+            if customer.status == Customer.Status.ARCHIVED:
+                raise Conflict("مشتری بایگانی شده است.")
+            if operation == PurchaseOrder.Operation.CREATE_CLIENT and customer.connectix_client_id:
+                raise Conflict("این مشتری قبلاً به یک اکانت سرویس متصل است.")
+            if operation == PurchaseOrder.Operation.ADD_PLAN and not customer.connectix_client_id:
+                raise ValidationError({"customer_id": "این مشتری هنوز اکانت سرویس متصل ندارد."})
+        elif operation == PurchaseOrder.Operation.ADD_PLAN:
+            raise ValidationError({"customer_id": "انتخاب مشتری برای افزودن پلن الزامی است."})
+
+        order = PurchaseOrder.objects.using("control").create(
+            reseller=tenant,
+            actor=actor,
+            customer=customer,
+            operation=operation,
+            status=PurchaseOrder.Status.RESERVED,
+            plan_id=plan_id,
+            plan_title=plan_title,
+            amount_toman=0,
+            wholesale_price_toman=upstream_price,
+            retail_price_toman=upstream_sell_price,
+            profit_toman=profit_toman,
+            idempotency_key=clean_key,
+            request_fingerprint=fingerprint,
+            connectix_client_id=customer.connectix_client_id if customer else None,
+            reserve_journal=None,
+        )
+
+    # Step 2: Atomic single-dispatch claim
+    claimed = (
+        PurchaseOrder.objects.using("control")
+        .filter(pk=order.id, status=PurchaseOrder.Status.RESERVED)
+        .update(status=PurchaseOrder.Status.DISPATCHING, dispatched_at=timezone.now())
+    )
+    if claimed != 1:
+        return PurchaseOrder.objects.using("control").get(pk=order.id), None, True
+
+    # Step 3: Upstream HTTP call outside any database lock
+    if operation == PurchaseOrder.Operation.CREATE_CLIENT:
+        result = cx.create_client(
+            password=vpn_password,
+            plan_id=str(plan_id),
+            name=customer_name or (customer.name if customer else ""),
+            phone=phone or (customer.phone if customer else ""),
+            email=email or (customer.email if customer else ""),
+            telegram_id=telegram_id,
+            enable_plan_after_first_login=enable_plan_after_first_login,
+            is_child_protection_enabled=is_child_protection_enabled,
+        )
+    else:
+        result = cx.add_plan_to_client(
+            client_id=str(order.connectix_client_id),
+            plan_id=str(plan_id),
+        )
+
+    # Step 4: Settle locally
+    with transaction.atomic(using="control"):
+        order = PurchaseOrder.objects.using("control").select_for_update().get(pk=order.id)
+        if order.status != PurchaseOrder.Status.DISPATCHING:
+            return order, None, False
+        tenant = Reseller.objects.using("control").get(pk=order.reseller_id)
+        outcome = result["outcome"]
+        order.upstream_status_code = result["status_code"]
+
+        if outcome == "succeeded":
+            if operation == PurchaseOrder.Operation.CREATE_CLIENT:
+                upstream_client_id = result["data"]["client_id"]
+                order.connectix_client_id = upstream_client_id
+                if order.customer_id:
+                    cust = Customer.objects.using("control").select_for_update().get(pk=order.customer_id)
+                    cust.connectix_client_id = upstream_client_id
+                    cust.version += 1
+                    cust.save(using="control", update_fields=["connectix_client_id", "version", "updated_at"])
+                else:
+                    cust = Customer.objects.using("control").create(
+                        reseller=tenant,
+                        name=(customer_name or "مشتری مستقیم").strip()[:120],
+                        phone=phone.strip()[:32],
+                        email=email.strip(),
+                        telegram_id=telegram_id.strip()[:64],
+                        connectix_client_id=upstream_client_id,
+                    )
+                    order.customer = cust
+            order.status = PurchaseOrder.Status.SUCCEEDED
+            order.resolved_at = timezone.now()
+            order.save(using="control")
+            audit(
+                actor,
+                tenant,
+                "subscription.admin_direct_purchased",
+                customer=order.customer,
+                fields=["operation", "plan_id"],
+                using="control",
+            )
+            return order, result.get("data"), False
+
+        if outcome == "rejected":
+            order.status = PurchaseOrder.Status.FAILED
+            order.error_message = (result.get("message") or "درخواست توسط سرور مرکزی رد شد.")[:255]
+            order.resolved_at = timezone.now()
+            order.save(using="control")
+            audit(
+                actor,
+                tenant,
+                "subscription.purchase_failed",
+                customer=order.customer,
+                fields=["operation", "plan_id"],
+                using="control",
+            )
+            return order, None, False
+
+        order.status = PurchaseOrder.Status.UNKNOWN
+        order.error_message = (
+            result.get("message") or "پاسخ قطعی دریافت نشد؛ سفارش نیازمند بررسی دستی است."
+        )[:255]
+        order.save(using="control")
+        audit(
+            actor,
             tenant,
             "subscription.purchase_unknown",
             customer=order.customer,
@@ -1309,7 +1593,7 @@ def save_admin_plan_rule(actor, plan_id, data):
                 if rule.default_wholesale_price_toman is not None
                 else max(0, cx._as_int((raw or {}).get("sell_price")))
             )
-            all_resellers = list(Reseller.objects.using("control").all())
+            all_resellers = list(Reseller.objects.using("control").filter(is_direct_admin=False))
             for tenant in all_resellers:
                 tid = str(tenant.id)
                 pol = (
@@ -1412,6 +1696,8 @@ def enrich_customer_service_details(customer: Customer, *, using="default"):
             ]
             sub_link = details.get("subscription_link") or ""
             details["qr_svg_data_uri"] = tg.build_qr_svg_data_uri(sub_link) if sub_link else ""
+            details.setdefault("is_child_protection_enabled", False)
+            details.setdefault("notes", "")
             details["provider_capabilities"] = {
                 "online_status": False,
                 "last_connection_at": False,
@@ -1464,6 +1750,180 @@ def update_customer_service(user, customer_id, data):
     return res["data"]
 
 
+def admin_update_customer_service(actor, customer_id, data):
+    require_admin(actor)
+    customer = Customer.objects.using("control").select_related("reseller").get(pk=customer_id)
+    if not customer.connectix_client_id:
+        raise ValidationError({"service": "این مشتری هنوز به اکانت سرویس متصل نیست."})
+    res = cx.update_upstream_client(
+        client_id=str(customer.connectix_client_id),
+        name=customer.name,
+        password=data.get("password") or None,
+        notes=data.get("notes"),
+        is_child_protection_enabled=data.get("is_child_protection_enabled"),
+    )
+    if res["outcome"] != "succeeded":
+        raise ValidationError({"service": res.get("message") or "به‌روزرسانی اطلاعات سرویس انجام نشد."})
+    audit(
+        actor,
+        customer.reseller,
+        "customer.connectix_updated",
+        customer=customer,
+        fields=[k for k in data if data.get(k) is not None],
+        using="control",
+    )
+    return res["data"]
+
+
+DEFAULT_BOT_MENU_BUTTONS: list[dict] = [
+    {"key": "account", "label": "👤 وضعیت حساب", "enabled": True},
+    {"key": "wallet", "label": "💰 کیف پول", "enabled": True},
+    {"key": "plans", "label": "🏷️ طرح‌ها و سود", "enabled": True},
+    {"key": "buy", "label": "🛒 ساخت مشتری و خرید", "enabled": True},
+    {"key": "customers", "label": "👥 فهرست مشتریان", "enabled": True},
+    {"key": "search", "label": "🔍 جست‌وجوی مشتری", "enabled": True},
+    {"key": "orders", "label": "📦 تاریخچهٔ سفارش‌ها", "enabled": True},
+    {"key": "support", "label": "🆘 پشتیبانی", "enabled": True},
+]
+_VALID_MENU_KEYS = {item["key"]: item for item in DEFAULT_BOT_MENU_BUTTONS}
+_ALLOWED_URL_PREFIXES = ("https://", "http://", "tg://")
+
+
+def default_bot_ui_config() -> dict:
+    return {
+        "menu_buttons": [dict(item) for item in DEFAULT_BOT_MENU_BUTTONS],
+        "custom_buttons": [],
+        "support_text": "",
+        "channel_url": "",
+        "show_qr_on_delivery": True,
+        "show_link_on_delivery": True,
+    }
+
+
+def normalize_bot_ui_config(raw: dict | None, *, strict: bool = False) -> dict:
+    defaults = default_bot_ui_config()
+    if raw is None or raw == {}:
+        return defaults
+    if not isinstance(raw, dict):
+        if strict:
+            raise ValidationError({"ui_config": "پیکربندی رابط ربات باید یک شیء معتبر باشد."})
+        return defaults
+
+    # 1. menu_buttons
+    menu_out: list[dict] = []
+    seen_keys: set[str] = set()
+    raw_menu = raw.get("menu_buttons")
+    if raw_menu is not None:
+        if not isinstance(raw_menu, list):
+            if strict:
+                raise ValidationError({"ui_config": "فهرست دکمه‌های منو باید آرایه باشد."})
+        else:
+            for item in raw_menu:
+                if not isinstance(item, dict):
+                    if strict:
+                        raise ValidationError({"ui_config": "ساختار دکمهٔ منو نامعتبر است."})
+                    continue
+                key = str(item.get("key") or "").strip()
+                if key not in _VALID_MENU_KEYS:
+                    if strict:
+                        raise ValidationError({"ui_config": f"کلید دکمهٔ منو نامعتبر است: {key}"})
+                    continue
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                raw_label = str(item.get("label") or "").strip()
+                if not raw_label or len(raw_label) > 36:
+                    if strict:
+                        raise ValidationError({"ui_config": "عنوان هر دکمهٔ منو باید بین ۱ تا ۳۶ نویسه باشد."})
+                    raw_label = (raw_label or _VALID_MENU_KEYS[key]["label"])[:36]
+                menu_out.append(
+                    {
+                        "key": key,
+                        "label": raw_label,
+                        "enabled": bool(item.get("enabled", True)),
+                    }
+                )
+    for item in DEFAULT_BOT_MENU_BUTTONS:
+        if item["key"] not in seen_keys:
+            menu_out.append(dict(item))
+
+    # 2. custom_buttons (max 4)
+    custom_out: list[dict] = []
+    seen_custom_ids: set[str] = set()
+    raw_custom = raw.get("custom_buttons")
+    if raw_custom is not None:
+        if not isinstance(raw_custom, list):
+            if strict:
+                raise ValidationError({"ui_config": "فهرست دکمه‌های سفارشی باید آرایه باشد."})
+        else:
+            if strict and len(raw_custom) > 4:
+                raise ValidationError({"ui_config": "حداکثر ۴ دکمهٔ سفارشی مجاز است."})
+            for idx, item in enumerate(raw_custom[:4]):
+                if not isinstance(item, dict):
+                    if strict:
+                        raise ValidationError({"ui_config": "ساختار دکمهٔ سفارشی نامعتبر است."})
+                    continue
+                raw_id = "".join(
+                    ch
+                    for ch in str(item.get("id") or f"custom_{idx + 1}").strip()
+                    if ch.isalnum() or ch in "_-"
+                )[:24]
+                if not raw_id:
+                    raw_id = f"custom_{idx + 1}"
+                while raw_id in seen_custom_ids:
+                    raw_id = f"{raw_id[:20]}_{idx + 1}"
+                seen_custom_ids.add(raw_id)
+
+                label = str(item.get("label") or "").strip()
+                btype = str(item.get("type") or "").strip().lower()
+                value = str(item.get("value") or "").strip()
+                if not label or len(label) > 36:
+                    if strict:
+                        raise ValidationError({"ui_config": "عنوان دکمهٔ سفارشی باید بین ۱ تا ۳۶ نویسه باشد."})
+                    continue
+                if btype not in {"url", "text"}:
+                    if strict:
+                        raise ValidationError({"ui_config": "نوع دکمهٔ سفارشی باید url یا text باشد."})
+                    continue
+                if not value or len(value) > 500:
+                    if strict:
+                        raise ValidationError(
+                            {"ui_config": "مقدار دکمهٔ سفارشی باید بین ۱ تا ۵۰۰ نویسه باشد."}
+                        )
+                    continue
+                if btype == "url" and not value.startswith(_ALLOWED_URL_PREFIXES):
+                    if strict:
+                        raise ValidationError(
+                            {"ui_config": "نشانی دکمهٔ لینکی باید با https://، http:// یا tg:// شروع شود."}
+                        )
+                    continue
+                custom_out.append({"id": raw_id, "label": label, "type": btype, "value": value})
+
+    # 3. support_text & channel_url
+    support_text = str(raw.get("support_text") or "").strip()
+    if strict and len(support_text) > 500:
+        raise ValidationError({"ui_config": "متن پشتیبانی سفارشی حداکثر ۵۰۰ نویسه می‌تواند باشد."})
+    support_text = support_text[:500]
+
+    channel_url = str(raw.get("channel_url") or "").strip()
+    if strict and len(channel_url) > 250:
+        raise ValidationError({"ui_config": "نشانی کانال حداکثر ۲۵۰ نویسه می‌تواند باشد."})
+    if channel_url and not channel_url.startswith(_ALLOWED_URL_PREFIXES):
+        if strict:
+            raise ValidationError({"ui_config": "نشانی کانال باید با https://، http:// یا tg:// شروع شود."})
+        channel_url = ""
+    channel_url = channel_url[:250]
+
+    return {
+        "menu_buttons": menu_out,
+        "custom_buttons": custom_out,
+        "support_text": support_text,
+        "channel_url": channel_url,
+        "show_qr_on_delivery": bool(raw.get("show_qr_on_delivery", True)),
+        "show_link_on_delivery": bool(raw.get("show_link_on_delivery", True)),
+    }
+
+
 def sanitize_bot(bot: TelegramBot | None, updates_count: int = 0) -> dict:
     if not bot:
         return {
@@ -1476,6 +1936,7 @@ def sanitize_bot(bot: TelegramBot | None, updates_count: int = 0) -> dict:
             "owner_telegram_id": None,
             "welcome_message": TelegramBot._meta.get_field("welcome_message").default,
             "support_username": "",
+            "ui_config": default_bot_ui_config(),
             "last_checked_at": None,
             "last_error": "",
             "updates_count": 0,
@@ -1490,22 +1951,25 @@ def sanitize_bot(bot: TelegramBot | None, updates_count: int = 0) -> dict:
         "owner_telegram_id": bot.owner_telegram_id,
         "welcome_message": bot.welcome_message,
         "support_username": bot.support_username,
+        "ui_config": normalize_bot_ui_config(bot.ui_config),
         "last_checked_at": bot.last_checked_at.isoformat() if bot.last_checked_at else None,
         "last_error": bot.last_error,
         "updates_count": updates_count,
     }
 
 
-def configure_reseller_bot(
-    user,
+def _configure_bot_for_tenant(
+    actor,
+    tenant_id,
     *,
     bot_token="",
     welcome_message=None,
     support_username=None,
     owner_telegram_id=...,
+    ui_config=...,
 ):
-    require_permission(user, "bot.manage")
     clean_token = str(bot_token or "").strip()
+    normalized_ui = normalize_bot_ui_config(ui_config, strict=True) if ui_config is not ... else None
     bot_info = None
     plain_secret = None
     secret_hash = None
@@ -1516,7 +1980,7 @@ def configure_reseller_bot(
         plain_secret, secret_hash = tg.generate_webhook_secret()
 
     with transaction.atomic(using="control"):
-        tenant = Reseller.objects.using("control").select_for_update().get(pk=user.reseller_id)
+        tenant = Reseller.objects.using("control").select_for_update().get(pk=tenant_id)
         bot, _ = TelegramBot.objects.using("control").get_or_create(reseller=tenant)
         changed = []
         if clean_token:
@@ -1539,16 +2003,61 @@ def configure_reseller_bot(
         if owner_telegram_id is not ...:
             bot.owner_telegram_id = owner_telegram_id
             changed.append("owner_telegram_id")
+        if normalized_ui is not None:
+            bot.ui_config = normalized_ui
+            changed.append("ui_config")
         bot.save(using="control")
-        audit(user, tenant, "bot.configured", fields=changed or ["settings"], using="control")
+        audit(actor, tenant, "bot.configured", fields=changed or ["settings"], using="control")
         updates_count = TelegramUpdateLog.objects.using("control").filter(bot=bot).count()
         return bot, plain_secret, updates_count
 
 
-def generate_bot_pairing_code(user):
+def configure_reseller_bot(
+    user,
+    *,
+    bot_token="",
+    welcome_message=None,
+    support_username=None,
+    owner_telegram_id=...,
+    ui_config=...,
+):
     require_permission(user, "bot.manage")
+    return _configure_bot_for_tenant(
+        user,
+        user.reseller_id,
+        bot_token=bot_token,
+        welcome_message=welcome_message,
+        support_username=support_username,
+        owner_telegram_id=owner_telegram_id,
+        ui_config=ui_config,
+    )
+
+
+def admin_configure_bot(
+    actor,
+    reseller_id,
+    *,
+    bot_token="",
+    welcome_message=None,
+    support_username=None,
+    owner_telegram_id=...,
+    ui_config=...,
+):
+    require_admin(actor)
+    return _configure_bot_for_tenant(
+        actor,
+        reseller_id,
+        bot_token=bot_token,
+        welcome_message=welcome_message,
+        support_username=support_username,
+        owner_telegram_id=owner_telegram_id,
+        ui_config=ui_config,
+    )
+
+
+def _generate_bot_pairing_code_for_tenant(tenant_id):
     with transaction.atomic(using="control"):
-        tenant = Reseller.objects.using("control").select_for_update().get(pk=user.reseller_id)
+        tenant = Reseller.objects.using("control").select_for_update().get(pk=tenant_id)
         bot, _ = TelegramBot.objects.using("control").get_or_create(reseller=tenant)
         if not bot.encrypted_token:
             raise Conflict("ابتدا توکن ربات تلگرام را ثبت کنید.")
@@ -1562,9 +2071,18 @@ def generate_bot_pairing_code(user):
         return code, expires
 
 
-def test_reseller_bot(user):
+def generate_bot_pairing_code(user):
     require_permission(user, "bot.manage")
-    bot = TelegramBot.objects.using("control").filter(reseller_id=user.reseller_id).first()
+    return _generate_bot_pairing_code_for_tenant(user.reseller_id)
+
+
+def admin_generate_bot_pairing_code(actor, reseller_id):
+    require_admin(actor)
+    return _generate_bot_pairing_code_for_tenant(reseller_id)
+
+
+def _test_bot_for_tenant(tenant_id):
+    bot = TelegramBot.objects.using("control").filter(reseller_id=tenant_id).first()
     if not bot or not bot.encrypted_token:
         raise ValidationError({"bot": "ابتدا توکن ربات را ثبت کنید."})
     raw_token = tg.decrypt_token(bot.encrypted_token)
@@ -1586,6 +2104,16 @@ def test_reseller_bot(user):
         bot.save(using="control")
     updates_count = TelegramUpdateLog.objects.using("control").filter(bot=bot).count()
     return bot, ok, err, updates_count
+
+
+def test_reseller_bot(user):
+    require_permission(user, "bot.manage")
+    return _test_bot_for_tenant(user.reseller_id)
+
+
+def admin_test_bot(actor, reseller_id):
+    require_admin(actor)
+    return _test_bot_for_tenant(reseller_id)
 
 
 def admin_set_bot_status(actor, reseller_id, status_value):
@@ -1736,7 +2264,7 @@ def get_reports_summary(user, *, days: int = 30):
     }
 
     if user.is_superuser:
-        resellers = list(Reseller.objects.using("control").order_by("name"))
+        resellers = list(Reseller.objects.using("control").filter(is_direct_admin=False).order_by("name"))
         balances = {
             acc.reseller_id: int(acc.balance)
             for acc in WalletAccount.objects.using("control").filter(

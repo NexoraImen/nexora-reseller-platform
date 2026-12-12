@@ -28,6 +28,20 @@ class CustomerInput(StrictSerializer):
     expected_version = serializers.IntegerField(min_value=1, required=False, write_only=True)
 
 
+class AdminCustomerCreateInput(StrictSerializer):
+    name = serializers.CharField(max_length=120)
+    email = serializers.EmailField(required=False, allow_blank=True)
+    phone = serializers.CharField(max_length=32, required=False, allow_blank=True)
+    telegram_id = serializers.CharField(max_length=64, required=False, allow_blank=True)
+    status = serializers.CharField(required=False)
+    reseller_id = serializers.UUIDField(required=False, allow_null=True)
+
+    def validate_status(self, value):
+        if value not in {"active", "suspended"}:
+            raise serializers.ValidationError("وضعیت معتبر نیست.")
+        return value
+
+
 class CustomerOutput(serializers.ModelSerializer):
     class Meta:
         model = Customer
@@ -218,6 +232,7 @@ class ProvisionOrderInput(StrictSerializer):
     email = serializers.EmailField(required=False, allow_blank=True)
     telegram_id = serializers.CharField(required=False, allow_blank=True, max_length=64)
     enable_plan_after_first_login = serializers.BooleanField(required=False)
+    is_child_protection_enabled = serializers.BooleanField(required=False)
 
     def validate(self, attrs):
         if attrs["operation"] == "create_client":
@@ -244,6 +259,10 @@ class CustomerConnectixToggleInput(StrictSerializer):
 class CustomerConnectixExtendInput(StrictSerializer):
     client_plan_id = serializers.UUIDField()
     extend_days = serializers.IntegerField(min_value=1, max_value=100)
+
+
+class CustomerConnectixDeletePlanInput(StrictSerializer):
+    client_plan_id = serializers.UUIDField()
 
 
 class CustomerServiceUpdateInput(StrictSerializer):
@@ -365,6 +384,7 @@ class BotConfigInput(StrictSerializer):
     welcome_message = serializers.CharField(required=False, allow_blank=True, max_length=1000)
     support_username = serializers.CharField(required=False, allow_blank=True, max_length=64)
     owner_telegram_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    ui_config = serializers.JSONField(required=False)
 
 
 class BotStatusInput(StrictSerializer):

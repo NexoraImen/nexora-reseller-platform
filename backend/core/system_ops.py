@@ -53,7 +53,7 @@ def read_installed_version() -> str:
             val = path.read_text(encoding="utf-8").strip()
             if val:
                 return val
-    return "0.3.1"
+    return "0.4.0"
 
 
 def _parse_semver(version_text: str) -> tuple[int, ...]:
@@ -115,6 +115,12 @@ def check_latest_github_release(*, force: bool = False) -> dict[str, Any]:
     return result
 
 
+def _audit_admin_op(actor, action: str, fields: list[str] | tuple[str, ...] = ()) -> None:
+    tenant = Reseller.objects.using("control").order_by("created_at").first()
+    if tenant is not None:
+        services.audit(actor, tenant, action, fields=fields, using="control")
+
+
 class AdminSystemStatus(APIView):
     @extend_schema(responses=OpenApiTypes.OBJECT)
     def get(self, request):
@@ -126,7 +132,7 @@ class AdminSystemStatus(APIView):
         update_available = bool(latest_ver and _parse_semver(latest_ver) > _parse_semver(current_version))
 
         counts = {
-            "resellers": Reseller.objects.using("control").count(),
+            "resellers": Reseller.objects.using("control").filter(is_direct_admin=False).count(),
             "customers": Customer.objects.using("control").exclude(status="archived").count(),
             "orders": PurchaseOrder.objects.using("control").count(),
             "journals": WalletJournal.objects.using("control").count(),
@@ -134,6 +140,8 @@ class AdminSystemStatus(APIView):
             .filter(status="pending")
             .count(),
         }
+        configured = cx.is_configured()
+        balance = cx.get_balance() if configured else None
 
         return Response(
             {
@@ -142,9 +150,10 @@ class AdminSystemStatus(APIView):
                     "release": {**release, "update_available": update_available},
                     "counts": counts,
                     "connectix": {
-                        "configured": cx.is_configured(),
+                        "configured": configured,
                         "base_url": getattr(settings, "CONNECTIX_API_BASE_URL", ""),
                         "spec_version": "1.2.0",
+                        "balance": balance,
                     },
                     "commands": {
                         "update": "sudo nexora-reseller update",
@@ -275,11 +284,7 @@ class AdminSystemBackupExport(APIView):
         }
         canonical = json.dumps(snapshot_data, ensure_ascii=False, sort_keys=True).encode("utf-8")
         digest = hashlib.sha256(canonical).hexdigest()
-        AuditLog.objects.using("control").create(
-            actor=request.user,
-            action="system.backup_exported",
-            changed_fields=["sha256"],
-        )
+        _audit_admin_op(request.user, "system.backup_exported", ["sha256"])
         return Response(
             {
                 "meta": {
@@ -317,12 +322,75 @@ class AdminUpstreamPlanVisibility(APIView):
         )
         if result["outcome"] != "succeeded":
             raise ValidationError(result.get("message") or "اعمال تنظیم در سرور مرکزی ناموفق بود.")
-        AuditLog.objects.using("control").create(
-            actor=request.user,
-            action="upstream.plan_visibility_updated",
-            changed_fields=[ser.validated_data["target"]],
-        )
+        _audit_admin_op(request.user, "upstream.plan_visibility_updated", [ser.validated_data["target"]])
         return Response({"data": {"ok": True, "message": result.get("message") or "ذخیره شد."}})
+
+
+class UpstreamPlanUpdateInput(serializers.Serializer):
+    net_profit = serializers.IntegerField(min_value=1, max_value=10_000_000_000)
+    sell_price = serializers.IntegerField(min_value=1, max_value=10_000_000_000)
+    seller_persian_title = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=50
+    )
+    seller_english_title = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=50
+    )
+
+
+class AdminUpstreamPlanUpdate(APIView):
+    @extend_schema(request=UpstreamPlanUpdateInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, plan_id: str):
+        services.require_admin(request.user)
+        ser = UpstreamPlanUpdateInput(data=request.data)
+        ser.is_valid(raise_exception=True)
+        result = cx.update_plan(plan_id, **ser.validated_data)
+        if result["outcome"] != "succeeded":
+            raise ValidationError(result.get("message") or "به‌روزرسانی طرح در سرور مرکزی ناموفق بود.")
+        _audit_admin_op(request.user, "upstream.plan_updated", ["net_profit", "sell_price"])
+        return Response(
+            {
+                "data": {
+                    "ok": True,
+                    "message": result.get("message") or "طرح با موفقیت به‌روزرسانی شد.",
+                    "plan": result.get("data"),
+                }
+            }
+        )
+
+
+class AdminUpstreamPlanDelete(APIView):
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request, plan_id: str):
+        services.require_admin(request.user)
+        result = cx.delete_plan(plan_id)
+        if result["outcome"] != "succeeded":
+            raise ValidationError(result.get("message") or "حذف طرح از سرور مرکزی ناموفق بود.")
+        _audit_admin_op(request.user, "upstream.plan_deleted", ["plan_id"])
+        return Response({"data": {"ok": True, "message": result.get("message") or "طرح با موفقیت حذف شد."}})
+
+
+class PlanReorderItemInput(serializers.Serializer):
+    id = serializers.CharField(max_length=64)
+    index = serializers.IntegerField(min_value=0, max_value=10000)
+
+
+class PlanReorderInput(serializers.Serializer):
+    plans = PlanReorderItemInput(many=True, min_length=1, max_length=200)
+
+
+class AdminUpstreamPlanReorder(APIView):
+    @extend_schema(request=PlanReorderInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        services.require_admin(request.user)
+        ser = PlanReorderInput(data=request.data)
+        ser.is_valid(raise_exception=True)
+        result = cx.update_plan_indexes(ser.validated_data["plans"])
+        if result["outcome"] != "succeeded":
+            raise ValidationError(result.get("message") or "ذخیرهٔ ترتیب طرح‌ها در سرور مرکزی ناموفق بود.")
+        _audit_admin_op(request.user, "upstream.plans_reordered", ["plans"])
+        return Response(
+            {"data": {"ok": True, "message": result.get("message") or "ترتیب طرح‌ها با موفقیت ذخیره شد."}}
+        )
 
 
 class CouponCreateInput(serializers.Serializer):
@@ -341,6 +409,18 @@ class CouponCreateInput(serializers.Serializer):
         if not attrs.get("amount") and not attrs.get("per_cent"):
             raise ValidationError("مبلغ تخفیف یا درصد تخفیف باید مشخص شود.")
         return attrs
+
+
+class CouponUpdateInput(serializers.Serializer):
+    coupon_code = serializers.CharField(min_length=2, max_length=64, required=False)
+    is_applied_to_all_plans = serializers.BooleanField(required=False)
+    seller_plans_ids = serializers.ListField(child=serializers.CharField(max_length=64), required=False)
+    amount = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    per_cent = serializers.IntegerField(min_value=0, max_value=100, required=False, allow_null=True)
+    using_count = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    start_date = serializers.CharField(max_length=32, required=False, allow_blank=True, allow_null=True)
+    end_date = serializers.CharField(max_length=32, required=False, allow_blank=True, allow_null=True)
+    is_active = serializers.BooleanField(required=False)
 
 
 class CouponStatusInput(serializers.Serializer):
@@ -362,12 +442,21 @@ class AdminConnectixCoupons(APIView):
         result = cx.create_coupon(**ser.validated_data)
         if result["outcome"] != "succeeded":
             raise ValidationError(result.get("message") or "ثبت کد تخفیف در سرور مرکزی ناموفق بود.")
-        AuditLog.objects.using("control").create(
-            actor=request.user,
-            action="upstream.coupon_created",
-            changed_fields=["coupon_code"],
-        )
+        _audit_admin_op(request.user, "upstream.coupon_created", ["coupon_code"])
         return Response({"data": result.get("data") or {"ok": True}}, status=201)
+
+
+class AdminConnectixCouponUpdate(APIView):
+    @extend_schema(request=CouponUpdateInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, coupon_id: str):
+        services.require_admin(request.user)
+        ser = CouponUpdateInput(data=request.data)
+        ser.is_valid(raise_exception=True)
+        result = cx.update_coupon(coupon_id, **ser.validated_data)
+        if result["outcome"] != "succeeded":
+            raise ValidationError(result.get("message") or "ویرایش کد تخفیف در سرور مرکزی ناموفق بود.")
+        _audit_admin_op(request.user, "upstream.coupon_updated", list(ser.validated_data.keys()))
+        return Response({"data": result.get("data") or {"ok": True}})
 
 
 class AdminConnectixCouponStatus(APIView):
@@ -379,11 +468,7 @@ class AdminConnectixCouponStatus(APIView):
         result = cx.update_coupon_status(coupon_id=coupon_id, is_active=ser.validated_data["is_active"])
         if result["outcome"] != "succeeded":
             raise ValidationError(result.get("message") or "تغییر وضعیت کد تخفیف ناموفق بود.")
-        AuditLog.objects.using("control").create(
-            actor=request.user,
-            action="upstream.coupon_status_updated",
-            changed_fields=["is_active"],
-        )
+        _audit_admin_op(request.user, "upstream.coupon_status_updated", ["is_active"])
         return Response({"data": {"ok": True}})
 
 
@@ -394,9 +479,5 @@ class AdminConnectixCouponDelete(APIView):
         result = cx.delete_coupon(coupon_id=coupon_id)
         if result["outcome"] != "succeeded":
             raise ValidationError(result.get("message") or "حذف کد تخفیف ناموفق بود.")
-        AuditLog.objects.using("control").create(
-            actor=request.user,
-            action="upstream.coupon_deleted",
-            changed_fields=["coupon_id"],
-        )
+        _audit_admin_op(request.user, "upstream.coupon_deleted", ["coupon_id"])
         return Response({"data": {"ok": True}})

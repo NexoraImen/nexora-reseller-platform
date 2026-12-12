@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { AnimatePresence } from "motion/react";
 import {
+  ArrowDown,
+  ArrowUp,
+  Calculator,
   Check,
   History,
   Layers,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
   ShieldAlert,
   Tags,
+  Trash2,
   Users,
 } from "lucide-react";
 import {
@@ -25,6 +30,7 @@ import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
 import { errorText, Field, Modal } from "./shared-ui";
 import {
+  ConfirmDialog,
   EmptyState,
   FormSection,
   MoneyInput,
@@ -33,8 +39,15 @@ import {
   ToggleSwitch,
 } from "./ui-primitives";
 
+type CatalogPlanRow = PlanPolicyRow & {
+  is_default?: boolean;
+  net_profit?: number;
+  seller_persian_title?: string;
+  seller_english_title?: string;
+};
+
 type AdminPlansOverviewPayload = {
-  plans: PlanPolicyRow[];
+  plans: CatalogPlanRow[];
   categories: string[];
   upstream_options: {
     groups?: { id: string; name: string; fa_name?: string | null }[];
@@ -231,6 +244,123 @@ function AdminPlanRuleModal({
   );
 }
 
+function UpstreamPlanEditModal({
+  plan,
+  saved,
+  close,
+}: {
+  plan: CatalogPlanRow;
+  saved: (msg: string) => void;
+  close: () => void;
+}) {
+  const initialSell = plan.upstream_price_toman || plan.reseller_price_toman || 0;
+  const estimatedProfit =
+    plan.net_profit && plan.net_profit > 0
+      ? plan.net_profit
+      : plan.upstream_cost_toman && initialSell > plan.upstream_cost_toman
+        ? initialSell - plan.upstream_cost_toman
+        : Math.max(1000, Math.round(initialSell * 0.15));
+
+  const [sellPrice, setSellPrice] = useState(String(initialSell));
+  const [netProfit, setNetProfit] = useState(String(estimatedProfit));
+  const [persianTitle, setPersianTitle] = useState(plan.seller_persian_title || "");
+  const [englishTitle, setEnglishTitle] = useState(plan.seller_english_title || "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const sellNum = Number(normalizeDigits(sellPrice).replace(/[,٬_\s]/g, ""));
+    if (!Number.isSafeInteger(sellNum) || sellNum < 1) {
+      setError("قیمت فروش سرور مرکزی باید عدد صحیح بزرگ‌تر از صفر باشد.");
+      return;
+    }
+    const profitNum = Number(normalizeDigits(netProfit).replace(/[,٬_\s]/g, ""));
+    if (!Number.isSafeInteger(profitNum) || profitNum < 1) {
+      setError("سود خالص پایه باید عدد صحیح بزرگ‌تر از صفر باشد.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/admin/connectix/plans/${plan.id}/update`, "POST", {
+        sell_price: sellNum,
+        net_profit: profitNum,
+        seller_persian_title: persianTitle.trim(),
+        seller_english_title: englishTitle.trim(),
+      });
+      saved(`طرح «${persianTitle.trim() || plan.title}» در سرور مرکزی به‌روزرسانی شد.`);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`ویرایش طرح در سرور مرکزی · ${plan.title}`}
+      close={() => {
+        if (!busy) close();
+      }}
+    >
+      <form onSubmit={submit} className="grid gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <MoneyInput
+            label="قیمت فروش پایه (تومان)"
+            value={sellPrice}
+            onValueChange={setSellPrice}
+            suffix="تومان"
+            required
+          />
+          <MoneyInput
+            label="سود خالص پایه (تومان)"
+            value={netProfit}
+            onValueChange={setNetProfit}
+            suffix="تومان"
+            required
+          />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="عنوان فارسی دلخواه (اختیاری)">
+            <input
+              value={persianTitle}
+              onChange={(e) => setPersianTitle(e.target.value)}
+              maxLength={50}
+              placeholder={plan.upstream_title}
+            />
+          </Field>
+          <Field label="عنوان انگلیسی دلخواه (اختیاری)">
+            <input
+              dir="ltr"
+              value={englishTitle}
+              onChange={(e) => setEnglishTitle(e.target.value)}
+              maxLength={50}
+              placeholder="e.g. Monthly 30GB"
+            />
+          </Field>
+        </div>
+
+        {error && (
+          <StatusBanner tone="error" className="text-xs">
+            {error}
+          </StatusBanner>
+        )}
+
+        <footer className="mt-2 flex flex-wrap gap-2 border-t border-border pt-4">
+          <button className="primary" type="submit" disabled={busy}>
+            <Save size={15} aria-hidden="true" />
+            {busy ? "در حال ذخیره…" : "ذخیره در سرور مرکزی"}
+          </button>
+          <button className="secondary" type="button" disabled={busy} onClick={close}>
+            انصراف
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
 function CreatePlanModal({
   options,
   resellers,
@@ -249,14 +379,61 @@ function CreatePlanModal({
   const [devices, setDevices] = useState("1");
   const [traffic, setTraffic] = useState("30");
   const [isUnlimited, setIsUnlimited] = useState(false);
+  const [includeGiftDays, setIncludeGiftDays] = useState(false);
   const [sellPrice, setSellPrice] = useState("120000");
   const [netProfit, setNetProfit] = useState("20000");
   const [persianTitle, setPersianTitle] = useState("");
+  const [englishTitle, setEnglishTitle] = useState("");
   const [categoryName, setCategoryName] = useState("عمومی");
   const [restricted, setRestricted] = useState(false);
   const [assignedIds, setAssignedIds] = useState<string[]>([]);
+  const [checkingPrice, setCheckingPrice] = useState(false);
+  const [priceCheck, setPriceCheck] = useState<{ price?: number | null; title?: string } | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  async function handleCheckPrice() {
+    if (!groupId || !creditTimeId) {
+      setError("گروه و بازهٔ زمانی معتبر از سرور مرکزی در دسترس نیست.");
+      return;
+    }
+    const devicesNum = Number(normalizeDigits(devices).replace(/[,٬_\s]/g, ""));
+    if (!Number.isSafeInteger(devicesNum) || devicesNum < 1 || devicesNum > 4) {
+      setError("تعداد کاربر هم‌زمان باید عدد صحیح بین ۱ تا ۴ باشد.");
+      return;
+    }
+    const trafficNum = isUnlimited
+      ? null
+      : Number(normalizeDigits(traffic).replace(/[,٬_\s]/g, ""));
+    if (!isUnlimited && (!Number.isSafeInteger(trafficNum) || (trafficNum ?? -1) < 0)) {
+      setError("حجم طرح باید عدد صحیح نامنفی (به گیگابایت) باشد.");
+      return;
+    }
+    setCheckingPrice(true);
+    setError("");
+    try {
+      const res = await api<{
+        data: { price?: number | null; title?: string; plan_title?: string };
+      }>("/admin/plans/check-price", "POST", {
+        group_id: groupId,
+        count_of_devices: devicesNum,
+        credit_time_id: Number(creditTimeId),
+        is_unlimited: isUnlimited,
+        traffic_amount: trafficNum,
+        include_gift_days: includeGiftDays,
+      });
+      setPriceCheck({
+        price: res.data?.price ?? null,
+        title: res.data?.title || res.data?.plan_title || "",
+      });
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setCheckingPrice(false);
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -298,9 +475,11 @@ function CreatePlanModal({
           credit_time_id: Number(creditTimeId),
           is_unlimited: isUnlimited,
           traffic_amount: trafficNum,
+          include_gift_days: includeGiftDays,
           net_profit: netProfitNum,
           sell_price: sellPriceNum,
           seller_persian_title: persianTitle.trim(),
+          seller_english_title: englishTitle.trim(),
           category_name: categoryName.trim(),
           restricted_to_assigned: restricted,
           ...(restricted ? { assigned_reseller_ids: assignedIds } : {}),
@@ -319,7 +498,7 @@ function CreatePlanModal({
       title="ساخت طرح جدید"
       wide
       close={() => {
-        if (!busy) close();
+        if (!busy && !checkingPrice) close();
       }}
     >
       <form onSubmit={submit} className="grid gap-3">
@@ -335,7 +514,10 @@ function CreatePlanModal({
                   name="group_id"
                   label="گروه"
                   value={groupId}
-                  onChange={setGroupId}
+                  onChange={(val) => {
+                    setGroupId(val);
+                    setPriceCheck(null);
+                  }}
                   options={groups.map((g) => ({ value: g.id, label: g.fa_name || g.name }))}
                   className="w-full"
                 />
@@ -345,7 +527,10 @@ function CreatePlanModal({
                   name="credit_time"
                   label="مدت"
                   value={creditTimeId}
-                  onChange={setCreditTimeId}
+                  onChange={(val) => {
+                    setCreditTimeId(val);
+                    setPriceCheck(null);
+                  }}
                   options={creditTimes.map((ct) => ({
                     value: String(ct.id),
                     label: ct.title || `${digits(ct.period ?? 1)} ${ct.period_unit ?? ""}`,
@@ -356,7 +541,15 @@ function CreatePlanModal({
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="تعداد کاربر هم‌زمان (۱ تا ۴)">
-                <input dir="ltr" inputMode="numeric" value={devices} onChange={(e) => setDevices(e.target.value)} />
+                <input
+                  dir="ltr"
+                  inputMode="numeric"
+                  value={devices}
+                  onChange={(e) => {
+                    setDevices(e.target.value);
+                    setPriceCheck(null);
+                  }}
+                />
               </Field>
               <Field label="حجم (گیگابایت)">
                 <input
@@ -364,7 +557,10 @@ function CreatePlanModal({
                   inputMode="numeric"
                   disabled={isUnlimited}
                   value={isUnlimited ? "نامحدود" : traffic}
-                  onChange={(e) => setTraffic(e.target.value)}
+                  onChange={(e) => {
+                    setTraffic(e.target.value);
+                    setPriceCheck(null);
+                  }}
                 />
               </Field>
               <div className="flex items-end pb-3">
@@ -373,18 +569,85 @@ function CreatePlanModal({
                     type="checkbox"
                     className="size-4 accent-primary"
                     checked={isUnlimited}
-                    onChange={(e) => setIsUnlimited(e.target.checked)}
+                    onChange={(e) => {
+                      setIsUnlimited(e.target.checked);
+                      setPriceCheck(null);
+                    }}
                   />
                   حجم نامحدود
                 </label>
               </div>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="عنوان فارسی طرح">
-                <input value={persianTitle} onChange={(e) => setPersianTitle(e.target.value)} maxLength={50} />
+
+            <ToggleSwitch
+              label="افزودن روزهای هدیه"
+              description="روزهای هدیهٔ تعریف‌شده برای بازهٔ زمانی در سرور مرکزی روی این طرح لحاظ شود."
+              checked={includeGiftDays}
+              onChange={(next) => {
+                setIncludeGiftDays(next);
+                setPriceCheck(null);
+              }}
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5">
+              <div className="min-w-0 flex-1 text-xs">
+                {priceCheck ? (
+                  <div className="grid gap-0.5">
+                    <span className="font-semibold text-foreground tabular-nums">
+                      قیمت پایهٔ سرور مرکزی:{" "}
+                      <span className="text-accent-ink">
+                        {priceCheck.price !== null && priceCheck.price !== undefined
+                          ? `${digits(Math.round(priceCheck.price))} تومان`
+                          : "—"}
+                      </span>
+                    </span>
+                    {priceCheck.title && (
+                      <span className="truncate text-[11.5px] text-muted">
+                        عنوان پیشنهادی سرور: {priceCheck.title}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-muted">
+                    پیش از ثبت می‌توانید قیمت پایه و عنوان تولیدشده در سرور مرکزی را استعلام بگیرید.
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="secondary min-h-8 shrink-0 px-3 py-1 text-xs"
+                disabled={checkingPrice || busy}
+                onClick={() => void handleCheckPrice()}
+              >
+                <Calculator size={14} aria-hidden="true" />
+                {checkingPrice ? "در حال محاسبه…" : "محاسبهٔ قیمت پایه"}
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="عنوان فارسی دلخواه">
+                <input
+                  value={persianTitle}
+                  onChange={(e) => setPersianTitle(e.target.value)}
+                  maxLength={50}
+                  placeholder="اختیاری"
+                />
+              </Field>
+              <Field label="عنوان انگلیسی دلخواه">
+                <input
+                  dir="ltr"
+                  value={englishTitle}
+                  onChange={(e) => setEnglishTitle(e.target.value)}
+                  maxLength={50}
+                  placeholder="Optional"
+                />
               </Field>
               <Field label="دسته‌بندی در نکسورا">
-                <input value={categoryName} onChange={(e) => setCategoryName(e.target.value)} maxLength={80} />
+                <input
+                  value={categoryName}
+                  onChange={(e) => setCategoryName(e.target.value)}
+                  maxLength={80}
+                />
               </Field>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -434,12 +697,17 @@ function CreatePlanModal({
 
         <footer className="mt-2 flex flex-wrap gap-2 border-t border-border pt-4">
           {groups.length > 0 && creditTimes.length > 0 && (
-            <button className="primary" type="submit" disabled={busy}>
+            <button className="primary" type="submit" disabled={busy || checkingPrice}>
               <Plus size={15} aria-hidden="true" />
               {busy ? "در حال ساخت…" : "ایجاد طرح"}
             </button>
           )}
-          <button className="secondary" type="button" disabled={busy} onClick={close}>
+          <button
+            className="secondary"
+            type="button"
+            disabled={busy || checkingPrice}
+            onClick={close}
+          >
             بستن
           </button>
         </footer>
@@ -458,7 +726,12 @@ export default function PlansPage({ me }: { me: Me }) {
   const [adminOverview, setAdminOverview] = useState<AdminPlansOverviewPayload | null>(null);
   const [history, setHistory] = useState<PlanPriceHistoryItem[]>([]);
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [editingRule, setEditingRule] = useState<PlanPolicyRow | null>(null);
+  const [editingRule, setEditingRule] = useState<CatalogPlanRow | null>(null);
+  const [editingUpstream, setEditingUpstream] = useState<CatalogPlanRow | null>(null);
+  const [deletingPlan, setDeletingPlan] = useState<CatalogPlanRow | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [reordering, setReordering] = useState(false);
   const [creatingPlan, setCreatingPlan] = useState(false);
   const [available, setAvailable] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -681,6 +954,49 @@ export default function PlansPage({ me }: { me: Me }) {
     );
   }
 
+  async function reorderCatalogPlan(planId: string, direction: -1 | 1) {
+    if (!adminOverview) return;
+    const list = [...adminOverview.plans];
+    const index = list.findIndex((p) => p.id === planId);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= list.length) return;
+    const [moved] = list.splice(index, 1);
+    list.splice(target, 0, moved);
+    const previous = adminOverview;
+    setAdminOverview({ ...adminOverview, plans: list });
+    setReordering(true);
+    setError("");
+    setMessage("");
+    try {
+      await api("/admin/connectix/plans/reorder", "POST", {
+        plans: list.map((p, idx) => ({ id: p.id, index: idx })),
+      });
+      setMessage("ترتیب نمایش طرح‌ها در سرور مرکزی ذخیره شد.");
+    } catch (err) {
+      setAdminOverview(previous);
+      setError(errorText(err));
+    } finally {
+      setReordering(false);
+    }
+  }
+
+  async function confirmDeleteUpstreamPlan(plan: CatalogPlanRow) {
+    setDeleteBusy(true);
+    setDeleteError("");
+    setError("");
+    setMessage("");
+    try {
+      await api(`/admin/connectix/plans/${plan.id}/delete`, "POST", {});
+      setDeletingPlan(null);
+      setMessage(`طرح «${plan.title}» از سرور مرکزی حذف شد.`);
+      setRevision((v) => v + 1);
+    } catch (err) {
+      setDeleteError(errorText(err));
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   return (
     <section className="mx-auto min-w-0 max-w-[1280px]" aria-label="طرح‌ها و قیمت‌گذاری">
       <header className="mb-5 flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center">
@@ -897,7 +1213,7 @@ export default function PlansPage({ me }: { me: Me }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredCatalog.map((row) => (
+                    {filteredCatalog.map((row, idx) => (
                       <tr key={row.id}>
                         <td>
                           <span className="mobile-label" aria-hidden="true">طرح</span>
@@ -943,13 +1259,59 @@ export default function PlansPage({ me }: { me: Me }) {
                         </td>
                         <td>
                           <span className="mobile-label" aria-hidden="true">مدیریت</span>
-                          <div className="row-actions flex justify-end">
+                          <div className="row-actions flex flex-wrap items-center justify-end gap-1.5">
+                            {categoryFilter === "all" && filteredCatalog.length > 1 && (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  className="secondary min-h-8 px-1.5 py-1 text-xs"
+                                  disabled={reordering || idx === 0}
+                                  aria-label={`انتقال طرح ${row.title} به بالا`}
+                                  title="انتقال به بالا"
+                                  onClick={() => void reorderCatalogPlan(row.id, -1)}
+                                >
+                                  <ArrowUp size={13} aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="secondary min-h-8 px-1.5 py-1 text-xs"
+                                  disabled={reordering || idx === filteredCatalog.length - 1}
+                                  aria-label={`انتقال طرح ${row.title} به پایین`}
+                                  title="انتقال به پایین"
+                                  onClick={() => void reorderCatalogPlan(row.id, 1)}
+                                >
+                                  <ArrowDown size={13} aria-hidden="true" />
+                                </button>
+                              </div>
+                            )}
                             <MotionButton
-                              className="secondary px-3 py-1.5 text-xs"
+                              className="secondary min-h-8 px-2.5 py-1 text-xs"
                               onClick={() => setEditingRule(row)}
                             >
                               تنظیم دسترسی و نرخ
                             </MotionButton>
+                            <button
+                              type="button"
+                              className="secondary min-h-8 px-2.5 py-1 text-xs"
+                              onClick={() => setEditingUpstream(row)}
+                            >
+                              <Pencil size={13} aria-hidden="true" />
+                              ویرایش سرور مرکزی
+                            </button>
+                            {!row.is_default && (
+                              <button
+                                type="button"
+                                className="danger min-h-8 px-2 py-1 text-xs"
+                                aria-label={`حذف طرح ${row.title}`}
+                                title="حذف طرح از سرور مرکزی"
+                                onClick={() => {
+                                  setDeleteError("");
+                                  setDeletingPlan(row);
+                                }}
+                              >
+                                <Trash2 size={13} aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1142,6 +1504,36 @@ export default function PlansPage({ me }: { me: Me }) {
               setRevision((v) => v + 1);
             }}
             close={() => setEditingRule(null)}
+          />
+        )}
+        {editingUpstream && (
+          <UpstreamPlanEditModal
+            plan={editingUpstream}
+            saved={(msg) => {
+              setEditingUpstream(null);
+              setMessage(msg);
+              setRevision((v) => v + 1);
+            }}
+            close={() => setEditingUpstream(null)}
+          />
+        )}
+        {deletingPlan && (
+          <ConfirmDialog
+            title="حذف طرح از سرور مرکزی"
+            description={`آیا از حذف طرح «${deletingPlan.title}» از سرور مرکزی اطمینان دارید؟`}
+            details="این عملیات غیرقابل بازگشت است. طرح‌های پیش‌فرض یا دارای اشتراک فعال توسط سرور مرکزی محافظت می‌شوند."
+            confirmLabel="حذف طرح"
+            busyLabel="در حال حذف…"
+            tone="danger"
+            busy={deleteBusy}
+            error={deleteError}
+            onConfirm={() => confirmDeleteUpstreamPlan(deletingPlan)}
+            onClose={() => {
+              if (!deleteBusy) {
+                setDeletingPlan(null);
+                setDeleteError("");
+              }
+            }}
           />
         )}
         {creatingPlan && adminOverview && (
