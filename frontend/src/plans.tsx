@@ -90,6 +90,11 @@ function AdminPlanRuleModal({
       ? String(plan.default_wholesale_price_toman)
       : "",
   );
+  const [extraUserWholesale, setExtraUserWholesale] = useState(
+    plan.extra_user_wholesale_price_toman && plan.extra_user_wholesale_price_toman > 0
+      ? String(plan.extra_user_wholesale_price_toman)
+      : "",
+  );
   const [assignedIds, setAssignedIds] = useState<string[]>(plan.assigned_reseller_ids ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -108,6 +113,9 @@ function AdminPlanRuleModal({
       const parsedDefault = defaultWholesale.trim()
         ? Number(normalizeDigits(defaultWholesale).replace(/\D/g, ""))
         : null;
+      const parsedExtraUser = extraUserWholesale.trim()
+        ? Number(normalizeDigits(extraUserWholesale).replace(/\D/g, ""))
+        : 0;
       const res = await api<{ data: AdminPlansOverviewPayload }>(
         `/admin/plans/${plan.id}/rule`,
         "PUT",
@@ -118,6 +126,7 @@ function AdminPlanRuleModal({
           restricted_to_assigned: restricted,
           allow_below_wholesale: allowBelow,
           default_wholesale_price_toman: parsedDefault,
+          extra_user_wholesale_price_toman: parsedExtraUser,
           ...(restricted ? { assigned_reseller_ids: assignedIds } : {}),
         },
       );
@@ -162,6 +171,15 @@ function AdminPlanRuleModal({
           value={defaultWholesale}
           onValueChange={setDefaultWholesale}
           placeholder={String(plan.upstream_price_toman)}
+          suffix="تومان"
+        />
+
+        <MoneyInput
+          label="نرخ هر کاربر اضافه (تومان — اختیاری)"
+          value={extraUserWholesale}
+          onValueChange={setExtraUserWholesale}
+          placeholder="۰"
+          hint="در صورت تعیین عدد بزرگ‌تر از صفر، هنگام فروش یا تمدید می‌توان تعداد کاربر را افزایش داد و به ازای هر کاربر اضافه این مبلغ محاسبه می‌شود (۰ = غیرفعال)."
           suffix="تومان"
         />
 
@@ -890,6 +908,7 @@ export default function PlansPage({ me }: { me: Me }) {
           enabled: p.enabled,
           reseller_price_toman: p.reseller_price_toman,
           retail_price_toman: p.retail_price_toman,
+          extra_user_retail_price_toman: p.extra_user_retail_price_toman ?? 0,
           allow_below_wholesale: p.allow_below_wholesale,
           custom_title: p.custom_title,
         })),
@@ -919,6 +938,19 @@ export default function PlansPage({ me }: { me: Me }) {
       );
       return;
     }
+    const invalidExtra = plans.find(
+      (p) =>
+        (p.extra_user_wholesale_price_toman ?? 0) > 0 &&
+        (p.extra_user_retail_price_toman ?? 0) > 0 &&
+        (p.extra_user_retail_price_toman ?? 0) < (p.extra_user_wholesale_price_toman ?? 0) &&
+        !p.allow_below_wholesale,
+    );
+    if (invalidExtra) {
+      setError(
+        `تعرفهٔ فروش هر کاربر اضافه در طرح «${invalidExtra.title}» نمی‌تواند کمتر از نرخ همکاری (${digits(invalidExtra.extra_user_wholesale_price_toman)} تومان) باشد.`,
+      );
+      return;
+    }
     setSaving(true);
     setError("");
     setMessage("");
@@ -927,6 +959,7 @@ export default function PlansPage({ me }: { me: Me }) {
         plans: plans.map((p) => ({
           plan_id: p.id,
           retail_price_toman: p.retail_price_toman,
+          extra_user_retail_price_toman: p.extra_user_retail_price_toman ?? 0,
         })),
       });
       setPlans(res.data);
@@ -1235,7 +1268,16 @@ export default function PlansPage({ me }: { me: Me }) {
                         </td>
                         <td className="tabular-nums text-foreground">
                           <span className="mobile-label" aria-hidden="true">هزینهٔ پایه</span>
-                          {digits(row.default_wholesale_price_toman ?? row.upstream_price_toman)} تومان
+                          <div className="flex flex-col items-end gap-1 text-end md:items-start md:text-start">
+                            <span>
+                              {digits(row.default_wholesale_price_toman ?? row.upstream_price_toman)} تومان
+                            </span>
+                            {(row.extra_user_wholesale_price_toman ?? 0) > 0 && (
+                              <span className="inline-flex items-center rounded-md bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium text-accent-ink">
+                                +{digits(row.extra_user_wholesale_price_toman)} ت / کاربر اضافه
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td>
                           <span className="mobile-label" aria-hidden="true">دسترسی نمایندگان</span>
@@ -1347,6 +1389,14 @@ export default function PlansPage({ me }: { me: Me }) {
                     {filteredPlans.map((row) => {
                       const profit = row.retail_price_toman - row.reseller_price_toman;
                       const lossBlocked = profit < 0 && !row.allow_below_wholesale;
+                      const extraWholesale = row.extra_user_wholesale_price_toman ?? 0;
+                      const extraRetail = row.extra_user_retail_price_toman ?? extraWholesale;
+                      const extraLossBlocked =
+                        !admin &&
+                        extraWholesale > 0 &&
+                        extraRetail > 0 &&
+                        extraRetail < extraWholesale &&
+                        !row.allow_below_wholesale;
                       return (
                         <tr key={row.id}>
                           {admin && (
@@ -1397,37 +1447,65 @@ export default function PlansPage({ me }: { me: Me }) {
                           )}
                           <td className="tabular-nums">
                             <span className="mobile-label" aria-hidden="true">نرخ همکاری</span>
-                            {admin ? (
-                              <MoneyInput
-                                aria-label={"نرخ همکاری " + row.title}
-                                className="min-h-9 w-36 px-2.5"
-                                inputClassName="min-h-8 text-xs"
-                                value={row.reseller_price_toman}
-                                onValueChange={(digitsValue) =>
-                                  updateRow(row.id, { reseller_price_toman: Number(digitsValue || "0") })
-                                }
-                                suffix={<span className="text-[10.5px]">تومان</span>}
-                              />
-                            ) : (
-                              <strong className="text-foreground">
-                                {digits(row.reseller_price_toman)} تومان
-                              </strong>
-                            )}
+                            <div className="flex flex-col items-end gap-1 text-end md:items-start md:text-start">
+                              {admin ? (
+                                <MoneyInput
+                                  aria-label={"نرخ همکاری " + row.title}
+                                  className="min-h-9 w-36 px-2.5"
+                                  inputClassName="min-h-8 text-xs"
+                                  value={row.reseller_price_toman}
+                                  onValueChange={(digitsValue) =>
+                                    updateRow(row.id, { reseller_price_toman: Number(digitsValue || "0") })
+                                  }
+                                  suffix={<span className="text-[10.5px]">تومان</span>}
+                                />
+                              ) : (
+                                <strong className="text-foreground">
+                                  {digits(row.reseller_price_toman)} تومان
+                                </strong>
+                              )}
+                              {extraWholesale > 0 && (
+                                <span className="inline-flex items-center rounded-md bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium text-accent-ink">
+                                  +{digits(extraWholesale)} ت / کاربر اضافه
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="tabular-nums">
                             <span className="mobile-label" aria-hidden="true">قیمت فروش</span>
-                            <MoneyInput
-                              aria-label={"قیمت فروش " + row.title}
-                              className="min-h-9 w-36 px-2.5"
-                              inputClassName="min-h-8 text-xs"
-                              value={row.retail_price_toman}
-                              onValueChange={(digitsValue) =>
-                                updateRow(row.id, { retail_price_toman: Number(digitsValue || "0") })
-                              }
-                              disabled={!admin && !me.reseller?.permissions.includes("plans.price")}
-                              invalid={lossBlocked}
-                              suffix={<span className="text-[10.5px]">تومان</span>}
-                            />
+                            <div className="grid gap-1.5">
+                              <MoneyInput
+                                aria-label={"قیمت فروش " + row.title}
+                                className="min-h-9 w-36 px-2.5"
+                                inputClassName="min-h-8 text-xs"
+                                value={row.retail_price_toman}
+                                onValueChange={(digitsValue) =>
+                                  updateRow(row.id, { retail_price_toman: Number(digitsValue || "0") })
+                                }
+                                disabled={!admin && !me.reseller?.permissions.includes("plans.price")}
+                                invalid={lossBlocked}
+                                suffix={<span className="text-[10.5px]">تومان</span>}
+                              />
+                              {extraWholesale > 0 && (
+                                <div className="grid gap-0.5">
+                                  <span className="text-[10.5px] text-muted">فروش هر کاربر اضافه</span>
+                                  <MoneyInput
+                                    aria-label={"فروش هر کاربر اضافه " + row.title}
+                                    className="min-h-8 w-36 px-2.5"
+                                    inputClassName="min-h-7 text-[11.5px]"
+                                    value={extraRetail}
+                                    onValueChange={(digitsValue) =>
+                                      updateRow(row.id, {
+                                        extra_user_retail_price_toman: Number(digitsValue || "0"),
+                                      })
+                                    }
+                                    disabled={!admin && !me.reseller?.permissions.includes("plans.price")}
+                                    invalid={extraLossBlocked}
+                                    suffix={<span className="text-[10px]">ت</span>}
+                                  />
+                                </div>
+                              )}
+                            </div>
                           </td>
                           <td className="tabular-nums">
                             <span className="mobile-label" aria-hidden="true">سود</span>

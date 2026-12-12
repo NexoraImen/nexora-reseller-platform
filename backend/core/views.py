@@ -27,6 +27,7 @@ from .models import (
     AuditLog,
     Customer,
     PlanPriceHistory,
+    PlanRule,
     PurchaseOrder,
     Reseller,
     TelegramBot,
@@ -213,6 +214,17 @@ class Dashboard(APIView):
             for row in daily:
                 growth[(row["day"] - first_day).days][key] = row["count"]
         connectix_info = cx.build_dashboard_info(request.user.is_superuser)
+        if (
+            request.user.is_superuser
+            and connectix_info.get("available")
+            and connectix_info.get("enabled_plans")
+        ):
+            rules_map = {str(r.plan_id): r for r in PlanRule.objects.using("control").all()}
+            for plan_item in connectix_info["enabled_plans"]:
+                rule = rules_map.get(str(plan_item.get("id") or ""))
+                extra_unit = int(rule.extra_user_wholesale_price_toman or 0) if rule else 0
+                plan_item["extra_user_wholesale_price_toman"] = extra_unit
+                plan_item["extra_user_retail_price_toman"] = extra_unit
         if not request.user.is_superuser and connectix_info.get("available"):
             catalog = services.get_reseller_plans_catalog(request.user.reseller_id, using="default")
             connectix_info["enabled_plans"] = [
@@ -223,6 +235,8 @@ class Dashboard(APIView):
                     "sell_price": p["reseller_price_toman"],
                     "reseller_price_toman": p["reseller_price_toman"],
                     "retail_price_toman": p["retail_price_toman"],
+                    "extra_user_wholesale_price_toman": p["extra_user_wholesale_price_toman"],
+                    "extra_user_retail_price_toman": p["extra_user_retail_price_toman"],
                     "profit_toman": p["profit_toman"],
                     "profit_percent": p["profit_percent"],
                     "traffic_amount": p["traffic_amount"],

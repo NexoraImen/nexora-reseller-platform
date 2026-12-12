@@ -375,7 +375,7 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
       install -m 0755 "$project_root/scripts/nexora" /usr/local/bin/nexora-reseller || true
     fi
     printf '  Rebuilding containers and applying migrations for %s...\n' "$tag"
-    compose build app web
+    compose build migrate app web
     compose run --rm migrate
     compose up -d --force-recreate app web
     if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && wait_ready_check; then

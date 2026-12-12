@@ -130,6 +130,8 @@ export type ConnectixPlan = {
   sell_price: number;
   reseller_price_toman?: number;
   retail_price_toman?: number;
+  extra_user_wholesale_price_toman?: number;
+  extra_user_retail_price_toman?: number;
   profit_toman?: number;
   profit_percent?: number;
   traffic_amount: number | string | null;
@@ -233,6 +235,8 @@ export type PurchaseOrderItem = {
   wholesale_price_toman: number;
   retail_price_toman: number;
   profit_toman: number;
+  extra_users_count?: number;
+  extra_user_surcharge_toman?: number;
   currency: string;
   idempotency_key: string;
   connectix_client_id: string | null;
@@ -302,6 +306,8 @@ export type PlanPolicyRow = {
   upstream_cost_toman?: number;
   reseller_price_toman: number;
   retail_price_toman: number;
+  extra_user_wholesale_price_toman?: number;
+  extra_user_retail_price_toman?: number;
   profit_toman: number;
   profit_percent: number;
   allow_below_wholesale: boolean;

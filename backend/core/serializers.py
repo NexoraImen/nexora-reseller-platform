@@ -233,6 +233,7 @@ class ProvisionOrderInput(StrictSerializer):
     telegram_id = serializers.CharField(required=False, allow_blank=True, max_length=64)
     enable_plan_after_first_login = serializers.BooleanField(required=False)
     is_child_protection_enabled = serializers.BooleanField(required=False)
+    extra_users_count = serializers.IntegerField(min_value=0, max_value=10, required=False, default=0)
 
     def validate(self, attrs):
         if attrs["operation"] == "create_client":
@@ -296,6 +297,8 @@ class PurchaseOrderOutput(serializers.ModelSerializer):
             "wholesale_price_toman",
             "retail_price_toman",
             "profit_toman",
+            "extra_users_count",
+            "extra_user_surcharge_toman",
             "currency",
             "idempotency_key",
             "connectix_client_id",
@@ -318,6 +321,9 @@ class PlanPolicyItemInput(StrictSerializer):
     enabled = serializers.BooleanField()
     reseller_price_toman = serializers.IntegerField(min_value=0, max_value=10_000_000_000)
     retail_price_toman = serializers.IntegerField(min_value=0, max_value=10_000_000_000)
+    extra_user_retail_price_toman = serializers.IntegerField(
+        min_value=0, max_value=10_000_000_000, required=False
+    )
     allow_below_wholesale = serializers.BooleanField(required=False, default=False)
     custom_title = serializers.CharField(required=False, allow_blank=True, max_length=160)
 
@@ -329,6 +335,9 @@ class PlanPolicyBatchInput(StrictSerializer):
 class ResellerRetailPriceItemInput(StrictSerializer):
     plan_id = serializers.UUIDField()
     retail_price_toman = serializers.IntegerField(min_value=0, max_value=10_000_000_000)
+    extra_user_retail_price_toman = serializers.IntegerField(
+        min_value=0, max_value=10_000_000_000, required=False
+    )
 
 
 class ResellerRetailPriceBatchInput(StrictSerializer):
@@ -343,6 +352,9 @@ class AdminPlanRuleInput(StrictSerializer):
     allow_below_wholesale = serializers.BooleanField(required=False)
     default_wholesale_price_toman = serializers.IntegerField(
         min_value=0, max_value=10_000_000_000, required=False, allow_null=True
+    )
+    extra_user_wholesale_price_toman = serializers.IntegerField(
+        min_value=0, max_value=10_000_000_000, required=False
     )
     assigned_reseller_ids = serializers.ListField(
         child=serializers.UUIDField(), required=False, max_length=200
