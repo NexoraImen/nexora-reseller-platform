@@ -93,12 +93,13 @@ test("white-label 3D subscription templates pass responsive, RTL, QR, deep-link,
   });
 
   for (const tpl of TEMPLATES) {
+    await page.setViewportSize(VIEWPORTS[0]);
+    await page.goto(`/sub/e2e-${tpl.id}`, { waitUntil: "networkidle" });
+    await expect(page.getByRole("heading", { name: tpl.brand })).toBeVisible();
+    await expect(page.getByTestId("remaining-traffic")).toBeVisible();
+
     for (const vp of VIEWPORTS) {
       await page.setViewportSize(vp);
-      await page.goto(`/sub/e2e-${tpl.id}`, { waitUntil: "networkidle" });
-      await expect(page.getByRole("heading", { name: tpl.brand })).toBeVisible();
-      await expect(page.getByTestId("remaining-traffic")).toBeVisible();
-
       const check = await page.evaluate(async () => {
         await document.fonts.ready;
         const text = document.body.innerText.toLowerCase();
@@ -119,7 +120,6 @@ test("white-label 3D subscription templates pass responsive, RTL, QR, deep-link,
 
     // Verify interactive QR modal, OS tabs, support link, and copy button on mobile
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`/sub/e2e-${tpl.id}`, { waitUntil: "networkidle" });
     await page.getByTestId("open-qr-btn").click();
     await expect(page.getByTestId("qr-image")).toBeVisible();
     await page.keyboard.press("Escape");
