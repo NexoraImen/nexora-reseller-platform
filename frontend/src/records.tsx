@@ -8,6 +8,7 @@ import {
   History,
   KeyRound,
   Lock,
+  Minus,
   Plus,
   QrCode,
   RefreshCw,
@@ -107,6 +108,9 @@ function mapAdminPlans(rows: PlanPolicyRow[]): ConnectixPlan[] {
       sell_price: p.reseller_price_toman ?? p.upstream_price_toman,
       reseller_price_toman: p.reseller_price_toman ?? p.upstream_price_toman,
       retail_price_toman: p.retail_price_toman ?? p.reseller_price_toman ?? p.upstream_price_toman,
+      extra_user_wholesale_price_toman: p.extra_user_wholesale_price_toman ?? 0,
+      extra_user_retail_price_toman:
+        p.extra_user_retail_price_toman ?? p.extra_user_wholesale_price_toman ?? 0,
       profit_toman: p.profit_toman,
       profit_percent: p.profit_percent,
       traffic_amount: p.traffic_amount,
@@ -1575,6 +1579,7 @@ function CustomerServiceModal({
   const [plans, setPlans] = useState<ConnectixPlan[]>([]);
   const [walletAvailable, setWalletAvailable] = useState<number | null>(null);
   const [renewPlanId, setRenewPlanId] = useState("");
+  const [renewExtraUsersCount, setRenewExtraUsersCount] = useState(0);
   const [renewKey, setRenewKey] = useState(newIdempotencyKey);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -1781,9 +1786,11 @@ function CustomerServiceModal({
           customer_id: customer.id,
           plan_id: renewPlanId,
           idempotency_key: renewKey,
+          ...(effectiveRenewExtraUsers > 0 ? { extra_users_count: effectiveRenewExtraUsers } : {}),
         },
       );
       setRenewKey(newIdempotencyKey());
+      setRenewExtraUsersCount(0);
       if (res.data.order.status === "unknown") {
         setNotice("پاسخ قطعی دریافت نشد؛ سفارش با وضعیت «نیازمند بررسی دستی» ثبت و مبلغ رزرو ماند.");
       } else {
@@ -1827,11 +1834,32 @@ function CustomerServiceModal({
           : null;
   const pct = quota && quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
   const selectedRenewPlan = plans.find((p) => p.id === renewPlanId);
-  const renewCost = selectedRenewPlan?.reseller_price_toman ?? selectedRenewPlan?.sell_price ?? 0;
-  const renewRetail = selectedRenewPlan?.retail_price_toman ?? renewCost;
+  const renewBaseCost = selectedRenewPlan?.reseller_price_toman ?? selectedRenewPlan?.sell_price ?? 0;
+  const renewBaseRetail = selectedRenewPlan?.retail_price_toman ?? renewBaseCost;
+  const renewExtraWholesaleUnit = selectedRenewPlan?.extra_user_wholesale_price_toman ?? 0;
+  const renewExtraRetailUnit =
+    selectedRenewPlan?.extra_user_retail_price_toman &&
+    selectedRenewPlan.extra_user_retail_price_toman > 0
+      ? selectedRenewPlan.extra_user_retail_price_toman
+      : renewExtraWholesaleUnit;
+  const renewExtraEnabled = renewExtraWholesaleUnit > 0 || renewExtraRetailUnit > 0;
+  const effectiveRenewExtraUsers = renewExtraEnabled ? renewExtraUsersCount : 0;
+  const renewBaseDevices = Math.max(1, selectedRenewPlan?.count_of_devices || 1);
+  const renewCost = admin
+    ? renewBaseCost
+    : renewBaseCost + effectiveRenewExtraUsers * renewExtraWholesaleUnit;
+  const renewRetail = admin
+    ? renewBaseRetail + effectiveRenewExtraUsers * renewExtraWholesaleUnit
+    : renewBaseRetail + effectiveRenewExtraUsers * renewExtraRetailUnit;
   const renewProfit = renewRetail - renewCost;
   const renewInsufficient = !admin && walletAvailable !== null && renewCost > walletAvailable;
   const canExtend = Boolean(canRenew && plan?.id && plan.traffic_amount !== "Unlimited");
+
+  useEffect(() => {
+    if (!renewExtraEnabled && renewExtraUsersCount !== 0) {
+      setRenewExtraUsersCount(0);
+    }
+  }, [renewExtraEnabled, renewExtraUsersCount]);
 
   return (
     <>
@@ -1924,9 +1952,14 @@ function CustomerServiceModal({
                       key={ord.id}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs"
                     >
-                      <div>
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <strong className="text-foreground">{ord.plan_title}</strong>
-                        <span className="ms-2 text-muted">
+                        {(ord.extra_users_count ?? 0) > 0 && (
+                          <span className="inline-flex items-center rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-accent-ink tabular-nums">
+                            +{digits(ord.extra_users_count)} کاربر اضافه
+                          </span>
+                        )}
+                        <span className="text-muted">
                           ({orderStatusLabels[ord.status] ?? ord.status})
                         </span>
                       </div>
@@ -2188,13 +2221,65 @@ function CustomerServiceModal({
                             : "ثبت و پرداخت از کیف پول"}
                       </MotionButton>
                     </div>
-                    {selectedRenewPlan && !admin && (
-                      <span className="mt-1.5 inline-block text-[11.5px] text-muted tabular-nums">
-                        هزینهٔ کیف پول: {digits(renewCost)} تومان · سود شما:{" "}
-                        <strong className={renewProfit >= 0 ? "text-success" : "text-danger"}>
-                          {digits(renewProfit)} تومان
-                        </strong>
-                      </span>
+                    {renewExtraEnabled && (
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <span className="block font-medium text-foreground">تعداد کاربر اضافه</span>
+                          <span className="mt-0.5 block text-[11px] text-muted tabular-nums">
+                            {effectiveRenewExtraUsers > 0
+                              ? `${digits(renewBaseDevices)} کاربر پایه + ${digits(effectiveRenewExtraUsers)} کاربر اضافه (جمع ${digits(renewBaseDevices + effectiveRenewExtraUsers)} کاربر)`
+                              : `هر کاربر اضافه: +${digits(admin ? renewExtraWholesaleUnit : renewExtraRetailUnit)} تومان (۰ تا ۱۰)`}
+                          </span>
+                        </div>
+                        <div className="inline-flex items-center gap-1.5" role="group" aria-label="تعداد کاربر اضافه">
+                          <button
+                            type="button"
+                            className="secondary min-h-8 w-8 px-0 py-0 text-xs"
+                            aria-label="کاهش تعداد کاربر اضافه"
+                            disabled={renewExtraUsersCount <= 0}
+                            onClick={() => {
+                              setRenewExtraUsersCount((c) => Math.max(0, c - 1));
+                              setRenewKey(newIdempotencyKey());
+                            }}
+                          >
+                            <Minus size={14} aria-hidden="true" />
+                          </button>
+                          <span className="min-w-7 text-center text-sm font-bold text-foreground tabular-nums">
+                            {digits(renewExtraUsersCount)}
+                          </span>
+                          <button
+                            type="button"
+                            className="secondary min-h-8 w-8 px-0 py-0 text-xs"
+                            aria-label="افزایش تعداد کاربر اضافه"
+                            disabled={renewExtraUsersCount >= 10}
+                            onClick={() => {
+                              setRenewExtraUsersCount((c) => Math.min(10, c + 1));
+                              setRenewKey(newIdempotencyKey());
+                            }}
+                          >
+                            <Plus size={14} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {selectedRenewPlan && (
+                      <div className="mt-1.5 grid gap-1 text-[11.5px] text-muted tabular-nums">
+                        {effectiveRenewExtraUsers > 0 && (
+                          <span className="text-accent-ink">
+                            جمع نهایی فروش: {digits(renewBaseRetail)} + ({digits(effectiveRenewExtraUsers)} ×{" "}
+                            {digits(admin ? renewExtraWholesaleUnit : renewExtraRetailUnit)}) ={" "}
+                            <strong>{digits(renewRetail)} تومان</strong>
+                          </span>
+                        )}
+                        {!admin && (
+                          <span>
+                            هزینهٔ کیف پول: {digits(renewCost)} تومان · سود شما:{" "}
+                            <strong className={renewProfit >= 0 ? "text-success" : "text-danger"}>
+                              {digits(renewProfit)} تومان
+                            </strong>
+                          </span>
+                        )}
+                      </div>
                     )}
                     {renewInsufficient && (
                       <StatusBanner tone="error" className="mt-2 py-2 text-xs">
@@ -2362,6 +2447,7 @@ function QuickRenewModal({
   const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinnedPlanIds);
   const [planQuery, setPlanQuery] = useState("");
   const [selectedId, setSelectedId] = useState("");
+  const [extraUsersCount, setExtraUsersCount] = useState(0);
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -2369,6 +2455,7 @@ function QuickRenewModal({
   const [revision, setRevision] = useState(0);
   const [renewedResult, setRenewedResult] = useState<{
     planTitle: string;
+    extraUsersCount: number;
     message: string;
     provisioning: QuickRenewProvision;
   } | null>(null);
@@ -2465,10 +2552,28 @@ function QuickRenewModal({
   }
 
   const selectedPlan = plans.find((p) => p.id === selectedId);
-  const cost = selectedPlan?.reseller_price_toman ?? selectedPlan?.sell_price ?? 0;
-  const retail = selectedPlan?.retail_price_toman ?? cost;
+  const baseCost = selectedPlan?.reseller_price_toman ?? selectedPlan?.sell_price ?? 0;
+  const baseRetail = selectedPlan?.retail_price_toman ?? baseCost;
+  const extraWholesaleUnit = selectedPlan?.extra_user_wholesale_price_toman ?? 0;
+  const extraRetailUnit =
+    selectedPlan?.extra_user_retail_price_toman && selectedPlan.extra_user_retail_price_toman > 0
+      ? selectedPlan.extra_user_retail_price_toman
+      : extraWholesaleUnit;
+  const extraPricingEnabled = extraWholesaleUnit > 0 || extraRetailUnit > 0;
+  const effectiveExtraUsers = extraPricingEnabled ? extraUsersCount : 0;
+  const baseDevices = Math.max(1, selectedPlan?.count_of_devices || 1);
+  const cost = admin ? baseCost : baseCost + effectiveExtraUsers * extraWholesaleUnit;
+  const retail = admin
+    ? baseRetail + effectiveExtraUsers * extraWholesaleUnit
+    : baseRetail + effectiveExtraUsers * extraRetailUnit;
   const profit = retail - cost;
   const insufficientBalance = !admin && walletAvailable !== null && cost > walletAvailable;
+
+  useEffect(() => {
+    if (!extraPricingEnabled && extraUsersCount !== 0) {
+      setExtraUsersCount(0);
+    }
+  }, [extraPricingEnabled, extraUsersCount]);
 
   async function confirmRenew() {
     if (busy || !selectedId) return;
@@ -2477,7 +2582,7 @@ function QuickRenewModal({
     try {
       const res = await api<{
         data: {
-          order: { status: string; plan_title: string };
+          order: { status: string; plan_title: string; extra_users_count?: number };
           provisioning?: QuickRenewProvision;
         };
       }>(admin ? "/admin/orders" : "/orders", "POST", {
@@ -2485,6 +2590,7 @@ function QuickRenewModal({
         customer_id: customer.id,
         plan_id: selectedId,
         idempotency_key: idempotencyKey,
+        ...(effectiveExtraUsers > 0 ? { extra_users_count: effectiveExtraUsers } : {}),
       });
       const doneMessage =
         res.data.order.status === "unknown"
@@ -2503,6 +2609,7 @@ function QuickRenewModal({
         onRenewed?.();
         setRenewedResult({
           planTitle: res.data.order.plan_title,
+          extraUsersCount: res.data.order.extra_users_count ?? effectiveExtraUsers,
           message: doneMessage,
           provisioning: prov,
         });
@@ -2556,7 +2663,14 @@ function QuickRenewModal({
       >
         <div className="grid gap-4">
           <StatusBanner tone="success" className="text-xs">
-            {renewedResult.message}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{renewedResult.message}</span>
+              {renewedResult.extraUsersCount > 0 && (
+                <span className="inline-flex items-center rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-accent-ink tabular-nums">
+                  +{digits(renewedResult.extraUsersCount)} کاربر اضافه
+                </span>
+              )}
+            </div>
           </StatusBanner>
 
           <div className="grid grid-cols-2 gap-2 text-xs">
@@ -2807,6 +2921,60 @@ function QuickRenewModal({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {selectedPlan && extraPricingEnabled && (
+              <div className="grid gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <span className="block font-medium text-foreground">تعداد کاربر اضافه</span>
+                    <span className="mt-0.5 block text-[11px] text-muted tabular-nums">
+                      {effectiveExtraUsers > 0
+                        ? `${digits(baseDevices)} کاربر پایه + ${digits(effectiveExtraUsers)} کاربر اضافه (جمع ${digits(baseDevices + effectiveExtraUsers)} کاربر)`
+                        : `هر کاربر اضافه: +${digits(admin ? extraWholesaleUnit : extraRetailUnit)} تومان (۰ تا ۱۰)`}
+                    </span>
+                  </div>
+                  <div className="inline-flex items-center gap-1.5" role="group" aria-label="تعداد کاربر اضافه">
+                    <button
+                      type="button"
+                      className="secondary min-h-8 w-8 px-0 py-0 text-xs"
+                      aria-label="کاهش تعداد کاربر اضافه"
+                      disabled={extraUsersCount <= 0}
+                      onClick={() => {
+                        setExtraUsersCount((c) => Math.max(0, c - 1));
+                        setIdempotencyKey(newIdempotencyKey());
+                      }}
+                    >
+                      <Minus size={14} aria-hidden="true" />
+                    </button>
+                    <span className="min-w-7 text-center text-sm font-bold text-foreground tabular-nums">
+                      {digits(extraUsersCount)}
+                    </span>
+                    <button
+                      type="button"
+                      className="secondary min-h-8 w-8 px-0 py-0 text-xs"
+                      aria-label="افزایش تعداد کاربر اضافه"
+                      disabled={extraUsersCount >= 10}
+                      onClick={() => {
+                        setExtraUsersCount((c) => Math.min(10, c + 1));
+                        setIdempotencyKey(newIdempotencyKey());
+                      }}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+                {effectiveExtraUsers > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-1 border-t border-border pt-1.5 text-[11px] text-accent-ink tabular-nums">
+                    <span>جمع نهایی فروش:</span>
+                    <span>
+                      {digits(baseRetail)} + ({digits(effectiveExtraUsers)} ×{" "}
+                      {digits(admin ? extraWholesaleUnit : extraRetailUnit)}) ={" "}
+                      <strong>{digits(retail)} تومان</strong>
+                    </span>
+                  </div>
+                )}
               </div>
             )}
           </div>

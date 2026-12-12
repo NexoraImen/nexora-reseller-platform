@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Copy,
   Download,
+  Minus,
   Plus,
   QrCode,
   RefreshCw,
@@ -174,12 +175,19 @@ function InstantDeliveryModal({
         ? `${digits(trafficRaw)} گیگابایت`
         : "";
 
+  const extraUsers = order.extra_users_count ?? 0;
   const readyMessage = [
     `اشتراک شما آماده شد ✅`,
     `طرح: ${planTitle}`,
     serviceUsername ? `نام کاربری: ${serviceUsername}` : "",
     trafficText ? `حجم: ${trafficText}` : "",
-    prov.count_of_devices ? `تعداد دستگاه: ${digits(prov.count_of_devices)}` : "",
+    prov.count_of_devices
+      ? extraUsers > 0
+        ? `تعداد کاربر: ${digits(prov.count_of_devices + extraUsers)} (${digits(prov.count_of_devices)} پایه + ${digits(extraUsers)} اضافه)`
+        : `تعداد دستگاه: ${digits(prov.count_of_devices)}`
+      : extraUsers > 0
+        ? `کاربر اضافه: +${digits(extraUsers)}`
+        : "",
     expireText ? `تاریخ انقضا: ${expireText}` : "",
     subLink ? `\nلینک اتصال (ساب):\n${subLink}` : "",
     !subLink && prov.text_to_copy ? `\n${prov.text_to_copy}` : "",
@@ -247,6 +255,11 @@ function InstantDeliveryModal({
             <span>
               اشتراک <strong>«{planTitle}»</strong> برای <strong>{customerLabel}</strong> با موفقیت صادر شد و همین الان آمادهٔ ارسال است.
             </span>
+            {extraUsers > 0 && (
+              <span className="inline-flex items-center rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent-ink tabular-nums">
+                +{digits(extraUsers)} کاربر اضافه
+              </span>
+            )}
           </div>
         </StatusBanner>
 
@@ -489,6 +502,7 @@ function PurchaseModal({
   }, [filteredPlans, pinnedIds]);
 
   const [planId, setPlanId] = useState(sortedPlans[0]?.id ?? "");
+  const [extraUsersCount, setExtraUsersCount] = useState(0);
   const [customerId, setCustomerId] = useState(linkedCustomers[0]?.id ?? "");
   const [customerName, setCustomerName] = useState("");
   const [vpnPassword, setVpnPassword] = useState("");
@@ -540,13 +554,33 @@ function PurchaseModal({
 
   const selectedPlan = plans.find((p) => p.id === planId);
   const isSelectedPinned = Boolean(planId && pinnedIds.includes(planId));
-  const price = selectedPlan?.reseller_price_toman ?? selectedPlan?.sell_price ?? 0;
-  const retail = selectedPlan?.retail_price_toman ?? price;
+  const baseWholesale = selectedPlan?.reseller_price_toman ?? selectedPlan?.sell_price ?? 0;
+  const baseRetail = selectedPlan?.retail_price_toman ?? baseWholesale;
+  const extraWholesaleUnit = selectedPlan?.extra_user_wholesale_price_toman ?? 0;
+  const extraRetailUnit =
+    selectedPlan?.extra_user_retail_price_toman && selectedPlan.extra_user_retail_price_toman > 0
+      ? selectedPlan.extra_user_retail_price_toman
+      : extraWholesaleUnit;
+  const extraPricingEnabled = extraWholesaleUnit > 0 || extraRetailUnit > 0;
+  const effectiveExtraUsers = extraPricingEnabled ? extraUsersCount : 0;
+  const baseDevices = Math.max(1, selectedPlan?.count_of_devices || 1);
+  const wholesaleSurcharge = effectiveExtraUsers * extraWholesaleUnit;
+  const retailSurcharge = effectiveExtraUsers * extraRetailUnit;
+  const price = admin ? baseWholesale : baseWholesale + wholesaleSurcharge;
+  const retail = admin
+    ? baseRetail + effectiveExtraUsers * extraWholesaleUnit
+    : baseRetail + retailSurcharge;
   const expectedProfit = retail - price;
   const remainingAfter = !admin && walletAvailable !== null ? walletAvailable - price : null;
   const insufficientBalance = !admin && walletAvailable !== null && price > walletAvailable;
   const activeAdvancedCount =
     (enableAfterFirstLogin ? 1 : 0) + (childProtection ? 1 : 0);
+
+  useEffect(() => {
+    if (!extraPricingEnabled && extraUsersCount !== 0) {
+      setExtraUsersCount(0);
+    }
+  }, [extraPricingEnabled, extraUsersCount]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -577,12 +611,14 @@ function PurchaseModal({
               enable_plan_after_first_login: enableAfterFirstLogin,
               is_child_protection_enabled: childProtection,
               ...(phone.trim() ? { phone: phone.trim() } : {}),
+              ...(effectiveExtraUsers > 0 ? { extra_users_count: effectiveExtraUsers } : {}),
             }
           : {
               operation,
               plan_id: planId,
               idempotency_key: idempotencyKey,
               customer_id: customerId,
+              ...(effectiveExtraUsers > 0 ? { extra_users_count: effectiveExtraUsers } : {}),
             };
       const res = await api<ProvisionResponse>(
         admin ? "/admin/orders" : "/orders",
@@ -768,6 +804,48 @@ function PurchaseModal({
             )}
           </Field>
 
+          {extraPricingEnabled && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2.5 text-xs">
+              <div className="min-w-0 flex-1">
+                <span className="block font-medium text-foreground">تعداد کاربر اضافه</span>
+                <span className="mt-0.5 block text-[11px] text-muted tabular-nums">
+                  {effectiveExtraUsers > 0
+                    ? `${digits(baseDevices)} کاربر پایه + ${digits(effectiveExtraUsers)} کاربر اضافه (جمع ${digits(baseDevices + effectiveExtraUsers)} کاربر)`
+                    : `هر کاربر اضافه: +${digits(admin ? extraWholesaleUnit : extraRetailUnit)} تومان (۰ تا ۱۰)`}
+                </span>
+              </div>
+              <div className="inline-flex items-center gap-1.5" role="group" aria-label="تعداد کاربر اضافه">
+                <button
+                  type="button"
+                  className="secondary min-h-8 w-8 px-0 py-0 text-xs"
+                  aria-label="کاهش تعداد کاربر اضافه"
+                  disabled={extraUsersCount <= 0}
+                  onClick={() => {
+                    rotateIfErrored();
+                    setExtraUsersCount((c) => Math.max(0, c - 1));
+                  }}
+                >
+                  <Minus size={14} aria-hidden="true" />
+                </button>
+                <span className="min-w-7 text-center text-sm font-bold text-foreground tabular-nums">
+                  {digits(extraUsersCount)}
+                </span>
+                <button
+                  type="button"
+                  className="secondary min-h-8 w-8 px-0 py-0 text-xs"
+                  aria-label="افزایش تعداد کاربر اضافه"
+                  disabled={extraUsersCount >= 10}
+                  onClick={() => {
+                    rotateIfErrored();
+                    setExtraUsersCount((c) => Math.min(10, c + 1));
+                  }}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {operation === "create_client" ? (
             <>
               <Field label="نام مشتری در نکسورا (الزامی)" required>
@@ -906,23 +984,55 @@ function PurchaseModal({
                   {digits(price)} تومان
                 </strong>
               </div>
-              {retail !== price && (
-                <div className="flex items-center justify-between">
-                  <span className="text-muted">قیمت فروش پیشنهادی:</span>
-                  <span className="font-medium text-foreground tabular-nums">
-                    {digits(retail)} تومان
+              {effectiveExtraUsers > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-accent-ink tabular-nums">
+                  <span>
+                    {digits(baseDevices)} کاربر پایه + {digits(effectiveExtraUsers)} کاربر اضافه (جمع{" "}
+                    {digits(baseDevices + effectiveExtraUsers)} کاربر)
                   </span>
+                  <span>
+                    {digits(baseRetail)} + ({digits(effectiveExtraUsers)} × {digits(extraWholesaleUnit)}) ={" "}
+                    <strong>{digits(retail)} تومان</strong>
+                  </span>
+                </div>
+              )}
+              {(retail !== price || effectiveExtraUsers > 0) && (
+                <div className="flex items-center justify-between border-t border-border pt-2">
+                  <span className="text-muted">قیمت فروش نهایی:</span>
+                  <strong className="font-bold text-foreground tabular-nums">
+                    {digits(retail)} تومان
+                  </strong>
                 </div>
               )}
             </div>
           ) : (
             <div className="my-3 grid gap-2 rounded-[12px] border border-border-strong bg-surface-secondary/75 px-4 py-3 text-xs">
+              {effectiveExtraUsers > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-1 rounded-md bg-accent-soft px-2.5 py-1.5 text-[11.5px] text-accent-ink tabular-nums">
+                  <span className="font-medium">
+                    {digits(baseDevices)} کاربر پایه + {digits(effectiveExtraUsers)} کاربر اضافه (جمع{" "}
+                    {digits(baseDevices + effectiveExtraUsers)} کاربر)
+                  </span>
+                  <span>
+                    {digits(baseRetail)} + ({digits(effectiveExtraUsers)} × {digits(extraRetailUnit)}) ={" "}
+                    <strong>{digits(retail)} تومان</strong>
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between">
                 <span className="text-muted">کسر از کیف پول (نرخ همکاری):</span>
                 <strong className="font-bold text-foreground tabular-nums">
                   {digits(price)} تومان
                 </strong>
               </div>
+              {effectiveExtraUsers > 0 && extraWholesaleUnit > 0 && (
+                <div className="flex items-center justify-between text-[11px] text-muted tabular-nums">
+                  <span>جزئیات کسر کیف پول:</span>
+                  <span>
+                    {digits(baseWholesale)} + ({digits(effectiveExtraUsers)} × {digits(extraWholesaleUnit)})
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between">
                 <span className="text-muted">قیمت فروش به مشتری:</span>
                 <span className="font-medium text-foreground tabular-nums">
@@ -1204,6 +1314,9 @@ export default function OrdersPage({
                 sell_price: p.reseller_price_toman ?? p.upstream_price_toman,
                 reseller_price_toman: p.reseller_price_toman ?? p.upstream_price_toman,
                 retail_price_toman: p.retail_price_toman ?? p.reseller_price_toman ?? p.upstream_price_toman,
+                extra_user_wholesale_price_toman: p.extra_user_wholesale_price_toman ?? 0,
+                extra_user_retail_price_toman:
+                  p.extra_user_retail_price_toman ?? p.extra_user_wholesale_price_toman ?? 0,
                 profit_toman: p.profit_toman,
                 profit_percent: p.profit_percent,
                 traffic_amount: p.traffic_amount,
@@ -1539,8 +1652,15 @@ export default function OrdersPage({
                       <td>
                         <span className="mobile-label" aria-hidden="true">طرح</span>
                         <div className="min-w-0 flex flex-col items-end gap-0.5 text-end md:items-start md:text-start">
-                          <span className="max-w-full truncate font-medium text-foreground">
-                            {order.plan_title}
+                          <span className="inline-flex max-w-full flex-wrap items-center justify-end gap-1.5 md:justify-start">
+                            <span className="truncate font-medium text-foreground">
+                              {order.plan_title}
+                            </span>
+                            {(order.extra_users_count ?? 0) > 0 && (
+                              <span className="inline-flex items-center rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-accent-ink tabular-nums">
+                                +{digits(order.extra_users_count)} کاربر اضافه
+                              </span>
+                            )}
                           </span>
                           <span className="text-xs text-muted">
                             {order.operation === "create_client" ? "ساخت کاربر جدید" : "افزودن پلن"}

@@ -211,6 +211,8 @@ class PurchaseOrder(models.Model):
     wholesale_price_toman = models.BigIntegerField(default=0)
     retail_price_toman = models.BigIntegerField(default=0)
     profit_toman = models.BigIntegerField(default=0)
+    extra_users_count = models.PositiveSmallIntegerField(default=0)
+    extra_user_surcharge_toman = models.BigIntegerField(default=0)
     currency = models.CharField(max_length=8, default="IRT")
     idempotency_key = models.CharField(max_length=120)
     request_fingerprint = models.CharField(max_length=64)
@@ -242,6 +244,13 @@ class PurchaseOrder(models.Model):
             models.CheckConstraint(
                 condition=models.Q(retail_price_toman__gte=0), name="purchase_order_retail_nonnegative"
             ),
+            models.CheckConstraint(
+                condition=models.Q(extra_users_count__lte=20), name="purchase_order_extra_users_bound"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(extra_user_surcharge_toman__gte=0),
+                name="purchase_order_extra_surcharge_nonnegative",
+            ),
         ]
         indexes = [
             models.Index(fields=["reseller", "-created_at"]),
@@ -258,6 +267,7 @@ class PlanRule(models.Model):
     restricted_to_assigned = models.BooleanField(default=False)
     allow_below_wholesale = models.BooleanField(default=False)
     default_wholesale_price_toman = models.BigIntegerField(null=True, blank=True)
+    extra_user_wholesale_price_toman = models.BigIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -268,7 +278,11 @@ class PlanRule(models.Model):
                     | models.Q(default_wholesale_price_toman__gte=0)
                 ),
                 name="plan_rule_wholesale_nonnegative",
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(extra_user_wholesale_price_toman__gte=0),
+                name="plan_rule_extra_user_nonnegative",
+            ),
         ]
 
 
@@ -279,6 +293,7 @@ class ResellerPlanPolicy(models.Model):
     enabled = models.BooleanField(default=True)
     reseller_price_toman = models.BigIntegerField()
     retail_price_toman = models.BigIntegerField()
+    extra_user_retail_price_toman = models.BigIntegerField(default=0)
     allow_below_wholesale = models.BooleanField(default=False)
     custom_title = models.CharField(max_length=160, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -289,6 +304,10 @@ class ResellerPlanPolicy(models.Model):
             models.CheckConstraint(
                 condition=models.Q(reseller_price_toman__gte=0, retail_price_toman__gte=0),
                 name="plan_policy_nonnegative_prices",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(extra_user_retail_price_toman__gte=0),
+                name="plan_policy_extra_user_nonnegative",
             ),
         ]
         indexes = [models.Index(fields=["reseller", "enabled"])]

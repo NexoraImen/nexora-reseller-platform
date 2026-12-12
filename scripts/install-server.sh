@@ -400,8 +400,8 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: a
 fi
 
 step 6 'Building Images, Database & Migrations'
-info "Building app and web containers..."
-compose build app web
+info "Building migrate, app, and web containers..."
+compose build migrate app web
 ok "Docker images built successfully."
 
 info "Starting private PostgreSQL 18 database..."

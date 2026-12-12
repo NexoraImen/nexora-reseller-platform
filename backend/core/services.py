@@ -556,6 +556,7 @@ def provision_connectix_subscription(
     telegram_id="",
     enable_plan_after_first_login=None,
     is_child_protection_enabled=None,
+    extra_users_count=0,
 ):
     required_perm = (
         "subscriptions.create"
@@ -564,6 +565,7 @@ def provision_connectix_subscription(
     )
     require_permission(user, required_perm)
 
+    extra_users = int(extra_users_count or 0)
     clean_key = idempotency_key.strip()
     legacy_fingerprint = hashlib.sha256(
         f"{operation}|{customer_id or ''}|{plan_id}|{customer_name.strip()}".encode("utf-8")
@@ -581,6 +583,7 @@ def provision_connectix_subscription(
                 "telegram_id": telegram_id,
                 "enable_plan_after_first_login": enable_plan_after_first_login,
                 "is_child_protection_enabled": is_child_protection_enabled,
+                "extra_users_count": extra_users,
             },
             sort_keys=True,
             ensure_ascii=False,
@@ -635,6 +638,17 @@ def provision_connectix_subscription(
         )
     )
     retail_toman = int(policy.retail_price_toman) if policy else wholesale_toman
+    extra_wholesale_unit = int(rule.extra_user_wholesale_price_toman or 0) if rule else 0
+    extra_retail_unit = (
+        int(policy.extra_user_retail_price_toman)
+        if (policy and policy.extra_user_retail_price_toman > 0)
+        else extra_wholesale_unit
+    )
+    wholesale_surcharge = extra_users * extra_wholesale_unit
+    retail_surcharge = extra_users * extra_retail_unit
+    if extra_users > 0:
+        wholesale_toman += wholesale_surcharge
+        retail_toman += retail_surcharge
     profit_toman = retail_toman - wholesale_toman
     amount_toman = wholesale_toman
     plan_title = (
@@ -781,6 +795,8 @@ def provision_connectix_subscription(
             wholesale_price_toman=wholesale_toman,
             retail_price_toman=retail_toman,
             profit_toman=profit_toman,
+            extra_users_count=extra_users,
+            extra_user_surcharge_toman=retail_surcharge,
             idempotency_key=clean_key,
             request_fingerprint=fingerprint,
             connectix_client_id=customer.connectix_client_id if customer else None,
@@ -923,9 +939,11 @@ def provision_admin_direct_subscription(
     telegram_id="",
     enable_plan_after_first_login=None,
     is_child_protection_enabled=None,
+    extra_users_count=0,
 ):
     """Provision or renew a Connectix subscription directly as Admin (no reseller wallet deduction)."""
     require_admin(actor)
+    extra_users = int(extra_users_count or 0)
     clean_key = idempotency_key.strip()
     fingerprint = hashlib.sha256(
         json.dumps(
@@ -941,6 +959,7 @@ def provision_admin_direct_subscription(
                 "telegram_id": telegram_id,
                 "enable_plan_after_first_login": enable_plan_after_first_login,
                 "is_child_protection_enabled": is_child_protection_enabled,
+                "extra_users_count": extra_users,
             },
             sort_keys=True,
             ensure_ascii=False,
@@ -977,11 +996,15 @@ def provision_admin_direct_subscription(
     if selected_plan is None:
         raise ValidationError({"plan_id": "طرح انتخاب‌شده در فهرست طرح‌های فعال وجود ندارد."})
 
+    rule = PlanRule.objects.using("control").filter(plan_id=plan_id).first()
     meta_map = _upstream_plan_metadata_map()
     meta = meta_map.get(str(plan_id)) or {}
     upstream_sell_price = max(0, cx._as_int(selected_plan.get("sell_price")))
     upstream_price = max(0, cx._as_int(meta.get("price"))) or upstream_sell_price
-    profit_toman = upstream_sell_price - upstream_price
+    extra_unit = int(rule.extra_user_wholesale_price_toman or 0) if rule else 0
+    extra_surcharge = extra_users * extra_unit
+    retail_toman = upstream_sell_price + extra_surcharge
+    profit_toman = retail_toman - upstream_price
     plan_title = str(selected_plan.get("seller_persian_title") or selected_plan.get("title") or "")[:160]
 
     upstream_balance = cx.get_balance()
@@ -1024,8 +1047,10 @@ def provision_admin_direct_subscription(
             plan_title=plan_title,
             amount_toman=0,
             wholesale_price_toman=upstream_price,
-            retail_price_toman=upstream_sell_price,
+            retail_price_toman=retail_toman,
             profit_toman=profit_toman,
+            extra_users_count=extra_users,
+            extra_user_surcharge_toman=extra_surcharge,
             idempotency_key=clean_key,
             request_fingerprint=fingerprint,
             connectix_client_id=customer.connectix_client_id if customer else None,
@@ -1234,6 +1259,12 @@ def _compute_plan_row(
     retail = int(pol.retail_price_toman) if pol else wholesale
     profit = retail - wholesale
     margin_pct = round((profit / wholesale) * 100, 1) if wholesale > 0 else 0.0
+    extra_wholesale = int(rule.extra_user_wholesale_price_toman or 0) if rule else 0
+    extra_retail = (
+        int(pol.extra_user_retail_price_toman)
+        if (pol and pol.extra_user_retail_price_toman > 0)
+        else extra_wholesale
+    )
     allow_below = bool(pol.allow_below_wholesale if pol else (rule.allow_below_wholesale if rule else False))
     restricted = bool(rule.restricted_to_assigned) if rule else False
     global_enabled = rule.enabled if rule else True
@@ -1253,6 +1284,8 @@ def _compute_plan_row(
         "upstream_cost_toman": upstream_cost,
         "reseller_price_toman": wholesale,
         "retail_price_toman": retail,
+        "extra_user_wholesale_price_toman": extra_wholesale,
+        "extra_user_retail_price_toman": extra_retail,
         "profit_toman": profit,
         "profit_percent": margin_pct,
         "allow_below_wholesale": allow_below,
@@ -1344,6 +1377,11 @@ def save_reseller_plan_policies(actor, reseller_id, items):
             new_enabled = bool(item["enabled"])
             new_wholesale = int(item["reseller_price_toman"])
             new_retail = int(item["retail_price_toman"])
+            new_extra_retail = (
+                int(item["extra_user_retail_price_toman"])
+                if "extra_user_retail_price_toman" in item
+                else (int(old.extra_user_retail_price_toman) if old else 0)
+            )
             new_title = str(item.get("custom_title") or "").strip()[:160]
             allow_below = bool(item.get("allow_below_wholesale", False))
             ResellerPlanPolicy.objects.using("control").update_or_create(
@@ -1353,6 +1391,7 @@ def save_reseller_plan_policies(actor, reseller_id, items):
                     "enabled": new_enabled,
                     "reseller_price_toman": new_wholesale,
                     "retail_price_toman": new_retail,
+                    "extra_user_retail_price_toman": new_extra_retail,
                     "allow_below_wholesale": allow_below,
                     "custom_title": new_title,
                 },
@@ -1438,6 +1477,24 @@ def update_reseller_retail_prices(user, items):
                         "retail_price_toman": f"قیمت فروش ({new_retail:,} تومان) نمی‌تواند کمتر از نرخ همکاری شما ({wholesale:,} تومان) باشد."
                     }
                 )
+            extra_wholesale = int(rule.extra_user_wholesale_price_toman or 0) if rule else 0
+            new_extra_retail = (
+                int(item["extra_user_retail_price_toman"])
+                if "extra_user_retail_price_toman" in item
+                else (int(pol.extra_user_retail_price_toman) if pol else 0)
+            )
+            if (
+                "extra_user_retail_price_toman" in item
+                and new_extra_retail > 0
+                and extra_wholesale > 0
+                and new_extra_retail < extra_wholesale
+                and not allow_below
+            ):
+                raise ValidationError(
+                    {
+                        "extra_user_retail_price_toman": f"تعرفهٔ فروش هر کاربر اضافه ({new_extra_retail:,} تومان) نمی‌تواند کمتر از نرخ همکاری ({extra_wholesale:,} تومان) باشد."
+                    }
+                )
             old_retail = int(pol.retail_price_toman) if pol else wholesale
             title = (pol.custom_title if pol else (rule.custom_title if rule else "")) or str(
                 raw.get("title") or ""
@@ -1449,6 +1506,7 @@ def update_reseller_retail_prices(user, items):
                     "enabled": True,
                     "reseller_price_toman": wholesale,
                     "retail_price_toman": new_retail,
+                    "extra_user_retail_price_toman": new_extra_retail,
                     "allow_below_wholesale": allow_below,
                     "custom_title": pol.custom_title if pol else "",
                 },
@@ -1569,6 +1627,13 @@ def save_admin_plan_rule(actor, plan_id, data):
             "default_wholesale_price_toman": data.get(
                 "default_wholesale_price_toman",
                 old_rule.default_wholesale_price_toman if old_rule else None,
+            ),
+            "extra_user_wholesale_price_toman": int(
+                data.get(
+                    "extra_user_wholesale_price_toman",
+                    old_rule.extra_user_wholesale_price_toman if old_rule else 0,
+                )
+                or 0
             ),
         }
         rule, _ = PlanRule.objects.using("control").update_or_create(plan_id=plan_id, defaults=defaults)
