@@ -1,6 +1,6 @@
 import { Shield } from "lucide-react";
 import type { SubscriptionPageData } from "../../types";
-import { statusMeta } from "../../utils/format";
+import { faDigits, statusMeta } from "../../utils/format";
 import { ConnectHub } from "../../components/ConnectHub";
 import { StatusBadge } from "../../components/StatusBadge";
 import { SupportFooter } from "../../components/SupportFooter";
@@ -15,6 +15,12 @@ export function ObsidianOrbLayout({
   onOpenQr: () => void;
 }) {
   const meta = statusMeta(data.status);
+  const pctLabel = data.traffic.is_unlimited
+    ? "ترافیک نامحدود"
+    : data.traffic.remaining_percent !== null
+      ? `${faDigits(Math.round(data.traffic.remaining_percent))}٪ باقی‌مانده`
+      : "سرویس اختصاصی";
+
   return (
     <div className="sub-container space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3 px-1">
@@ -41,16 +47,39 @@ export function ObsidianOrbLayout({
       </header>
 
       <main className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
-        {/* 3D Obsidian Sphere Showcase + Quick Desktop QR Card */}
+        {/* Seamless 3D Obsidian Showcase + Floating Glass HUD Pill + Desktop Quick QR */}
         <div className="grid min-w-0 grid-cols-1 gap-4 lg:col-span-5">
-          <div className="sub-surface overflow-hidden p-2">
+          <div className="sub-surface relative overflow-hidden">
             <SceneStage
               template="obsidian-orb"
               status={data.status}
               remainingPercent={data.traffic.remaining_percent}
               tall
+              className="!rounded-none"
             />
+            <div
+              className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 px-4 py-3 text-xs"
+              style={{
+                background:
+                  "linear-gradient(180deg, transparent 0%, rgba(5, 8, 13, 0.88) 100%)",
+              }}
+            >
+              <span className="truncate font-semibold" style={{ color: "var(--sub-text)" }}>
+                {data.plan.title || data.brand}
+              </span>
+              <span
+                className="shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-bold tabular-nums"
+                style={{
+                  background: "var(--sub-accent-soft)",
+                  borderColor: "var(--sub-accent-border)",
+                  color: "var(--sub-accent)",
+                }}
+              >
+                {pctLabel}
+              </span>
+            </div>
           </div>
+
           {data.qr_svg_data_uri && (
             <div className="sub-surface hidden items-center justify-between gap-4 p-4 lg:flex">
               <div className="min-w-0 space-y-1">
@@ -77,10 +106,10 @@ export function ObsidianOrbLayout({
 
         {/* Core Subscription Ledger & Actions */}
         <div className="grid min-w-0 grid-cols-1 gap-4 lg:col-span-7">
-          <div className="sub-surface p-4 sm:p-5">
+          <div className="sub-surface p-4 sm:p-6">
             <TrafficTelemetry data={data} layout="ledger" />
           </div>
-          <div className="sub-surface p-4 sm:p-5">
+          <div className="sub-surface p-4 sm:p-6">
             <ConnectHub data={data} onOpenQr={onOpenQr} />
           </div>
         </div>

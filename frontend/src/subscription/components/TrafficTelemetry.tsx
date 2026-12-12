@@ -42,7 +42,11 @@ export function TrafficTelemetry({
         ? "پایان اعتبار"
         : `${faDigits(time.days_remaining)} روز`;
 
-  const cells = [
+  const ringR = 22;
+  const ringCirc = 2 * Math.PI * ringR;
+  const ringOffset = ringCirc * (1 - (traffic.remaining_percent === null && !traffic.is_unlimited ? 0 : pctValue) / 100);
+
+  const rows = [
     {
       id: "used",
       label: "حجم مصرف‌شده",
@@ -79,23 +83,61 @@ export function TrafficTelemetry({
       : []),
   ];
 
+  const segments = 20;
+  const litSegments = Math.round(((traffic.remaining_percent === null && !traffic.is_unlimited ? 0 : pctValue) / 100) * segments);
+
   return (
-    <section aria-label="اطلاعات حجم و اعتبار اشتراک" className="min-w-0 space-y-3.5">
-      {/* Primary Prominent Readout */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-xs font-medium" style={{ color: "var(--sub-muted)" }}>
-            حجم باقی‌مانده
-          </div>
-          <div className="mt-1 flex flex-wrap items-baseline gap-2 tabular-nums">
-            <span className="sub-hero-metric" data-testid="remaining-traffic">
-              {remainingShort.num}
+    <section aria-label="اطلاعات حجم و اعتبار اشتراک" className="min-w-0 space-y-4">
+      {/* Editorial Hero Metric Row + Circular Precision Gauge */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-3.5">
+          {/* Precision SVG Circular Percentage Gauge */}
+          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
+            <svg viewBox="0 0 56 56" className="h-14 w-14 -rotate-90" aria-hidden="true">
+              <circle
+                cx="28"
+                cy="28"
+                r={ringR}
+                fill="none"
+                stroke="var(--sub-border-strong)"
+                strokeWidth="3.5"
+              />
+              <circle
+                cx="28"
+                cy="28"
+                r={ringR}
+                fill="none"
+                stroke={barColor}
+                strokeWidth="3.8"
+                strokeLinecap="round"
+                strokeDasharray={ringCirc}
+                strokeDashoffset={ringOffset}
+                style={{ transition: "stroke-dashoffset 0.55s cubic-bezier(0.16,1,0.3,1)" }}
+              />
+            </svg>
+            <span className="absolute text-[11px] font-extrabold tabular-nums">
+              {traffic.is_unlimited
+                ? "∞"
+                : traffic.remaining_percent !== null
+                  ? `${faDigits(Math.round(pctValue))}٪`
+                  : "—"}
             </span>
-            {remainingShort.unit && (
-              <span className="text-xs font-semibold sm:text-sm" style={{ color: "var(--sub-muted)" }}>
-                {remainingShort.unit}
+          </div>
+
+          <div className="min-w-0">
+            <div className="text-xs font-medium" style={{ color: "var(--sub-muted)" }}>
+              حجم باقی‌مانده
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5 tabular-nums">
+              <span className="sub-hero-metric" data-testid="remaining-traffic">
+                {remainingShort.num}
               </span>
-            )}
+              {remainingShort.unit && (
+                <span className="text-xs font-semibold sm:text-sm" style={{ color: "var(--sub-muted)" }}>
+                  {remainingShort.unit}
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -104,7 +146,7 @@ export function TrafficTelemetry({
             زمان باقی‌مانده
           </div>
           <div
-            className="mt-1 text-lg font-bold sm:text-xl"
+            className="mt-0.5 text-xl font-extrabold sm:text-2xl"
             data-testid="days-remaining"
             style={{ color: time.days_remaining === 0 ? "var(--sub-danger)" : "var(--sub-text)" }}
           >
@@ -113,85 +155,84 @@ export function TrafficTelemetry({
         </div>
       </div>
 
-      {/* Progress Gauge */}
-      <div className="space-y-1.5">
-        <div
-          className="h-2.5 w-full overflow-hidden rounded-full"
-          style={{ background: "var(--sub-surface-soft)" }}
-          role="progressbar"
-          aria-label="درصد حجم باقی‌مانده"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(pctValue)}
-        >
+      {/* Template-Tailored Progress Gauge: Segmented LED for Cyber HUD, Luminous Bar for others */}
+      <div className="space-y-2">
+        {layout === "hud" ? (
           <div
-            className="h-full rounded-full transition-[width] duration-500"
-            style={{
-              width: `${traffic.remaining_percent === null && !traffic.is_unlimited ? 0 : pctValue}%`,
-              background: barColor,
-            }}
-          />
-        </div>
+            className="grid grid-cols-20 gap-1"
+            role="progressbar"
+            aria-label="درصد حجم باقی‌مانده"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(pctValue)}
+          >
+            {Array.from({ length: segments }, (_, i) => (
+              <span
+                key={i}
+                className="h-2.5 rounded-[3px] transition-opacity duration-300"
+                style={{
+                  background: i < litSegments ? barColor : "var(--sub-surface-soft)",
+                  opacity: i < litSegments ? 1 : 0.65,
+                }}
+              />
+            ))}
+          </div>
+        ) : (
+          <div
+            className="relative h-2.5 w-full overflow-hidden rounded-full"
+            style={{ background: "var(--sub-surface-soft)" }}
+            role="progressbar"
+            aria-label="درصد حجم باقی‌مانده"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(pctValue)}
+          >
+            <div
+              className="h-full rounded-full transition-[width] duration-500"
+              style={{
+                width: `${traffic.remaining_percent === null && !traffic.is_unlimited ? 0 : pctValue}%`,
+                background: barColor,
+                boxShadow: `0 0 14px ${barColor}`,
+              }}
+            />
+          </div>
+        )}
+
         <div
           className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums"
           style={{ color: "var(--sub-muted)" }}
         >
           <span>
             {traffic.is_unlimited
-              ? "حجم بدون محدودیت"
+              ? "حجم بدون محدودیت فعال است"
               : traffic.remaining_percent !== null
-                ? `${faDigits(Math.round(pctValue))}٪ حجم باقی‌مانده`
+                ? `${faDigits(Math.round(pctValue))}٪ از سهمیهٔ کل باقی مانده`
                 : "وضعیت مصرف در دسترس نیست"}
           </span>
           {time.expire_at && <span>انقضا: {formatPersianDateCompact(time.expire_at)}</span>}
         </div>
       </div>
 
-      {/* Structured Detail Matrix */}
-      <dl
-        className={`m-0 grid min-w-0 gap-2 ${
-          layout === "hud"
-            ? "grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-3"
-            : "grid-cols-1 min-[360px]:grid-cols-2"
-        }`}
-      >
-        {cells.map((cell, idx) => {
-          const Icon = cell.icon;
-          const isOrphanLast = cells.length % 2 === 1 && idx === cells.length - 1;
-          const spanClass =
-            layout === "hud"
-              ? isOrphanLast
-                ? "min-[380px]:col-span-2 lg:col-span-2"
-                : ""
-              : isOrphanLast
-                ? "min-[360px]:col-span-2"
-                : "";
+      {/* Clean Hairline Editorial Ledger (zero nested-card clutter) */}
+      <dl className="sub-ledger-grid m-0">
+        {rows.map((row, idx) => {
+          const Icon = row.icon;
+          const isOrphanLast = rows.length % 2 === 1 && idx === rows.length - 1;
           return (
             <div
-              key={cell.id}
-              className={`sub-surface-soft flex min-w-0 items-start gap-2.5 px-3 py-2.5 ${spanClass}`}
+              key={row.id}
+              className={`sub-ledger-cell ${isOrphanLast ? "min-[480px]:col-span-2" : ""}`}
             >
-              <span
-                className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                style={{
-                  background: "var(--sub-accent-soft)",
-                  color: "var(--sub-accent)",
-                }}
-                aria-hidden="true"
+              <dt className="flex min-w-0 items-center gap-2 text-xs font-medium" style={{ color: "var(--sub-muted)" }}>
+                <Icon size={14} className="shrink-0" style={{ color: "var(--sub-accent)" }} aria-hidden="true" />
+                <span className="truncate">{row.label}</span>
+              </dt>
+              <dd
+                className="m-0 min-w-0 truncate text-end text-[13px] font-bold tabular-nums sm:text-sm"
+                style={{ color: "var(--sub-text)" }}
               >
-                <Icon size={14} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <dt className="text-[11.5px] font-medium" style={{ color: "var(--sub-muted)" }}>
-                  {cell.label}
-                </dt>
-                <dd
-                  className="m-0 mt-0.5 break-words text-[13px] font-bold tabular-nums sm:text-sm"
-                  style={{ color: "var(--sub-text)" }}
-                >
-                  {cell.value}
-                </dd>
-              </div>
+                {row.value}
+              </dd>
             </div>
           );
         })}

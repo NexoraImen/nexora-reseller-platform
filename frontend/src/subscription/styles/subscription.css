@@ -13,114 +13,120 @@
   --sub-font: "Vazirmatn", system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
   --sub-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 
-  /* Default tokens (Obsidian Orb) */
-  --sub-bg: #06090e;
-  --sub-bg-alt: #0b1019;
-  --sub-surface: rgba(15, 21, 32, 0.88);
-  --sub-surface-solid: #101622;
-  --sub-surface-soft: rgba(255, 255, 255, 0.045);
-  --sub-border: rgba(255, 255, 255, 0.1);
-  --sub-border-strong: rgba(255, 255, 255, 0.18);
-  --sub-text: #f1f5f9;
-  --sub-muted: #9aa7ba;
+  /* Template 1: Obsidian Orb (Carbon Velvet Luxury) */
+  --sub-bg: #05080d;
+  --sub-bg-glow: radial-gradient(900px 520px at 78% -12%, rgba(16, 185, 129, 0.14), transparent 62%),
+    radial-gradient(640px 420px at 14% 18%, rgba(56, 189, 248, 0.07), transparent 60%);
+  --sub-surface: rgba(13, 18, 28, 0.78);
+  --sub-surface-solid: #0d121c;
+  --sub-surface-soft: rgba(255, 255, 255, 0.04);
+  --sub-border: rgba(255, 255, 255, 0.09);
+  --sub-border-strong: rgba(255, 255, 255, 0.16);
+  --sub-text: #f3f6fb;
+  --sub-muted: #93a1b7;
   --sub-accent: #10b981;
   --sub-accent-contrast: #03150e;
-  --sub-accent-soft: rgba(16, 185, 129, 0.14);
+  --sub-accent-soft: rgba(16, 185, 129, 0.13);
   --sub-accent-border: rgba(16, 185, 129, 0.36);
 
   --sub-ok: #10b981;
   --sub-info: #38bdf8;
   --sub-warn: #f59e0b;
   --sub-danger: #f43f5e;
-  --sub-radius: 16px;
-  --sub-radius-sm: 11px;
-  --sub-shadow: 0 20px 50px -24px rgba(0, 0, 0, 0.65);
-  --sub-stage-bg: #06090e;
-}
-
-/* Template 2: Aurora Ribbon */
-[data-sub-template="aurora-ribbon"] {
-  --sub-bg: #05101b;
-  --sub-bg-alt: #081829;
-  --sub-surface: rgba(10, 25, 42, 0.82);
-  --sub-surface-solid: #0a192a;
-  --sub-surface-soft: rgba(6, 182, 212, 0.075);
-  --sub-border: rgba(56, 189, 248, 0.18);
-  --sub-border-strong: rgba(56, 189, 248, 0.34);
-  --sub-text: #ecfeff;
-  --sub-muted: #93b8d4;
-  --sub-accent: #06b6d4;
-  --sub-accent-contrast: #031922;
-  --sub-accent-soft: rgba(6, 182, 212, 0.16);
-  --sub-accent-border: rgba(6, 182, 212, 0.42);
   --sub-radius: 20px;
-  --sub-radius-sm: 13px;
-  --sub-stage-bg: #05101b;
+  --sub-radius-sm: 12px;
+  --sub-shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --sub-stage-bg: radial-gradient(circle at 50% 45%, rgba(16, 185, 129, 0.12), rgba(5, 8, 13, 0.04) 70%);
 }
 
-/* Template 3: Cyber Tunnel */
-[data-sub-template="cyber-tunnel"] {
-  --sub-bg: #05070b;
-  --sub-bg-alt: #0a0e16;
-  --sub-surface: rgba(11, 16, 25, 0.94);
-  --sub-surface-solid: #0b1019;
+/* Template 2: Aurora Ribbon (Deep Midnight Atmospheric Glass) */
+[data-sub-template="aurora-ribbon"] {
+  --sub-bg: #040d17;
+  --sub-bg-glow: radial-gradient(960px 540px at 50% -10%, rgba(6, 182, 212, 0.2), transparent 64%),
+    radial-gradient(620px 420px at 88% 40%, rgba(45, 212, 191, 0.1), transparent 62%);
+  --sub-surface: rgba(9, 23, 39, 0.72);
+  --sub-surface-solid: #091727;
   --sub-surface-soft: rgba(56, 189, 248, 0.065);
-  --sub-border: rgba(56, 189, 248, 0.22);
-  --sub-border-strong: rgba(56, 189, 248, 0.42);
-  --sub-text: #f8fafc;
-  --sub-muted: #94a3b8;
-  --sub-accent: #38bdf8;
-  --sub-accent-contrast: #041320;
-  --sub-accent-soft: rgba(56, 189, 248, 0.15);
-  --sub-accent-border: rgba(56, 189, 248, 0.44);
-  --sub-radius: 10px;
-  --sub-radius-sm: 8px;
-  --sub-stage-bg: #05070b;
+  --sub-border: rgba(56, 189, 248, 0.16);
+  --sub-border-strong: rgba(56, 189, 248, 0.32);
+  --sub-text: #eefcff;
+  --sub-muted: #8fb4cf;
+  --sub-accent: #06b6d4;
+  --sub-accent-contrast: #031720;
+  --sub-accent-soft: rgba(6, 182, 212, 0.15);
+  --sub-accent-border: rgba(6, 182, 212, 0.4);
+  --sub-radius: 22px;
+  --sub-radius-sm: 14px;
+  --sub-stage-bg: radial-gradient(ellipse at 50% 55%, rgba(6, 182, 212, 0.16), transparent 72%);
 }
 
-/* Template 4: Porcelain Prism (Genuine Bright Daylight) */
+/* Template 3: Cyber Tunnel (Precision Fiber-Optic Telemetry) */
+[data-sub-template="cyber-tunnel"] {
+  --sub-bg: #04060a;
+  --sub-bg-glow: radial-gradient(840px 460px at 20% 0%, rgba(56, 189, 248, 0.14), transparent 58%),
+    radial-gradient(640px 420px at 85% 90%, rgba(34, 197, 94, 0.08), transparent 60%);
+  --sub-surface: rgba(10, 15, 24, 0.88);
+  --sub-surface-solid: #0a0f18;
+  --sub-surface-soft: rgba(56, 189, 248, 0.055);
+  --sub-border: rgba(56, 189, 248, 0.2);
+  --sub-border-strong: rgba(56, 189, 248, 0.38);
+  --sub-text: #f8fafc;
+  --sub-muted: #90a2ba;
+  --sub-accent: #38bdf8;
+  --sub-accent-contrast: #03121e;
+  --sub-accent-soft: rgba(56, 189, 248, 0.14);
+  --sub-accent-border: rgba(56, 189, 248, 0.42);
+  --sub-radius: 12px;
+  --sub-radius-sm: 9px;
+  --sub-stage-bg: radial-gradient(circle at 50% 50%, rgba(56, 189, 248, 0.1), rgba(4, 6, 10, 0.96) 72%);
+}
+
+/* Template 4: Porcelain Prism (Apple-Grade Alabaster Daylight) */
 [data-sub-template="porcelain-prism"] {
-  --sub-bg: #f6f7f5;
-  --sub-bg-alt: #ecefe9;
-  --sub-surface: #ffffff;
+  --sub-bg: #f5f6f4;
+  --sub-bg-glow: radial-gradient(920px 540px at 18% -10%, rgba(13, 148, 136, 0.09), transparent 58%),
+    radial-gradient(720px 460px at 86% 12%, rgba(59, 130, 246, 0.08), transparent 60%);
+  --sub-surface: rgba(255, 255, 255, 0.92);
   --sub-surface-solid: #ffffff;
   --sub-surface-soft: #f2f4f2;
-  --sub-border: rgba(15, 23, 42, 0.11);
-  --sub-border-strong: rgba(15, 23, 42, 0.2);
+  --sub-border: rgba(15, 23, 42, 0.09);
+  --sub-border-strong: rgba(15, 23, 42, 0.17);
   --sub-text: #0f172a;
   --sub-muted: #475569;
   --sub-accent: #0f766e;
   --sub-accent-contrast: #ffffff;
-  --sub-accent-soft: rgba(15, 118, 110, 0.1);
-  --sub-accent-border: rgba(15, 118, 110, 0.3);
+  --sub-accent-soft: rgba(15, 118, 110, 0.09);
+  --sub-accent-border: rgba(15, 118, 110, 0.28);
   --sub-ok: #0f766e;
   --sub-info: #0284c7;
   --sub-warn: #b45309;
   --sub-danger: #be123c;
-  --sub-radius: 18px;
-  --sub-radius-sm: 12px;
-  --sub-shadow: 0 18px 40px -24px rgba(15, 23, 42, 0.18);
-  --sub-stage-bg: #eef1ed;
+  --sub-radius: 22px;
+  --sub-radius-sm: 13px;
+  --sub-shadow: 0 22px 54px -30px rgba(15, 23, 42, 0.16), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --sub-stage-bg: radial-gradient(circle at 50% 44%, rgba(255, 255, 255, 0.95), #eaeeeb 78%);
 }
 
-/* Template 5: Solar Ring (Executive Gold & Espresso) */
+/* Template 5: Solar Ring (Executive Obsidian & Brushed Gold) */
 [data-sub-template="solar-ring"] {
-  --sub-bg: #0d0a07;
-  --sub-bg-alt: #16110c;
-  --sub-surface: rgba(24, 19, 13, 0.92);
-  --sub-surface-solid: #18130d;
-  --sub-surface-soft: rgba(229, 169, 60, 0.08);
-  --sub-border: rgba(229, 169, 60, 0.22);
-  --sub-border-strong: rgba(229, 169, 60, 0.42);
-  --sub-text: #fef6e4;
-  --sub-muted: #c9b592;
+  --sub-bg: #0b0805;
+  --sub-bg-glow: radial-gradient(880px 520px at 50% -12%, rgba(234, 179, 8, 0.16), transparent 62%),
+    radial-gradient(620px 420px at 15% 85%, rgba(217, 119, 6, 0.09), transparent 60%);
+  --sub-surface: rgba(21, 16, 11, 0.84);
+  --sub-surface-solid: #15100b;
+  --sub-surface-soft: rgba(234, 179, 8, 0.07);
+  --sub-border: rgba(234, 179, 8, 0.2);
+  --sub-border-strong: rgba(234, 179, 8, 0.42);
+  --sub-text: #fef7e6;
+  --sub-muted: #c6b28d;
   --sub-accent: #e5a93c;
-  --sub-accent-contrast: #191003;
-  --sub-accent-soft: rgba(229, 169, 60, 0.16);
-  --sub-accent-border: rgba(229, 169, 60, 0.46);
-  --sub-radius: 16px;
-  --sub-radius-sm: 11px;
-  --sub-stage-bg: #0d0a07;
+  --sub-accent-contrast: #170f02;
+  --sub-accent-soft: rgba(229, 169, 60, 0.15);
+  --sub-accent-border: rgba(229, 169, 60, 0.44);
+  --sub-radius: 20px;
+  --sub-radius-sm: 12px;
+  --sub-shadow: 0 26px 64px -26px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(254, 240, 138, 0.09);
+  --sub-stage-bg: radial-gradient(circle at 50% 48%, rgba(229, 169, 60, 0.14), rgba(11, 8, 5, 0.08) 72%);
 }
 
 *,
@@ -168,24 +174,25 @@ a:focus-visible,
   min-height: 100svh;
   min-height: 100dvh;
   width: 100%;
-  background: var(--sub-bg);
+  background-color: var(--sub-bg);
+  background-image: var(--sub-bg-glow);
   color: var(--sub-text);
-  padding-top: max(12px, env(safe-area-inset-top));
-  padding-bottom: max(24px, env(safe-area-inset-bottom));
+  padding-top: max(14px, env(safe-area-inset-top));
+  padding-bottom: max(28px, env(safe-area-inset-bottom));
   padding-inline: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
 }
 
 @media (min-width: 480px) {
   .sub-page-shell {
-    padding-inline: max(18px, env(safe-area-inset-left), env(safe-area-inset-right));
-    padding-top: max(18px, env(safe-area-inset-top));
+    padding-inline: max(20px, env(safe-area-inset-left), env(safe-area-inset-right));
+    padding-top: max(20px, env(safe-area-inset-top));
   }
 }
 
 @media (min-width: 1024px) {
   .sub-page-shell {
-    padding-inline: 28px;
-    padding-block: 28px 40px;
+    padding-inline: 32px;
+    padding-block: 30px 44px;
   }
 }
 
@@ -201,6 +208,8 @@ a:focus-visible,
   border: 1px solid var(--sub-border);
   border-radius: var(--sub-radius);
   box-shadow: var(--sub-shadow);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   min-width: 0;
 }
 
@@ -211,19 +220,53 @@ a:focus-visible,
   min-width: 0;
 }
 
+/* Executive metallic gradient border for Solar Ring VIP frame */
+.sub-vip-frame {
+  position: relative;
+  border: 1px solid rgba(234, 179, 8, 0.34);
+  background: linear-gradient(155deg, rgba(28, 21, 13, 0.94) 0%, rgba(14, 10, 6, 0.96) 100%);
+  box-shadow:
+    0 28px 70px -24px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(254, 240, 138, 0.2);
+}
+
 /* Fluid responsive typography */
 .sub-brand-title {
-  font-size: clamp(1.125rem, 1rem + 0.9vw, 1.625rem);
+  font-size: clamp(1.18rem, 1.02rem + 0.95vw, 1.7rem);
   font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
 }
 
 .sub-hero-metric {
-  font-size: clamp(1.75rem, 1.35rem + 1.8vw, 2.75rem);
+  font-size: clamp(1.9rem, 1.45rem + 2.1vw, 3.05rem);
   font-weight: 800;
-  letter-spacing: -0.025em;
-  line-height: 1.1;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+
+/* Hairline editorial ledger (replaces heavy nested card boxes) */
+.sub-ledger-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border-top: 1px solid var(--sub-border);
+}
+
+.sub-ledger-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 4px;
+  border-bottom: 1px solid var(--sub-border);
+  min-width: 0;
+}
+
+@media (min-width: 480px) {
+  .sub-ledger-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 22px;
+  }
 }
 
 .sub-btn-primary {
@@ -240,11 +283,12 @@ a:focus-visible,
   font-weight: 700;
   font-size: 0.875rem;
   cursor: pointer;
+  box-shadow: 0 10px 26px -12px var(--sub-accent);
   transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.16s ease;
 }
 
 .sub-btn-primary:hover {
-  filter: brightness(1.06);
+  filter: brightness(1.07);
   transform: translateY(-1px);
 }
 
@@ -279,42 +323,41 @@ a:focus-visible,
   transform: translateY(0) scale(0.985);
 }
 
-/* Responsive 3D Canvas Stage Height — never pushes critical info below the fold */
+/* Seamless 3D Stage — blends into spatial mood instead of hard black box */
 .sub-3d-stage {
   position: relative;
   width: 100%;
   min-width: 0;
-  height: clamp(168px, 24svh, 240px);
+  height: clamp(180px, 25svh, 250px);
   overflow: hidden;
-  border-radius: var(--sub-radius);
+  border-radius: calc(var(--sub-radius) - 4px);
   background: var(--sub-stage-bg);
   touch-action: pan-y;
 }
 
 @media (min-width: 640px) {
   .sub-3d-stage {
-    height: clamp(210px, 28svh, 280px);
+    height: clamp(220px, 29svh, 286px);
   }
 }
 
 @media (min-width: 1024px) {
   .sub-3d-stage--tall {
-    height: clamp(290px, 38dvh, 380px);
+    height: clamp(310px, 40dvh, 396px);
   }
 }
 
-/* Compact landscape mobile viewport: keep stage compact so content stays above the fold */
+/* Compact landscape mobile viewport */
 @media (max-height: 500px) and (orientation: landscape) {
   .sub-3d-stage,
   .sub-3d-stage--tall {
-    height: 150px;
+    height: 156px;
   }
 }
 
-/* Small mobile 320px-359px breathing room */
 @media (max-width: 359px) {
   .sub-3d-stage {
-    height: 156px;
+    height: 164px;
   }
 }
 
@@ -325,8 +368,8 @@ a:focus-visible,
   display: grid;
   place-items: center;
   padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
-  background: rgba(2, 6, 14, 0.76);
-  backdrop-filter: blur(8px);
+  background: rgba(2, 6, 14, 0.78);
+  backdrop-filter: blur(10px);
 }
 
 @media (prefers-reduced-motion: reduce) {

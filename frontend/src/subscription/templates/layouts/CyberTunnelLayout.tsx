@@ -17,9 +17,9 @@ export function CyberTunnelLayout({
   const meta = statusMeta(data.status);
   return (
     <div className="sub-container space-y-3.5">
-      {/* Precision Top Telemetry Strip */}
-      <header className="sub-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-        <div className="flex min-w-0 items-center gap-2.5">
+      {/* Precision Fiber Telemetry Header */}
+      <header className="sub-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+        <div className="flex min-w-0 items-center gap-3">
           <span
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
             style={{
@@ -51,22 +51,35 @@ export function CyberTunnelLayout({
         </div>
       </header>
 
-      {/* Main Optical Tunnel + Telemetry HUD */}
-      <main className="grid min-w-0 grid-cols-1 gap-3.5 lg:grid-cols-12">
-        <div className="sub-surface p-4 sm:p-5 lg:col-span-7">
+      {/* Main Optical Tunnel + Segmented Telemetry HUD */}
+      <main className="grid min-w-0 grid-cols-1 gap-3.5 lg:grid-cols-12 lg:items-stretch">
+        <div className="sub-surface flex flex-col justify-center p-4 sm:p-6 lg:col-span-7">
           <TrafficTelemetry data={data} layout="hud" />
         </div>
 
-        <div className="sub-surface overflow-hidden p-1.5 lg:col-span-5">
+        <div className="sub-surface relative overflow-hidden lg:col-span-5">
           <SceneStage
             template="cyber-tunnel"
             status={data.status}
             remainingPercent={data.traffic.remaining_percent}
             tall
+            className="!rounded-none"
           />
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between px-3.5 py-2 text-[11px]"
+            style={{
+              background: "linear-gradient(180deg, transparent, rgba(4,6,10,0.86))",
+              color: "var(--sub-muted)",
+              fontFamily: "var(--sub-mono)",
+            }}
+            dir="ltr"
+          >
+            <span>ENCRYPTED TUNNEL</span>
+            <span style={{ color: "var(--sub-accent)" }}>TLS 1.3 · ACTIVE</span>
+          </div>
         </div>
 
-        <div className="sub-surface p-4 sm:p-5 lg:col-span-12">
+        <div className="sub-surface p-4 sm:p-6 lg:col-span-12">
           <ConnectHub data={data} onOpenQr={onOpenQr} />
         </div>
       </main>

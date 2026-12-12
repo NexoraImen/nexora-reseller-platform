@@ -16,16 +16,16 @@ export function SolarRingLayout({
 }) {
   const meta = statusMeta(data.status);
   return (
-    <div className="sub-container max-w-[960px] space-y-4">
-      {/* Executive VIP Pass Frame */}
-      <section className="sub-surface overflow-hidden">
+    <div className="sub-container max-w-[980px] space-y-4">
+      {/* Executive Black-Card VIP Pass with Brushed Gold Metallic Frame */}
+      <section className="sub-surface sub-vip-frame overflow-hidden">
         <div
-          className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6"
+          className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4 sm:px-7"
           style={{ borderColor: "var(--sub-border)" }}
         >
           <div className="flex min-w-0 items-center gap-3">
             <span
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border"
               style={{
                 background: "var(--sub-accent-soft)",
                 borderColor: "var(--sub-accent-border)",
@@ -33,7 +33,7 @@ export function SolarRingLayout({
               }}
               aria-hidden="true"
             >
-              <Compass size={19} />
+              <Compass size={20} />
             </span>
             <div className="min-w-0">
               <h1 className="sub-brand-title m-0 truncate">{data.brand}</h1>
@@ -45,8 +45,8 @@ export function SolarRingLayout({
           <StatusBadge status={data.status} />
         </div>
 
-        <div className="grid min-w-0 grid-cols-1 gap-4 p-4 sm:p-6 lg:grid-cols-12 lg:items-center">
-          <div className="overflow-hidden rounded-2xl border lg:col-span-5" style={{ borderColor: "var(--sub-border)" }}>
+        <div className="grid min-w-0 grid-cols-1 gap-5 p-4 sm:p-7 lg:grid-cols-12 lg:items-center">
+          <div className="overflow-hidden rounded-2xl lg:col-span-5">
             <SceneStage
               template="solar-ring"
               status={data.status}
@@ -61,7 +61,7 @@ export function SolarRingLayout({
         </div>
       </section>
 
-      <main className="sub-surface p-4 sm:p-6">
+      <main className="sub-surface p-5 sm:p-7">
         <ConnectHub data={data} onOpenQr={onOpenQr} />
       </main>
 

@@ -2,12 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpLeft,
   Check,
+  ChevronDown,
   Copy,
   Info,
   Laptop,
   QrCode,
+  Rocket,
+  Shield,
   Smartphone,
+  Sparkles,
   TabletSmartphone,
+  Terminal,
+  Zap,
 } from "lucide-react";
 import type { ClientPlatform, SubscriptionPageData } from "../types";
 import { copyTextSafely, detectClientPlatform, PLATFORM_APPS } from "../utils/format";
@@ -18,16 +24,28 @@ const PLATFORM_TABS: readonly { id: ClientPlatform; label: string; icon: typeof 
   { id: "desktop", label: "ویندوز و مک", icon: Laptop },
 ];
 
+function appVisual(appId: string): { bg: string; color: string; icon: typeof Zap } {
+  if (appId.includes("streisand")) return { bg: "rgba(59, 130, 246, 0.16)", color: "#60a5fa", icon: Shield };
+  if (appId.includes("happ")) return { bg: "rgba(16, 185, 129, 0.16)", color: "#34d399", icon: Zap };
+  if (appId.includes("hiddify")) return { bg: "rgba(168, 85, 247, 0.16)", color: "#c084fc", icon: Sparkles };
+  if (appId.includes("shadowrocket")) return { bg: "rgba(245, 158, 11, 0.16)", color: "#fbbf24", icon: Rocket };
+  if (appId.includes("v2ray")) return { bg: "rgba(6, 182, 212, 0.16)", color: "#22d3ee", icon: Terminal };
+  return { bg: "rgba(99, 102, 241, 0.16)", color: "#818cf8", icon: Shield };
+}
+
 export function ConnectHub({
   data,
   onOpenQr,
+  compactGrid = false,
 }: {
   data: SubscriptionPageData;
   onOpenQr: () => void;
+  compactGrid?: boolean;
 }) {
   const [platform, setPlatform] = useState<ClientPlatform>(() => detectClientPlatform());
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
   const [activeHint, setActiveHint] = useState<string>("");
+  const [guideOpen, setGuideOpen] = useState(false);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -80,8 +98,8 @@ export function ConnectHub({
         </button>
       </div>
 
-      {/* Direct Subscription URL Field */}
-      <div className="sub-surface-soft flex min-w-0 items-center justify-between gap-2 px-3 py-2">
+      {/* Direct Subscription URL Readout */}
+      <div className="sub-surface-soft flex min-w-0 items-center justify-between gap-2.5 px-3 py-2">
         <span className="shrink-0 text-[11.5px] font-medium" style={{ color: "var(--sub-muted)" }}>
           نشانی اشتراک
         </span>
@@ -95,11 +113,11 @@ export function ConnectHub({
         </code>
       </div>
 
-      {/* Platform Switcher + Verified Deep Links */}
+      {/* Platform Switcher + Branded App Deep Links */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="m-0 text-sm font-bold" style={{ color: "var(--sub-text)" }}>
-            اتصال سریع با اپلیکیشن
+            اتصال سریع با یک کلیک
           </h2>
           <div
             role="tablist"
@@ -135,40 +153,49 @@ export function ConnectHub({
 
         <div
           role="tabpanel"
-          className={`grid min-w-0 gap-2 ${
-            apps.length === 3
+          className={`grid min-w-0 gap-2.5 ${
+            apps.length === 3 && !compactGrid
               ? "grid-cols-1 min-[520px]:grid-cols-3"
               : "grid-cols-1 min-[380px]:grid-cols-2"
           }`}
         >
-          {apps.map((app) => (
-            <a
-              key={app.id}
-              href={app.buildHref(data.subscription_url, data.brand)}
-              onClick={() => setActiveHint(app.fallbackHint)}
-              className="sub-surface-soft flex min-h-[54px] min-w-0 items-center justify-between gap-2.5 px-3 py-2.5 no-underline transition-[border-color,transform] duration-150 hover:-translate-y-0.5"
-              style={{ color: "var(--sub-text)" }}
-            >
-              <div className="min-w-0">
-                <div className="truncate text-[13.5px] font-bold" dir="ltr">
-                  {app.name}
-                </div>
-                <div className="mt-0.5 truncate text-[11.5px]" style={{ color: "var(--sub-muted)" }}>
-                  {app.caption}
-                </div>
-              </div>
-              <span
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                style={{
-                  background: "var(--sub-accent-soft)",
-                  color: "var(--sub-accent)",
-                }}
-                aria-hidden="true"
+          {apps.map((app) => {
+            const emblem = appVisual(app.id);
+            const EmblemIcon = emblem.icon;
+            return (
+              <a
+                key={app.id}
+                href={app.buildHref(data.subscription_url, data.brand)}
+                onClick={() => setActiveHint(app.fallbackHint)}
+                className="sub-surface-soft flex min-h-[58px] min-w-0 items-center justify-between gap-2.5 px-3 py-2.5 no-underline transition-[border-color,transform] duration-150 hover:-translate-y-0.5"
+                style={{ color: "var(--sub-text)" }}
               >
-                <ArrowUpLeft size={15} />
-              </span>
-            </a>
-          ))}
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+                    style={{ background: emblem.bg, color: emblem.color }}
+                    aria-hidden="true"
+                  >
+                    <EmblemIcon size={16} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-[13.5px] font-bold" dir="ltr">
+                      {app.name}
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px]" style={{ color: "var(--sub-muted)" }}>
+                      {app.caption}
+                    </div>
+                  </div>
+                </div>
+                <ArrowUpLeft
+                  size={15}
+                  className="shrink-0 opacity-70"
+                  style={{ color: "var(--sub-accent)" }}
+                  aria-hidden="true"
+                />
+              </a>
+            );
+          })}
         </div>
 
         {activeHint && (
@@ -191,6 +218,34 @@ export function ConnectHub({
             </span>
           </div>
         )}
+
+        {/* Collapsible 15-second onboarding helper */}
+        <div className="border-t pt-2.5" style={{ borderColor: "var(--sub-border)" }}>
+          <button
+            type="button"
+            aria-expanded={guideOpen}
+            onClick={() => setGuideOpen((v) => !v)}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-1 py-1.5 text-xs font-semibold"
+            style={{ color: "var(--sub-muted)" }}
+          >
+            <span>راهنمای کوتاه اتصال (در ۳ مرحله)</span>
+            <ChevronDown
+              size={15}
+              className={`transition-transform duration-200 ${guideOpen ? "rotate-180" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+          {guideOpen && (
+            <ol
+              className="m-0 mt-2 space-y-1.5 ps-4 text-xs leading-6"
+              style={{ color: "var(--sub-muted)" }}
+            >
+              <li>یکی از اپلیکیشن‌های بالا را روی گوشی یا کامپیوتر خود نصب کنید.</li>
+              <li>روی نام اپلیکیشن کلیک کنید یا دکمهٔ «کپی لینک اشتراک» را بزنید و داخل برنامه اضافه کنید.</li>
+              <li>در اپلیکیشن یک‌بار دکمهٔ «به‌روزرسانی اشتراک (Update)» را بزنید و متصل شوید.</li>
+            </ol>
+          )}
+        </div>
       </div>
     </section>
   );

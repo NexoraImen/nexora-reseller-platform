@@ -17,7 +17,7 @@ export function AuroraRibbonLayout({
   const meta = statusMeta(data.status);
   return (
     <div className="sub-container space-y-4">
-      {/* Panoramic Atmospheric Aurora Hero */}
+      {/* Immersive Atmospheric Aurora Panorama melting directly into Brand Bar */}
       <header className="sub-surface relative overflow-hidden">
         <SceneStage
           template="aurora-ribbon"
@@ -26,15 +26,15 @@ export function AuroraRibbonLayout({
           className="!rounded-none"
         />
         <div
-          className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3.5 sm:px-6"
+          className="relative -mt-14 flex flex-wrap items-end justify-between gap-3 px-4 pt-10 pb-4 sm:px-6 sm:pb-5"
           style={{
-            borderColor: "var(--sub-border)",
-            background: "var(--sub-surface)",
+            background:
+              "linear-gradient(180deg, rgba(4, 13, 23, 0) 0%, rgba(7, 20, 35, 0.88) 46%, rgba(9, 23, 39, 0.96) 100%)",
           }}
         >
           <div className="flex min-w-0 items-center gap-3">
             <span
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border backdrop-blur-md"
               style={{
                 background: "var(--sub-accent-soft)",
                 borderColor: "var(--sub-accent-border)",
@@ -42,7 +42,7 @@ export function AuroraRibbonLayout({
               }}
               aria-hidden="true"
             >
-              <Waves size={19} />
+              <Waves size={20} />
             </span>
             <div className="min-w-0">
               <h1 className="sub-brand-title m-0 truncate">{data.brand}</h1>
@@ -55,13 +55,13 @@ export function AuroraRibbonLayout({
         </div>
       </header>
 
-      {/* Balanced Dual-Column Split on Tablet & Desktop */}
+      {/* Balanced Dual-Column Atmospheric Glass Split */}
       <main className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 md:items-start">
-        <div className="sub-surface p-4 sm:p-5">
+        <div className="sub-surface p-4 sm:p-6">
           <TrafficTelemetry data={data} layout="strip" />
         </div>
-        <div className="sub-surface p-4 sm:p-5">
-          <ConnectHub data={data} onOpenQr={onOpenQr} />
+        <div className="sub-surface p-4 sm:p-6">
+          <ConnectHub data={data} onOpenQr={onOpenQr} compactGrid />
         </div>
       </main>
 
