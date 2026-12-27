@@ -390,6 +390,7 @@ else
   ok "Generated .env with random secrets (mode 0600)"
 fi
 chmod +x deploy/postgres/01-create-roles.sh
+install -d -m 0700 "$project_root/certs"
 
 install -d -m 0755 /etc/nexora-reseller
 printf '%s\n' "$project_root" >/etc/nexora-reseller/project-dir
@@ -550,13 +551,14 @@ while true; do
   else
     compose logs --tail=20 web >&2 || true
   fi
-  printf '\n    %s1%s) Restart Caddy & retry HTTPS check now (after fixing DNS / firewall)\n' "$C_LBLUE" "$C_RESET"
+  printf '\n    %s1%s) Flush ACME cache, restart Caddy & retry HTTPS now\n' "$C_LBLUE" "$C_RESET"
   printf '    %s2%s) Change panel domain right now\n' "$C_LBLUE" "$C_RESET"
-  printf '    %s3%s) Finish setup now (panel is installed — fix DNS later & run: sudo nexora-reseller ssl)\n' "$C_LBLUE" "$C_RESET"
+  printf '    %s3%s) Finish setup now (open full SSL manager anytime via: sudo nexora-reseller ssl)\n' "$C_LBLUE" "$C_RESET"
   prompt "  ${C_WHITE}Choice [1-3]${C_RESET}: " tls_choice
   case "${tls_choice:-3}" in
     1)
-      info "Restarting Caddy to clear ACME retry backoff..."
+      info "Flushing ACME locks and restarting Caddy..."
+      compose exec -T web sh -c 'rm -rf /data/caddy/locks/* 2>/dev/null || true' || true
       compose restart web >/dev/null 2>&1 || true
       continue
       ;;

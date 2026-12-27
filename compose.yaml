@@ -98,6 +98,9 @@ services:
       NEXORA_CADDY_SITES: ${NEXORA_CADDY_SITES:-${NEXORA_DOMAIN:?Set the public DNS name in .env}}
       NEXORA_SUB_DOMAIN: ${NEXORA_SUB_DOMAIN:-}
       NEXORA_HSTS_SECONDS: ${NEXORA_HSTS_SECONDS:-86400}
+      NEXORA_TLS_MODE: ${NEXORA_TLS_MODE:-auto}
+      NEXORA_ACME_CA: ${NEXORA_ACME_CA:-auto}
+      NEXORA_ACME_EMAIL: ${NEXORA_ACME_EMAIL:-}
     ports:
       - "80:80"
       - "443:443"
@@ -105,6 +108,7 @@ services:
     volumes:
       - caddy_data:/data
       - caddy_config:/config
+      - ./certs:/etc/caddy/certs:ro
     depends_on:
       app:
         condition: service_healthy
