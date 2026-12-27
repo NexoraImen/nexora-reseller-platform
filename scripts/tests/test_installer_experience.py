@@ -39,6 +39,7 @@ def project(tmp_path: Path) -> Path:
     (destination / "scripts").mkdir(parents=True)
     shutil.copy2(ROOT / "scripts/nexora", destination / "scripts/nexora")
     shutil.copy2(ROOT / "scripts/write-installer-env.py", destination / "scripts/write-installer-env.py")
+    shutil.copy2(ROOT / "scripts/diagnose-https.py", destination / "scripts/diagnose-https.py")
     if (ROOT / "scripts/lib").exists():
         shutil.copytree(ROOT / "scripts/lib", destination / "scripts/lib")
     shutil.copy2(ROOT / "compose.yaml", destination / "compose.yaml")
@@ -285,7 +286,9 @@ def test_backup_failure_removes_partial_file(project, mocked_commands, tmp_path)
     assert "pg_restore --list" in mocked_commands[1].read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("filename", ["check-installer-domain.py", "write-installer-env.py"])
+@pytest.mark.parametrize(
+    "filename", ["check-installer-domain.py", "write-installer-env.py", "diagnose-https.py"]
+)
 def test_host_python_helpers_parse_with_ubuntu_2404_python_312_grammar(filename):
     path = ROOT / "scripts" / filename
     ast.parse(path.read_text(encoding="utf-8"), filename=str(path), feature_version=(3, 12))
@@ -328,8 +331,37 @@ def test_status_rejects_a_success_http_code_with_unready_health_body(project, mo
 def test_installer_never_silently_mutates_ufw_and_has_sequential_steps():
     installer = (ROOT / "scripts/install-server.sh").read_text(encoding="utf-8")
     assert not re.search(r"^\s*ufw\s+allow\b", installer, flags=re.MULTILINE)
+    assert "DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get" in installer
     steps = [int(m) for m in re.findall(r"^step\s+(\d+)\s+", installer, flags=re.MULTILINE)]
     assert steps == [1, 2, 3, 4, 5, 6, 7, 8]
+
+
+def test_cli_domain_updates_env_atomically_and_preserves_sub_domain(project, mocked_commands):
+    with (project / ".env").open("a", encoding="utf-8") as stream:
+        stream.write(
+            "NEXORA_SUB_DOMAIN=sub.example.org\nNEXORA_CADDY_SITES=panel.example.org, sub.example.org\n"
+        )
+    res = _cli(project, mocked_commands, "domain", "https://NewPanel.Example.Org/login")
+    assert res.returncode == 0, res.stdout + res.stderr
+    env_text = (project / ".env").read_text(encoding="utf-8")
+    assert "NEXORA_DOMAIN=newpanel.example.org" in env_text
+    assert "NEXORA_CADDY_SITES=newpanel.example.org, sub.example.org" in env_text
+    assert "DJANGO_SECRET_KEY=do-not-print-this-fixture-secret" in env_text
+    assert "do-not-print-this-fixture-secret" not in res.stdout + res.stderr
+    commands = mocked_commands[1].read_text(encoding="utf-8")
+    assert "up -d --force-recreate app web" in commands
+
+
+def test_cli_ssl_diagnoses_failure_without_leaking_secrets(project, mocked_commands):
+    res = _cli(
+        project,
+        mocked_commands,
+        "ssl",
+        environment={"MOCK_CURL_EXIT": "7", "NEXORA_SKIP_NETWORK_DIAG": "1"},
+    )
+    assert res.returncode != 0
+    assert "HTTPS Diagnosis" in res.stdout
+    assert "do-not-print-this-fixture-secret" not in res.stdout + res.stderr
 
 
 def test_restore_requires_explicit_confirmation_and_leaves_db_untouched(project, mocked_commands, tmp_path):
