@@ -504,6 +504,37 @@ def _contains_proxy_uri(text: str) -> bool:
     return False
 
 
+def _rewrite_xray_json_array(items: list[Any], *, brand: str, strip_terms: list[str]) -> list[Any]:
+    """Rewrite only `remarks`/`remark` fields of an Xray JSON config array without touching transport."""
+    out: list[Any] = []
+    for item in items:
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        copied = dict(item)
+        if isinstance(copied.get("remarks"), str):
+            copied["remarks"] = clean_remark(copied["remarks"], brand=brand, strip_terms=strip_terms)
+        elif isinstance(copied.get("remark"), str):
+            copied["remark"] = clean_remark(copied["remark"], brand=brand, strip_terms=strip_terms)
+        out.append(copied)
+    return out
+
+
+def _rewrite_plaintext_comment_line(line: str, *, brand: str) -> str | None:
+    """Scrub upstream profile-title/support comments in plaintext URI lists; return None to strip."""
+    stripped = line.strip()
+    if not stripped.startswith("#"):
+        return line
+    low = stripped.lower()
+    if low.startswith("#profile-title:"):
+        clean_brand = str(brand or "").strip() or _DEFAULT_BRAND
+        encoded = base64.b64encode(clean_brand.encode("utf-8")).decode("ascii")
+        return f"#profile-title: base64:{encoded}"
+    if low.startswith(("#profile-web-page-url:", "#support-url:")):
+        return None
+    return line
+
+
 def rewrite_subscription_body(
     raw_bytes: bytes,
     *,
@@ -511,11 +542,11 @@ def rewrite_subscription_body(
     strip_terms: list[str],
     filter_config: dict[str, Any] | None = None,
 ) -> bytes:
-    """Rewrite and optionally filter Base64 URI lists, plaintext URI lists, or Sing-box JSON fail-safely."""
+    """Rewrite and optionally filter Xray JSON arrays, Sing-box JSON, plaintext or Base64 URI lists."""
     if not raw_bytes:
         return raw_bytes
     try:
-        text = raw_bytes.decode("utf-8")
+        text = raw_bytes.decode("utf-8").lstrip("\ufeff")
     except UnicodeDecodeError:
         return raw_bytes
 
@@ -527,7 +558,23 @@ def rewrite_subscription_body(
         sub_filter.normalize_subscription_filter(filter_config, allow_lock=True) if filter_config else None
     )
 
-    # 1. Sing-box JSON
+    # 1. Xray JSON config array (v2rayNG / Happ / Streisand)
+    if trimmed.startswith("[") and trimmed.endswith("]"):
+        try:
+            parsed_arr = json.loads(trimmed)
+        except Exception:
+            return raw_bytes
+        if isinstance(parsed_arr, list) and any(
+            isinstance(item, dict) and isinstance(item.get("outbounds"), list) for item in parsed_arr
+        ):
+            working = parsed_arr
+            if norm_filter and norm_filter["enabled"]:
+                working, _ = sub_filter.apply_filter_to_xray_array(working, norm_filter)
+            rewritten_arr = _rewrite_xray_json_array(working, brand=brand, strip_terms=strip_terms)
+            return json.dumps(rewritten_arr, ensure_ascii=False).encode("utf-8")
+        return raw_bytes
+
+    # 2. Sing-box JSON object
     if trimmed.startswith("{") and trimmed.endswith("}"):
         try:
             parsed = json.loads(trimmed)
@@ -540,18 +587,26 @@ def rewrite_subscription_body(
             return json.dumps(rewritten, ensure_ascii=False, indent=2).encode("utf-8")
         return raw_bytes
 
-    # 2. Plaintext URI list
+    # 3. Plaintext URI list (including #profile-title comments used by Hiddify)
     if _contains_proxy_uri(text):
         trailing_nl = text.endswith("\n")
-        rewritten_lines = [
-            rewrite_uri_line(line, brand=brand, strip_terms=strip_terms) for line in text.splitlines()
-        ]
+        comment_lines: list[str] = []
+        uri_lines: list[str] = []
+        for raw_line in text.splitlines():
+            if raw_line.strip().startswith("#"):
+                scrubbed = _rewrite_plaintext_comment_line(raw_line, brand=brand)
+                if scrubbed is not None:
+                    comment_lines.append(scrubbed)
+            elif raw_line.strip():
+                uri_lines.append(raw_line)
         if norm_filter and norm_filter["enabled"]:
-            rewritten_lines, _ = sub_filter.apply_filter_to_uri_lines(rewritten_lines, norm_filter)
-        out = "\n".join(rewritten_lines) + ("\n" if trailing_nl else "")
+            uri_lines, _ = sub_filter.apply_filter_to_uri_lines(uri_lines, norm_filter)
+        rewritten_uris = [rewrite_uri_line(line, brand=brand, strip_terms=strip_terms) for line in uri_lines]
+        combined = comment_lines + rewritten_uris
+        out = "\n".join(combined) + ("\n" if trailing_nl else "")
         return out.encode("utf-8")
 
-    # 3. Pure Base64 URI list
+    # 4. Pure Base64 URI list
     decoded = _decode_base64_tolerant(trimmed)
     if decoded is not None:
         try:
@@ -559,17 +614,16 @@ def rewrite_subscription_body(
         except UnicodeDecodeError:
             return raw_bytes
         if _contains_proxy_uri(decoded_text):
-            rewritten_lines = [
-                rewrite_uri_line(line, brand=brand, strip_terms=strip_terms)
-                for line in decoded_text.splitlines()
-                if line.strip()
-            ]
+            raw_lines = [line for line in decoded_text.splitlines() if line.strip()]
             if norm_filter and norm_filter["enabled"]:
-                rewritten_lines, _ = sub_filter.apply_filter_to_uri_lines(rewritten_lines, norm_filter)
+                raw_lines, _ = sub_filter.apply_filter_to_uri_lines(raw_lines, norm_filter)
+            rewritten_lines = [
+                rewrite_uri_line(line, brand=brand, strip_terms=strip_terms) for line in raw_lines
+            ]
             rewritten_payload = "\n".join(rewritten_lines).encode("utf-8")
             return base64.b64encode(rewritten_payload)
 
-    # 4. Unknown format: never corrupt a valid config
+    # 5. Unknown format: never corrupt a valid config
     return raw_bytes
 
 

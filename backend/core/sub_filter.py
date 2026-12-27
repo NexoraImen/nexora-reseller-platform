@@ -38,8 +38,14 @@ _PROTOCOL_ALIASES: dict[str, str] = {
 
 _BUILTIN_SINGBOX_TYPES = {"direct", "block", "dns"}
 _GROUP_SINGBOX_TYPES = {"selector", "urltest"}
+_XRAY_BUILTIN_PROTOCOLS = {"freedom", "blackhole", "dns", "loopback"}
 _FORBIDDEN_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".arpa")
 _BASE64_RE = re.compile(r"^[A-Za-z0-9+/=_-]+$")
+_GB_UNIT_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s*GB\b", re.IGNORECASE)
+_INFO_BANNER_RE = re.compile(
+    r"(🔑|🚦|⏳|📊|📢|⚠️|یوزرنیم|پسورد|حجم\s*:|زمان\s*:|انقضا\s*:|باقیمانده|remaining\s*:|traffic\s*:|expire\s*:)",
+    re.IGNORECASE,
+)
 
 _HEALTH_CACHE_TTL_SECONDS = 300.0
 _HEALTH_LOCK = threading.Lock()
@@ -222,6 +228,14 @@ def resolve_effective_filter(
     return default_subscription_filter(), "none"
 
 
+def is_info_banner_node(remark: str, host: str = "") -> bool:
+    """Detect upstream status/info pseudo-nodes (e.g. username/traffic/expiry banners)."""
+    clean_host = str(host or "").strip().lower().strip("[]")
+    if clean_host in {"127.0.0.1", "0.0.0.0", "localhost", "::1"}:
+        return True
+    return bool(_INFO_BANNER_RE.search(str(remark or "")))
+
+
 def detect_country(text: str) -> CountryEntry:
     """Detect country from flag emoji, English/Persian country/city name, or ISO-2 token."""
     raw = str(text or "")
@@ -242,12 +256,13 @@ def detect_country(text: str) -> CountryEntry:
             if kw in folded:
                 return entry
 
-    # 3. Standalone ISO-2 code tokens (DE, IT, NL, UK, etc.)
+    # 3. Standalone ISO-2 code tokens (strip gigabyte units like "14.8 GB" first!)
+    iso_scan_text = _GB_UNIT_RE.sub(" ", raw)
     for entry in COUNTRY_CATALOG:
         if entry.code == "OTHER":
             continue
         pattern = _CODE_TOKEN_RE_CACHE[entry.code]
-        if pattern.search(raw):
+        if pattern.search(iso_scan_text):
             return entry
 
     return COUNTRY_BY_CODE["OTHER"]
@@ -319,7 +334,8 @@ def extract_uri_node_meta(line: str) -> dict[str, Any] | None:
         except Exception:
             pass
 
-    country = detect_country(remark or host)
+    info_banner = is_info_banner_node(remark, host)
+    country = COUNTRY_BY_CODE["OTHER"] if info_banner else detect_country(remark or host)
     return {
         "protocol": proto,
         "remark": remark,
@@ -328,6 +344,65 @@ def extract_uri_node_meta(line: str) -> dict[str, Any] | None:
         "flag": country.flag,
         "host": host,
         "port": port if 1 <= port <= 65535 else 0,
+        "is_info": info_banner,
+    }
+
+
+def extract_xray_item_meta(item: Any) -> dict[str, Any] | None:
+    """Extract protocol, remark, detected country, and host:port from one Xray JSON config entry."""
+    if not isinstance(item, dict) or not isinstance(item.get("outbounds"), list):
+        return None
+    remark = str(item.get("remarks") or item.get("remark") or "").strip()
+    proxy_ob: dict[str, Any] | None = None
+    for ob in item["outbounds"]:
+        if not isinstance(ob, dict):
+            continue
+        proto_raw = str(ob.get("protocol") or "").strip().lower()
+        if not proto_raw or proto_raw in _XRAY_BUILTIN_PROTOCOLS:
+            continue
+        proxy_ob = ob
+        break
+    if proxy_ob is None:
+        return None
+
+    proto_raw = str(proxy_ob.get("protocol") or "").strip().lower()
+    proto = _PROTOCOL_ALIASES.get(proto_raw, proto_raw)
+    settings = proxy_ob.get("settings") if isinstance(proxy_ob.get("settings"), dict) else {}
+    host = ""
+    port = 0
+
+    for list_key in ("vnext", "servers"):
+        entries = settings.get(list_key)
+        if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+            host = (
+                str(entries[0].get("address") or entries[0].get("server") or "").strip().lower().strip("[]")
+            )
+            try:
+                port = int(entries[0].get("port") or entries[0].get("server_port") or 0)
+            except (TypeError, ValueError):
+                port = 0
+            break
+    if not host and isinstance(settings.get("peers"), list) and settings["peers"]:
+        peer0 = settings["peers"][0]
+        if isinstance(peer0, dict) and isinstance(peer0.get("endpoint"), str):
+            ep = peer0["endpoint"].strip()
+            if ":" in ep:
+                h, p = ep.rsplit(":", 1)
+                host = h.strip().lower().strip("[]")
+                if p.isdigit():
+                    port = int(p)
+
+    info_banner = is_info_banner_node(remark, host)
+    country = COUNTRY_BY_CODE["OTHER"] if info_banner else detect_country(remark or host)
+    return {
+        "protocol": proto,
+        "remark": remark,
+        "country": country.code,
+        "country_fa": country.name_fa,
+        "flag": country.flag,
+        "host": host,
+        "port": port if 1 <= port <= 65535 else 0,
+        "is_info": info_banner,
     }
 
 
@@ -509,7 +584,9 @@ def apply_filter_to_uri_lines(
     parsed: list[tuple[int, str, dict[str, Any] | None]] = [
         (idx, line, extract_uri_node_meta(line)) for idx, line in enumerate(lines)
     ]
-    proxy_entries = [(idx, line, meta) for idx, line, meta in parsed if meta is not None]
+    proxy_entries = [
+        (idx, line, meta) for idx, line, meta in parsed if meta is not None and not meta.get("is_info")
+    ]
     if not proxy_entries:
         return lines, False
 
@@ -663,6 +740,59 @@ def apply_filter_to_singbox_config(
     return result, failsafe_used
 
 
+def apply_filter_to_xray_array(
+    items: list[Any],
+    config: dict[str, Any],
+    *,
+    health_map: dict[tuple[str, int], dict[str, Any]] | None = None,
+) -> tuple[list[Any], bool]:
+    """Filter and priority-order Xray JSON config array items (v2rayNG/Happ/Streisand) with Fail-Safe."""
+    if not items or not config.get("enabled"):
+        return items, False
+
+    proxy_entries: list[tuple[int, Any, dict[str, Any]]] = []
+    for idx, item in enumerate(items):
+        meta = extract_xray_item_meta(item)
+        if meta is not None and not meta.get("is_info"):
+            proxy_entries.append((idx, item, meta))
+
+    if not proxy_entries:
+        return items, False
+
+    if config["only_healthy"] and health_map is None:
+        targets = [(m["host"], m["port"]) for _, _, m in proxy_entries if m["host"] and m["port"]]
+        health_map = probe_nodes_health(targets)
+
+    matched = [
+        (idx, item, meta)
+        for idx, item, meta in proxy_entries
+        if _passes_node_filter(meta, config, health_map)
+    ]
+
+    failsafe_used = False
+    if not matched:
+        failsafe_used = True
+        if health_map:
+            healthy_only = [
+                (idx, item, meta)
+                for idx, item, meta in proxy_entries
+                if health_map.get((meta["host"], meta["port"]), {}).get("healthy", True)
+            ]
+            matched = healthy_only or proxy_entries
+        else:
+            matched = proxy_entries
+
+    order_list = config["country_order"]
+    if order_list:
+        matched.sort(key=lambda entry: _order_key(entry[2], order_list, entry[0]))
+
+    max_nodes = config["max_nodes"]
+    if max_nodes > 0 and len(matched) > max_nodes:
+        matched = matched[:max_nodes]
+
+    return [item for _, item, _ in matched], failsafe_used
+
+
 def inspect_subscription_payload(
     raw_bytes: bytes,
     *,
@@ -676,14 +806,42 @@ def inspect_subscription_payload(
         return _format_inspection([], None)
 
     try:
-        text = raw_bytes.decode("utf-8").strip()
+        text = raw_bytes.decode("utf-8").lstrip("\ufeff").strip()
     except UnicodeDecodeError:
         return _format_inspection([], None)
 
     if not text:
         return _format_inspection([], None)
 
-    # 1. Sing-box JSON
+    # 1. Xray JSON config array (v2rayNG / Happ / Streisand)
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            parsed_arr = json.loads(text)
+        except Exception:
+            parsed_arr = None
+        if isinstance(parsed_arr, list):
+            for item in parsed_arr:
+                meta = extract_xray_item_meta(item)
+                if meta is None or meta.get("is_info"):
+                    continue
+                nodes_meta.append(
+                    {
+                        **meta,
+                        "clean_remark": clean_remark_fn(meta["remark"]),
+                    }
+                )
+            if nodes_meta:
+                health_map = (
+                    probe_nodes_health(
+                        [(n["host"], n["port"]) for n in nodes_meta if n["host"] and n["port"]],
+                        force_refresh=force_refresh,
+                    )
+                    if probe_health
+                    else None
+                )
+                return _format_inspection(nodes_meta, health_map)
+
+    # 2. Sing-box JSON object
     if text.startswith("{") and text.endswith("}"):
         try:
             parsed = json.loads(text)
@@ -740,6 +898,8 @@ def inspect_subscription_payload(
             ]
 
     for m in extracted:
+        if m.get("is_info"):
+            continue
         nodes_meta.append(
             {
                 **m,
