@@ -18,10 +18,21 @@ import {
   Tag,
   Trash2,
 } from "lucide-react";
-import { api, digits, normalizeDigits, type SubscriptionBrandingInfo } from "./api";
+import {
+  api,
+  digits,
+  normalizeDigits,
+  type SubscriptionBrandingInfo,
+  type SubscriptionFilterConfig,
+} from "./api";
 import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
 import { errorText, Field, Modal } from "./shared-ui";
+import {
+  DEFAULT_SUBSCRIPTION_FILTER,
+  normalizeFilterState,
+  SubscriptionFilterEditor,
+} from "./sub-filter-editor";
 import { TemplatePickerGrid } from "./template-picker";
 import { resolveTemplateId } from "./subscription/templates/registry";
 import type { SubscriptionTemplateId } from "./subscription/types";
@@ -368,6 +379,9 @@ export default function SystemPage() {
   const [branding, setBranding] = useState<SubscriptionBrandingInfo | null>(null);
   const [adminBrand, setAdminBrand] = useState("");
   const [adminTemplate, setAdminTemplate] = useState<SubscriptionTemplateId>("obsidian-orb");
+  const [adminFilter, setAdminFilter] = useState<SubscriptionFilterConfig>(() => ({
+    ...DEFAULT_SUBSCRIPTION_FILTER,
+  }));
   const [brandBusy, setBrandBusy] = useState(false);
   const loadControllerRef = useRef<AbortController | null>(null);
 
@@ -419,6 +433,7 @@ export default function SystemPage() {
         setBranding(brandRes.data);
         setAdminBrand(brandRes.data.subscription_brand ?? "");
         setAdminTemplate(resolveTemplateId(brandRes.data.subscription_template));
+        setAdminFilter(normalizeFilterState(brandRes.data.subscription_filter));
       }
     } catch (err) {
       if ((err as Error)?.name !== "AbortError") {
@@ -448,11 +463,13 @@ export default function SystemPage() {
       const res = await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", {
         subscription_brand: adminBrand.trim(),
         subscription_template: adminTemplate,
+        subscription_filter: adminFilter,
       });
       setBranding(res.data);
       setAdminBrand(res.data.subscription_brand ?? "");
       setAdminTemplate(resolveTemplateId(res.data.subscription_template));
-      setNotice("برند و قالب صفحهٔ اشتراک فروش مستقیم مدیر ذخیره شد.");
+      setAdminFilter(normalizeFilterState(res.data.subscription_filter));
+      setNotice("برند، قالب صفحه و فیلتر سرورهای سابسکریپشن V2Ray با موفقیت ذخیره شد.");
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -797,6 +814,23 @@ export default function SystemPage() {
                     brandLabel={adminBrand.trim() || branding?.effective_brand || "VIP"}
                   />
                 </Field>
+
+                <div className="border-t border-border pt-3.5">
+                  <SubscriptionFilterEditor
+                    value={adminFilter}
+                    onChange={setAdminFilter}
+                    isAdmin
+                    countryCatalog={branding?.country_catalog}
+                    supportedProtocols={branding?.supported_protocols}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+                  <button type="submit" className="primary px-4 text-xs" disabled={brandBusy}>
+                    <Save size={14} aria-hidden="true" />
+                    {brandBusy ? "در حال ذخیره…" : "ذخیرهٔ برند، قالب و فیلتر ساب"}
+                  </button>
+                </div>
               </form>
 
               <CopyValueField

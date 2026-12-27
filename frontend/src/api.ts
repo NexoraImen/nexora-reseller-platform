@@ -84,12 +84,63 @@ export type Reseller = {
   version: number;
   created_at: string;
 };
+export type SubscriptionFilterConfig = {
+  enabled: boolean;
+  mode: "all" | "allow" | "block";
+  countries: string[];
+  country_order: string[];
+  protocols: string[];
+  include_keywords: string[];
+  exclude_keywords: string[];
+  only_healthy: boolean;
+  max_nodes: number;
+  lock_resellers?: boolean;
+};
+export type CountryCatalogItem = {
+  code: string;
+  name_fa: string;
+  flag: string;
+};
+export type ScannedCountryStat = {
+  code: string;
+  name_fa: string;
+  flag: string;
+  total: number;
+  healthy: number;
+};
+export type ScannedNodeItem = {
+  clean_remark: string;
+  country: string;
+  country_fa: string;
+  flag: string;
+  protocol: string;
+  healthy: boolean | null;
+  latency_ms: number | null;
+};
+export type ScannedNodesPayload = {
+  has_sample: boolean;
+  reason: string | null;
+  message: string;
+  total_nodes: number;
+  healthy_nodes: number | null;
+  health_checked: boolean;
+  countries: ScannedCountryStat[];
+  protocols: { id: string; count: number }[];
+  nodes: ScannedNodeItem[];
+};
 export type SubscriptionBrandingInfo = {
   subscription_brand: string;
   effective_brand: string;
   subscription_template: string;
   subscription_domain: string;
   white_label_enabled: boolean;
+  subscription_filter?: SubscriptionFilterConfig;
+  global_subscription_filter?: SubscriptionFilterConfig;
+  effective_subscription_filter?: SubscriptionFilterConfig;
+  global_filter_locked?: boolean;
+  effective_filter_source?: "global_locked" | "reseller" | "global_default" | "none";
+  country_catalog?: CountryCatalogItem[];
+  supported_protocols?: string[];
 };
 export type CustomerLiveService = {
   username: string;

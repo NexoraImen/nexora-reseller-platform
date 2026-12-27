@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Download,
+  Filter,
   History,
   KeyRound,
   Lock,
@@ -46,10 +47,16 @@ import {
   type RecordItem,
   type Reseller,
   type SubscriptionBrandingInfo,
+  type SubscriptionFilterConfig,
 } from "./api";
 import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
 import { copyToClipboard, errorText, Field, Modal } from "./shared-ui";
+import {
+  DEFAULT_SUBSCRIPTION_FILTER,
+  normalizeFilterState,
+  SubscriptionFilterEditor,
+} from "./sub-filter-editor";
 import { TemplatePickerGrid } from "./template-picker";
 import { resolveTemplateId } from "./subscription/templates/registry";
 import type { SubscriptionTemplateId } from "./subscription/types";
@@ -818,8 +825,12 @@ function BrandingModal({
   saved: (message: string) => void;
   close: () => void;
 }) {
+  const [modalTab, setModalTab] = useState<"brand" | "filter">("brand");
   const [brand, setBrand] = useState("");
   const [template, setTemplate] = useState<SubscriptionTemplateId>("obsidian-orb");
+  const [subFilter, setSubFilter] = useState<SubscriptionFilterConfig>(() => ({
+    ...DEFAULT_SUBSCRIPTION_FILTER,
+  }));
   const [info, setInfo] = useState<SubscriptionBrandingInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -840,6 +851,7 @@ function BrandingModal({
         setInfo(res.data);
         setBrand(res.data.subscription_brand ?? "");
         setTemplate(resolveTemplateId(res.data.subscription_template));
+        setSubFilter(normalizeFilterState(res.data.subscription_filter));
       })
       .catch((err) => {
         if (err.name !== "AbortError") setError(errorText(err));
@@ -856,11 +868,25 @@ function BrandingModal({
     setBusy(true);
     setError("");
     try {
-      await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", {
+      const payload: Record<string, unknown> = {
         subscription_brand: brand.trim(),
         subscription_template: template,
-      });
-      saved("برند و قالب صفحهٔ اشتراک V2Ray ذخیره شد.");
+      };
+      if (!info?.global_filter_locked) {
+        payload.subscription_filter = {
+          enabled: subFilter.enabled,
+          mode: subFilter.mode,
+          countries: subFilter.countries,
+          country_order: subFilter.country_order,
+          protocols: subFilter.protocols,
+          include_keywords: subFilter.include_keywords,
+          exclude_keywords: subFilter.exclude_keywords,
+          only_healthy: subFilter.only_healthy,
+          max_nodes: subFilter.max_nodes,
+        };
+      }
+      await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", payload);
+      saved("برند، قالب و تنظیمات فیلتر سابسکریپشن V2Ray ذخیره شد.");
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -876,7 +902,7 @@ function BrandingModal({
 
   return (
     <Modal
-      title="برند و قالب صفحهٔ سابسکریپشن V2Ray"
+      title="برند و کاستومایز سابسکریپشن V2Ray"
       wide
       close={() => {
         if (!busy) close();
@@ -887,41 +913,68 @@ function BrandingModal({
           <SkeletonRows rows={3} />
         ) : (
           <>
-            <Field
-              label="نام برند در اپلیکیشن V2Ray و صفحهٔ وب اشتراک"
-              hint="این نام در عنوان پروفایل، نام کانفیگ‌ها و صفحهٔ وضعیت اشتراک مشتریان شما نمایش داده می‌شود. اگر خالی باشد، نام نمایندگی شما استفاده می‌شود."
-            >
-              <input
-                value={brand}
-                onChange={(e) => setBrand(e.target.value)}
-                maxLength={64}
-                placeholder="مثلاً ParsNet VIP"
-              />
-            </Field>
-            <div className="min-w-0 rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5 text-xs leading-6 text-muted">
-              <span className="block text-[11px] font-medium text-muted">
-                پیش‌نمایش در V2Ray
-              </span>
-              <p className="m-0 mt-0.5 break-words font-medium text-foreground">
-                عنوان پروفایل:{" "}
-                <strong className="text-accent-ink">{previewBrand}</strong>{" "}
-                <span className="text-muted">·</span> نام کانفیگ:{" "}
-                <bdi dir="ltr" className="font-mono text-[11.5px] text-foreground">
-                  {previewBrand} | Germany
-                </bdi>
-              </p>
-            </div>
-            <Field
-              label="قالب سه‌بعدی صفحهٔ لینک اشتراک"
-              hint="وقتی مشتری لینک اشتراک را در مرورگر باز می‌کند، وضعیت حجم، تاریخ و دکمه‌های اتصال با این قالب نمایش داده می‌شود."
-            >
-              <TemplatePickerGrid
-                value={template}
-                onChange={setTemplate}
-                brandLabel={previewBrand}
+            <AnimatedTabs
+              layoutPrefix="reseller-branding-tabs"
+              label="بخش‌های تنظیم سابسکریپشن"
+              value={modalTab}
+              onChange={(val) => setModalTab(val as "brand" | "filter")}
+              items={[
+                { id: "brand", label: "برند و قالب سه‌بعدی", icon: <Tag size={14} /> },
+                { id: "filter", label: "فیلتر و کاستومایز سرورها", icon: <Filter size={14} /> },
+              ]}
+            />
+
+            {modalTab === "brand" ? (
+              <>
+                <Field
+                  label="نام برند در اپلیکیشن V2Ray و صفحهٔ وب اشتراک"
+                  hint="این نام در عنوان پروفایل، نام کانفیگ‌ها و صفحهٔ وضعیت اشتراک مشتریان شما نمایش داده می‌شود. اگر خالی باشد، نام نمایندگی شما استفاده می‌شود."
+                >
+                  <input
+                    value={brand}
+                    onChange={(e) => setBrand(e.target.value)}
+                    maxLength={64}
+                    placeholder="مثلاً ParsNet VIP"
+                  />
+                </Field>
+                <div className="min-w-0 rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5 text-xs leading-6 text-muted">
+                  <span className="block text-[11px] font-medium text-muted">
+                    پیش‌نمایش در V2Ray
+                  </span>
+                  <p className="m-0 mt-0.5 break-words font-medium text-foreground">
+                    عنوان پروفایل:{" "}
+                    <strong className="text-accent-ink">{previewBrand}</strong>{" "}
+                    <span className="text-muted">·</span> نام کانفیگ:{" "}
+                    <bdi dir="ltr" className="font-mono text-[11.5px] text-foreground">
+                      {previewBrand} | Germany
+                    </bdi>
+                  </p>
+                </div>
+                <Field
+                  label="قالب سه‌بعدی صفحهٔ لینک اشتراک"
+                  hint="وقتی مشتری لینک اشتراک را در مرورگر باز می‌کند، وضعیت حجم، تاریخ و دکمه‌های اتصال با این قالب نمایش داده می‌شود."
+                >
+                  <TemplatePickerGrid
+                    value={template}
+                    onChange={setTemplate}
+                    brandLabel={previewBrand}
+                    compact
+                  />
+                </Field>
+              </>
+            ) : (
+              <SubscriptionFilterEditor
+                value={subFilter}
+                onChange={setSubFilter}
+                isAdmin={false}
+                globalFilterLocked={Boolean(info?.global_filter_locked)}
+                globalFilter={info?.global_subscription_filter}
+                effectiveSource={info?.effective_filter_source}
+                countryCatalog={info?.country_catalog}
+                supportedProtocols={info?.supported_protocols}
                 compact
               />
-            </Field>
+            )}
           </>
         )}
         {error && (
@@ -931,7 +984,7 @@ function BrandingModal({
         )}
         <footer className="actions border-t border-border pt-4">
           <button className="primary" type="submit" disabled={busy || loading}>
-            {busy ? "در حال ذخیره…" : "ذخیره"}
+            {busy ? "در حال ذخیره…" : "ذخیرهٔ تنظیمات"}
           </button>
           <button
             type="button"
@@ -1162,7 +1215,7 @@ export default function Records({
               onClick={() => setBrandingOpen(true)}
             >
               <Tag size={16} aria-hidden="true" />
-              برند V2Ray
+              برند و فیلتر ساب V2Ray
             </MotionButton>
           )}
         </div>

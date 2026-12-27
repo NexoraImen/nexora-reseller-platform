@@ -112,11 +112,41 @@ class ResellerOutput(serializers.ModelSerializer):
         ]
 
 
+class SubscriptionFilterInput(StrictSerializer):
+    enabled = serializers.BooleanField(required=False, default=False)
+    mode = serializers.ChoiceField(choices=["all", "allow", "block"], required=False, default="all")
+    countries = serializers.ListField(
+        child=serializers.CharField(max_length=32), required=False, max_length=40, default=list
+    )
+    country_order = serializers.ListField(
+        child=serializers.CharField(max_length=32), required=False, max_length=40, default=list
+    )
+    protocols = serializers.ListField(
+        child=serializers.CharField(max_length=24), required=False, max_length=16, default=list
+    )
+    include_keywords = serializers.ListField(
+        child=serializers.CharField(max_length=48), required=False, max_length=20, default=list
+    )
+    exclude_keywords = serializers.ListField(
+        child=serializers.CharField(max_length=48), required=False, max_length=20, default=list
+    )
+    only_healthy = serializers.BooleanField(required=False, default=False)
+    max_nodes = serializers.IntegerField(min_value=0, max_value=50, required=False, default=0)
+    lock_resellers = serializers.BooleanField(required=False, default=False)
+
+
 class SubscriptionBrandingInput(StrictSerializer):
-    subscription_brand = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
+    subscription_brand = serializers.CharField(max_length=64, required=False, allow_blank=True)
     subscription_template = serializers.ChoiceField(
         choices=Reseller.SubscriptionTemplate.choices, required=False
     )
+    subscription_filter = SubscriptionFilterInput(required=False)
+
+
+class SubscriptionNodeScanInput(StrictSerializer):
+    probe_health = serializers.BooleanField(required=False, default=True)
+    force_refresh = serializers.BooleanField(required=False, default=False)
+    customer_id = serializers.UUIDField(required=False, allow_null=True)
 
 
 class LoginInput(StrictSerializer):
