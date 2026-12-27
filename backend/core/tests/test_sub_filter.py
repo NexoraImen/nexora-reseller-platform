@@ -332,3 +332,107 @@ class SubscriptionFilterUnitTests(SimpleTestCase):
         self.assertNotIn("Amsterdam", decoded_text)
         self.assertTrue(lines[0].startswith("vmess://"))
         self.assertIn("BrillianNet", decoded_text)
+
+    def test_gb_gigabytes_is_never_misclassified_as_united_kingdom(self):
+        self.assertEqual(sub_filter.detect_country("🚦  حجم: 14.8 GB|⏳  زمان: 33 روز").code, "OTHER")
+        self.assertTrue(sub_filter.is_info_banner_node("🚦  حجم: 14.8 GB|⏳  زمان: 33 روز"))
+        self.assertTrue(sub_filter.is_info_banner_node(" 🔑 یوزرنیم d82akp0a - پسورد 12345"))
+        # Real UK / GB node still detects GB accurately
+        self.assertEqual(sub_filter.detect_country("🇬🇧 London 01").code, "GB")
+        self.assertEqual(sub_filter.detect_country("GB Server 01").code, "GB")
+        self.assertEqual(sub_filter.detect_country("UK VIP 02").code, "GB")
+
+    def test_xray_json_array_inspection_filtering_and_white_label_rewriting(self):
+        def _xray_item(remark: str, host: str, port: int, proto: str = "vless"):
+            settings = (
+                {
+                    "vnext": [
+                        {
+                            "address": host,
+                            "port": port,
+                            "users": [{"id": "11111111-2222-3333-4444-555555555555"}],
+                        }
+                    ]
+                }
+                if proto == "vless"
+                else {"servers": [{"address": host, "port": port, "password": "secret-xray-pass"}]}
+            )
+            return {
+                "dns": {"servers": ["1.1.1.1"]},
+                "stats": {},
+                "routing": {"domainStrategy": "IPIfNonMatch"},
+                "inbounds": [{"tag": "socks", "port": 10808, "protocol": "socks"}],
+                "outbounds": [
+                    {"tag": "proxy", "protocol": proto, "settings": settings},
+                    {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIP"}},
+                    {"tag": "block", "protocol": "blackhole", "settings": {}},
+                    {"tag": "dns_out", "protocol": "dns", "settings": {}},
+                ],
+                "remarks": remark,
+            }
+
+        xray_arr = [
+            _xray_item(" 🔑 یوزرنیم d82akp0a - پسورد 99999", "127.0.0.1", 443),
+            _xray_item("🚦  حجم: 14.8 GB|⏳  زمان: 33 روز", "127.0.0.1", 443),
+            _xray_item("🇩🇪 کانکشن 1 | آلمان | جدید", "de1.edge.example", 443),
+            _xray_item("🇫🇮 فنلاند | کانکشن 1", "fi1.edge.example", 443),
+            _xray_item("🇮🇹 ایتالیا | کانکشن 1", "it1.edge.example", 443, proto="trojan"),
+        ]
+        raw_json = json.dumps(xray_arr, ensure_ascii=False).encode("utf-8")
+
+        # 1. Inspect skips info banners, never returns fake GB, and never leaks hosts/secrets
+        summary = sub_filter.inspect_subscription_payload(
+            raw_json,
+            probe_health=False,
+            clean_remark_fn=lambda r: sub_proxy.clean_remark(
+                r, brand="SkyVIP", strip_terms=["nexora", "d82akp0a"]
+            ),
+        )
+        self.assertEqual(summary["total_nodes"], 3)
+        self.assertEqual({c["code"] for c in summary["countries"]}, {"DE", "FI", "IT"})
+        serialized = json.dumps(summary, ensure_ascii=False)
+        self.assertNotIn("de1.edge.example", serialized)
+        self.assertNotIn("secret-xray-pass", serialized)
+        self.assertNotIn("11111111-2222-3333-4444-555555555555", serialized)
+
+        # 2. Rewrite + Filter delivers ONLY IT then DE with reseller brand and untouched transport
+        flt = sub_filter.normalize_subscription_filter(
+            {
+                "enabled": True,
+                "mode": "allow",
+                "countries": ["DE", "IT"],
+                "country_order": ["IT", "DE"],
+            }
+        )
+        rewritten_bytes = sub_proxy.rewrite_subscription_body(
+            raw_json,
+            brand="SkyVIP",
+            strip_terms=["nexora", "d82akp0a"],
+            filter_config=flt,
+        )
+        rewritten = json.loads(rewritten_bytes.decode("utf-8"))
+        self.assertEqual(len(rewritten), 2)
+        # IT first, DE second
+        self.assertIn("ایتالیا", rewritten[0]["remarks"])
+        self.assertIn("SkyVIP", rewritten[0]["remarks"])
+        self.assertIn("آلمان", rewritten[1]["remarks"])
+        self.assertIn("SkyVIP", rewritten[1]["remarks"])
+        # Transport & routing preserved untouched
+        self.assertEqual(
+            rewritten[0]["outbounds"][0]["settings"]["servers"][0]["address"], "it1.edge.example"
+        )
+        self.assertEqual(rewritten[1]["outbounds"][0]["settings"]["vnext"][0]["address"], "de1.edge.example")
+        self.assertEqual(rewritten[1]["routing"]["domainStrategy"], "IPIfNonMatch")
+
+    def test_plaintext_hiddify_comments_rewritten_to_reseller_brand(self):
+        raw = (
+            "#profile-title: base64:Q29ubmVjdGl4\n"
+            "#profile-web-page-url: https://panel.connectix.vip\n"
+            "#support-url: https://t.me/connectix\n"
+            "vless://11111111-1111-1111-1111-111111111111@de.edge.example:443#Nexora%20DE\n"
+        ).encode("utf-8")
+        out = sub_proxy.rewrite_subscription_body(raw, brand="Atlas", strip_terms=["nexora"]).decode("utf-8")
+        self.assertIn(f"#profile-title: base64:{base64.b64encode(b'Atlas').decode('ascii')}", out)
+        self.assertNotIn("connectix.vip", out)
+        self.assertNotIn("t.me/connectix", out)
+        self.assertIn("Atlas", unquote(out))
