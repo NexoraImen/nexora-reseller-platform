@@ -364,6 +364,62 @@ def test_cli_ssl_diagnoses_failure_without_leaking_secrets(project, mocked_comma
     assert "do-not-print-this-fixture-secret" not in res.stdout + res.stderr
 
 
+def test_cli_ssl_renew_force_flushes_caddy_state_and_restarts(project, mocked_commands):
+    res = _cli(
+        project,
+        mocked_commands,
+        "ssl",
+        "renew",
+        "--force",
+        environment={"NEXORA_SKIP_NETWORK_DIAG": "1"},
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    commands = mocked_commands[1].read_text(encoding="utf-8")
+    assert "exec -T web sh -c" in commands
+    assert "restart web" in commands
+    assert "do-not-print-this-fixture-secret" not in res.stdout + res.stderr
+
+
+def test_cli_ssl_ca_zerossl_internal_and_auto_update_env_safely(project, mocked_commands):
+    res_ca = _cli(
+        project,
+        mocked_commands,
+        "ssl",
+        "ca",
+        "zerossl",
+        "ops@example.org",
+        environment={"NEXORA_SKIP_NETWORK_DIAG": "1"},
+    )
+    assert res_ca.returncode == 0, res_ca.stdout + res_ca.stderr
+    env_text = (project / ".env").read_text(encoding="utf-8")
+    assert "NEXORA_TLS_MODE=auto" in env_text
+    assert "NEXORA_ACME_CA=zerossl" in env_text
+    assert "NEXORA_ACME_EMAIL=ops@example.org" in env_text
+
+    res_int = _cli(project, mocked_commands, "ssl", "internal", environment={"NEXORA_SKIP_NETWORK_DIAG": "1"})
+    assert res_int.returncode == 0, res_int.stdout + res_int.stderr
+    assert "NEXORA_TLS_MODE=internal" in (project / ".env").read_text(encoding="utf-8")
+
+    res_auto = _cli(project, mocked_commands, "ssl", "auto", environment={"NEXORA_SKIP_NETWORK_DIAG": "1"})
+    assert res_auto.returncode == 0, res_auto.stdout + res_auto.stderr
+    env_after = (project / ".env").read_text(encoding="utf-8")
+    assert "NEXORA_TLS_MODE=auto" in env_after
+    assert "NEXORA_ACME_CA=auto" in env_after
+    assert "DJANGO_SECRET_KEY=do-not-print-this-fixture-secret" in env_after
+
+
+def test_cli_ssl_custom_rejects_invalid_cert_without_mutating_env(project, mocked_commands, tmp_path):
+    bad_cert = tmp_path / "bad.pem"
+    bad_key = tmp_path / "bad.key"
+    bad_cert.write_text("not-a-cert", encoding="utf-8")
+    bad_key.write_text("not-a-key", encoding="utf-8")
+    original_env = (project / ".env").read_text(encoding="utf-8")
+    res = _cli(project, mocked_commands, "ssl", "custom", bad_cert.as_posix(), bad_key.as_posix())
+    assert res.returncode != 0
+    assert (project / ".env").read_text(encoding="utf-8") == original_env
+    assert not mocked_commands[1].exists(), "Reject invalid cert pair before touching Docker"
+
+
 def test_restore_requires_explicit_confirmation_and_leaves_db_untouched(project, mocked_commands, tmp_path):
     dump_file = tmp_path / "valid.dump"
     dump_file.write_bytes(b"mock-custom-dump\n")

@@ -101,4 +101,43 @@ def test_diagnose_missing_dns_and_rate_limit():
         ufw_active=False,
     )
     assert limited["code"] == "rate_limited"
+    assert "nexora-reseller ssl ca zerossl" in "\n".join(limited["steps"])
     assert "nexora-reseller domain" in "\n".join(limited["steps"])
+
+
+def test_diagnose_detects_stale_local_vps_dns_cache_via_public_doh():
+    mod = _load_module()
+    report = mod.diagnose(
+        "panel.example.org",
+        dns_v4={"62.60.146.16"},
+        dns_v6=set(),
+        dns_error="",
+        server_v4="64.49.12.47",
+        server_v6=None,
+        caddy_error={},
+        ufw_active=False,
+        public_dns_v4={"64.49.12.47"},
+    )
+    assert report["code"] == "stale_local_dns"
+    assert report["dns_ok"] is True
+    assert "resolvectl flush-caches" in "\n".join(report["steps"])
+
+
+def test_validate_custom_cert_pair_rejects_bad_files(tmp_path):
+    mod = _load_module()
+    ok, msg = mod.validate_custom_cert_pair(str(tmp_path / "missing.pem"), str(tmp_path / "missing.key"))
+    assert not ok and "not found" in msg
+
+    bad_cert = tmp_path / "bad.pem"
+    bad_key = tmp_path / "bad.key"
+    bad_cert.write_text("not a certificate", encoding="utf-8")
+    bad_key.write_text("not a key", encoding="utf-8")
+    ok2, msg2 = mod.validate_custom_cert_pair(str(bad_cert), str(bad_key))
+    assert not ok2 and "BEGIN CERTIFICATE" in msg2
+
+    fake_cert = tmp_path / "fake.pem"
+    fake_key = tmp_path / "fake.key"
+    fake_cert.write_text("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", encoding="utf-8")
+    fake_key.write_text("-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+    ok3, msg3 = mod.validate_custom_cert_pair(str(fake_cert), str(fake_key))
+    assert not ok3 and ("match" in msg3.lower() or "invalid" in msg3.lower())

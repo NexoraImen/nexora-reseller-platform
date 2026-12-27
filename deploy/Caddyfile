@@ -1,4 +1,5 @@
 {$NEXORA_CADDY_SITES} {
+	# __NEXORA_TLS_BLOCK__
 	encode zstd gzip
 	header {
 		X-Content-Type-Options nosniff

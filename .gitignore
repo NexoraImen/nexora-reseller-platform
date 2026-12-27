@@ -1,6 +1,10 @@
 .venv/
 .local/
 .env
+certs/*.pem
+certs/*.key
+certs/*.crt
+certs/*.cer
 __pycache__/
 *.py[cod]
 .pytest_cache/

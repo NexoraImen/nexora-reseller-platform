@@ -48,7 +48,9 @@ Nexora Reseller Platform — Server Management CLI
   nexora-reseller [--project-dir DIR] token                              Rotate upstream API token or base URL securely
   nexora-reseller [--project-dir DIR] domain <new-domain>                Change the panel domain in .env and re-issue HTTPS
   nexora-reseller [--project-dir DIR] sub-domain <domain|off>            Configure or disable a dedicated white-label subscription domain
-  nexora-reseller [--project-dir DIR] ssl                                Diagnose DNS/firewall/ACME errors and retry HTTPS issuance
+  nexora-reseller [--project-dir DIR] ssl [status|renew|custom|ca|internal|auto|logs]
+                                                                         Interactive SSL manager (renew, force re-issue, custom cert, ZeroSSL)
+  nexora-reseller [--project-dir DIR] admin-password [username]          Reset an administrator password securely
   nexora-reseller [--project-dir DIR] doctor                             Run a sanitized health report (excludes all secrets)
   nexora-reseller [--project-dir DIR] check                              Alias for doctor (safe to share with support)
 EOF
@@ -95,8 +97,14 @@ done
 
 [[ -n "$command_name" ]] || fail "No command specified." 2
 case "$command_name" in
-  menu|url|version|status|restart|backup|token|ssl|doctor|check)
+  menu|url|version|status|restart|backup|token|doctor|check)
     (($# == 0)) || fail "Command '$command_name' takes no arguments." 2
+    ;;
+  ssl)
+    (($# <= 3)) || fail "Usage: nexora-reseller ssl [status|renew [--force]|custom <cert> <key>|ca <auto|letsencrypt|zerossl> [email]|internal|auto|logs]" 2
+    ;;
+  admin-password)
+    (($# <= 1)) || fail "Usage: nexora-reseller admin-password [username]" 2
     ;;
   domain)
     (($# == 1)) || fail "Usage: nexora-reseller domain <new-domain>" 2
@@ -142,10 +150,93 @@ read_setting() {
 }
 
 domain="$(read_setting NEXORA_DOMAIN)"
+sub_domain="$(read_setting NEXORA_SUB_DOMAIN)"
+tls_mode="$(read_setting NEXORA_TLS_MODE)"
+tls_mode="${tls_mode:-auto}"
+acme_ca="$(read_setting NEXORA_ACME_CA)"
+acme_ca="${acme_ca:-auto}"
 database="$(read_setting NEXORA_DB_NAME)"
 database="${database:-nexora}"
 [[ "$database" =~ ^[a-zA-Z0-9_-]{1,63}$ ]] || fail "Invalid database name in .env configuration."
 compose() { docker compose --env-file "$project_root/.env" --project-directory "$project_root" -f "$project_root/compose.yaml" "$@"; }
+
+set_env_pairs() {
+  python3 - "$project_root/.env" "$@" <<'PY'
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+env_path = Path(sys.argv[1])
+updates = {}
+for item in sys.argv[2:]:
+    k, sep, v = item.partition("=")
+    if not sep or not k:
+        raise SystemExit(f"Invalid env assignment: {item}")
+    updates[k] = v
+
+lines = env_path.read_text(encoding="utf-8").splitlines()
+output = []
+seen = set()
+for line in lines:
+    key, sep, _ = line.partition("=")
+    if sep and key in updates:
+        output.append(f"{key}={updates[key]}")
+        seen.add(key)
+    else:
+        output.append(line)
+for key, value in updates.items():
+    if key not in seen:
+        output.append(f"{key}={value}")
+
+fd, tmp_name = tempfile.mkstemp(prefix=".env.", dir=str(env_path.parent))
+tmp_path = Path(tmp_name)
+try:
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+        stream.write("\n".join(output) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR)
+    os.replace(tmp_path, env_path)
+    os.chmod(env_path, stat.S_IRUSR | stat.S_IWUSR)
+finally:
+    try:
+        tmp_path.unlink()
+    except FileNotFoundError:
+        pass
+PY
+}
+
+local_https_check() {
+  local response
+  response="$(curl --fail --silent --max-time 6 --insecure --resolve "$domain:443:127.0.0.1" "https://$domain/health/ready")" || return 1
+  python3 -c '
+import json,sys
+try:
+    payload = json.load(sys.stdin)
+except (ValueError, UnicodeError):
+    sys.exit(1)
+sys.exit(0 if payload.get("status") == "ok" else 1)
+' <<<"$response"
+}
+
+run_ssl_diagnosis() {
+  local rc=0
+  if [[ -f "$project_root/scripts/diagnose-https.py" ]]; then
+    local diag_flags=("--caddy-logs-stdin" "--tls-mode" "$tls_mode" "--acme-ca" "$acme_ca")
+    if [[ "${NEXORA_SKIP_NETWORK_DIAG:-}" == "1" ]]; then
+      diag_flags+=("--no-network")
+    fi
+    compose logs --tail=40 web 2>&1 | python3 "$project_root/scripts/diagnose-https.py" "$domain" "${diag_flags[@]}" || rc=$?
+  else
+    printf '  HTTPS check failed for https://%s/health/ready. Inspect: nexora-reseller logs web\n' "$domain" >&2
+    rc=1
+  fi
+  return "$rc"
+}
 
 ready_check() {
   local response
@@ -219,10 +310,11 @@ case "$command_name" in
       printf '    %s8%s)  %sAPI Token%s  %s— Rotate upstream Connectix token or base URL%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s9%s)  %sDoctor%s     %s— Sanitized diagnostics report (no secrets)%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s10%s) %sSub Domain%s %s— Configure or disable white-label subscription domain%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
-      printf '    %s11%s) %sSSL Doctor%s %s— Diagnose DNS/firewall & retry HTTPS certificate%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s11%s) %sSSL Manager%s%s— Renew, force re-issue, custom cert, ZeroSSL & diagnosis%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" " " "$C_DIM$C_RESET"
       printf '    %s12%s) %sDomain%s     %s— Change panel public domain safely%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s13%s) %sAdmin Pass%s %s— Reset administrator password securely%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s0%s)  %sExit%s\n\n' "$C_GRAY" "$C_RESET" "$C_GRAY" "$C_RESET"
-      read -r -p "  Select option [0-12]: " choice || break
+      read -r -p "  Select option [0-13]: " choice || break
       printf '\n'
       case "$choice" in
         1) "$0" --project-dir "$project_root" status || true ;;
@@ -266,8 +358,12 @@ case "$command_name" in
             domain="$(read_setting NEXORA_DOMAIN)"
           fi
           ;;
+        13)
+          read -r -p "  Administrator username [admin]: " admin_u || true
+          "$0" --project-dir "$project_root" admin-password "${admin_u:-admin}" || true
+          ;;
         0|q|Q) break ;;
-        *) printf '  Invalid choice. Enter a number between 0 and 12.\n' ;;
+        *) printf '  Invalid choice. Enter a number between 0 and 13.\n' ;;
       esac
     done
     ;;
@@ -310,34 +406,231 @@ case "$command_name" in
     exec bash "$project_root/scripts/configure-api-token.sh"
     ;;
   ssl)
-    (($# == 0)) || fail "Command 'ssl' takes no arguments." 2
     [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail "Invalid NEXORA_DOMAIN in .env."
-    if ready_check 2>/dev/null; then
-      printf '  %s✓%s HTTPS certificate and panel readiness are live: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
-      exit 0
-    fi
-    diag_rc=0
-    if [[ -f "$project_root/scripts/diagnose-https.py" ]]; then
-      diag_flags=("--caddy-logs-stdin")
-      if [[ "${NEXORA_SKIP_NETWORK_DIAG:-}" == "1" ]]; then
-        diag_flags+=("--no-network")
+    ssl_action="${1:-}"
+    if [[ -z "$ssl_action" ]]; then
+      if [[ -t 0 && -t 1 ]]; then
+        ssl_action="menu"
+      else
+        ssl_action="status"
       fi
-      compose logs --tail=40 web 2>&1 | python3 "$project_root/scripts/diagnose-https.py" "$domain" "${diag_flags[@]}" || diag_rc=$?
     else
-      printf '  HTTPS check failed for https://%s/health/ready. Inspect: nexora-reseller logs web\n' "$domain" >&2
-      diag_rc=1
+      shift
     fi
-    if [[ "$diag_rc" -eq 0 ]]; then
-      printf '  DNS matches this server. Restarting Caddy to request certificate immediately...\n'
-      compose restart web >/dev/null 2>&1 || true
-      if wait_ready_check; then
-        printf '  %s✓%s HTTPS certificate issued and verified: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
-        exit 0
-      fi
-      printf '  %s✗%s Certificate still pending; verify ports 80/443 are open in your firewall and re-run: sudo nexora-reseller ssl\n' "$C_RED" "$C_RESET" >&2
-      exit 1
+
+    case "$ssl_action" in
+      menu)
+        while true; do
+          tls_mode="$(read_setting NEXORA_TLS_MODE)"; tls_mode="${tls_mode:-auto}"
+          acme_ca="$(read_setting NEXORA_ACME_CA)"; acme_ca="${acme_ca:-auto}"
+          printf '\n'
+          printf '  %s╔══════════════════════════════════════════════════════════════╗%s\n' "$C_BLUE" "$C_RESET"
+          printf '  %s║%s      %sN E X O R A%s   %s│%s   %sSSL & Certificate Control Center%s      %s║%s\n' \
+            "$C_BLUE" "$C_RESET" "$C_BOLD$C_LBLUE" "$C_RESET" "$C_GRAY" "$C_RESET" "$C_BOLD$C_WHITE" "$C_RESET" "$C_BLUE" "$C_RESET"
+          printf '  %s╚══════════════════════════════════════════════════════════════╝%s\n' "$C_BLUE" "$C_RESET"
+          printf '  %sDomain:%s %s   %sMode:%s %s   %sCA:%s %s\n\n' "$C_GRAY" "$C_RESET" "$domain" "$C_GRAY" "$C_RESET" "$tls_mode" "$C_GRAY" "$C_RESET" "$acme_ca"
+          printf '    %s1%s)  %sStatus & Diagnosis%s   %s— Cert expiry, local/1.1.1.1 DNS & ACME analysis%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+          printf '    %s2%s)  %sRetry / Renew SSL%s    %s— Restart Caddy & trigger immediate issuance%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+          printf '    %s3%s)  %sForce Re-issue SSL%s   %s— Flush ACME cache/locks & request fresh cert%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+          printf '    %s4%s)  %sCustom Certificate%s   %s— Install Cloudflare Origin / Arvan / Certbot PEM%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+          printf '    %s5%s)  %sSwitch ACME CA%s       %s— Choose Auto, Let'\''s Encrypt, or ZeroSSL%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+          printf '    %s6%s)  %sInternal Self-Signed%s %s— Caddy internal TLS (Cloudflare Full / proxy)%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+          printf '    %s7%s)  %sReset to Auto SSL%s    %s— Restore automatic Let'\''s Encrypt / ZeroSSL%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+          printf '    %s8%s)  %sTLS / ACME Logs%s      %s— Show filtered certificate logs from Caddy%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+          printf '    %s0%s)  %sBack / Exit%s\n\n' "$C_GRAY" "$C_RESET" "$C_GRAY" "$C_RESET"
+          read -r -p "  Select SSL option [0-8]: " ssl_choice || break
+          printf '\n'
+          case "$ssl_choice" in
+            1) "$0" --project-dir "$project_root" ssl status || true ;;
+            2) "$0" --project-dir "$project_root" ssl renew || true ;;
+            3) "$0" --project-dir "$project_root" ssl renew --force || true ;;
+            4)
+              read -r -p "  Path to fullchain certificate (.pem / .crt): " cert_in || true
+              read -r -p "  Path to private key (.key / .pem): " key_in || true
+              if [[ -n "${cert_in:-}" && -n "${key_in:-}" ]]; then
+                "$0" --project-dir "$project_root" ssl custom "$cert_in" "$key_in" || true
+              fi
+              ;;
+            5)
+              printf '  Choose ACME Certificate Authority:\n'
+              printf '    1) auto        (Let'\''s Encrypt + ZeroSSL fallback)\n'
+              printf '    2) letsencrypt (Let'\''s Encrypt only)\n'
+              printf '    3) zerossl     (ZeroSSL — helpful when Let'\''s Encrypt is rate-limited)\n'
+              read -r -p "  CA choice [1-3]: " ca_pick || true
+              ca_val=""
+              case "$ca_pick" in
+                1) ca_val="auto" ;;
+                2) ca_val="letsencrypt" ;;
+                3) ca_val="zerossl" ;;
+              esac
+              if [[ -n "$ca_val" ]]; then
+                read -r -p "  Optional ACME contact email (press Enter to skip): " email_in || true
+                if [[ -n "${email_in:-}" ]]; then
+                  "$0" --project-dir "$project_root" ssl ca "$ca_val" "$email_in" || true
+                else
+                  "$0" --project-dir "$project_root" ssl ca "$ca_val" || true
+                fi
+              fi
+              ;;
+            6) "$0" --project-dir "$project_root" ssl internal || true ;;
+            7) "$0" --project-dir "$project_root" ssl auto || true ;;
+            8) "$0" --project-dir "$project_root" ssl logs || true ;;
+            0|q|Q) break ;;
+            *) printf '  Invalid choice. Enter 0-8.\n' ;;
+          esac
+        done
+        ;;
+      status)
+        if ready_check 2>/dev/null; then
+          printf '  %s✓%s HTTPS certificate and panel readiness are live: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
+          printf '  TLS Mode: %s   ACME CA: %s\n' "$tls_mode" "$acme_ca"
+          if [[ -f "$project_root/scripts/diagnose-https.py" && "${NEXORA_SKIP_NETWORK_DIAG:-}" != "1" ]]; then
+            python3 - "$project_root/scripts/diagnose-https.py" "$domain" <<'PY' || true
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("diag", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+info = mod.inspect_tls_certificate(sys.argv[2], sys.argv[2], timeout=4.0)
+if info.get("has_cert"):
+    days = info.get("days_remaining")
+    days_txt = f" ({days} days remaining)" if days is not None else ""
+    print(f"  Issuer  : {info['issuer']}")
+    print(f"  Expires : {info['not_after']}{days_txt}")
+PY
+          fi
+          exit 0
+        fi
+        run_ssl_diagnosis || true
+        if [[ "$tls_mode" == "internal" ]] && local_https_check 2>/dev/null; then
+          printf '  %s✓%s Internal self-signed TLS is responding locally on 127.0.0.1:443 (suitable behind Cloudflare Full / TLS proxy).\n' "$C_GREEN" "$C_RESET"
+        fi
+        exit 1
+        ;;
+      renew|reissue)
+        force_reissue=false
+        if (($# == 1)); then
+          [[ "$1" == "--force" ]] || fail "Usage: nexora-reseller ssl renew [--force]" 2
+          force_reissue=true
+        elif (($# > 1)); then
+          fail "Usage: nexora-reseller ssl renew [--force]" 2
+        fi
+        if [[ "$force_reissue" == true ]]; then
+          printf '  Flushing cached Caddy ACME certificates & locks for %s...\n' "$domain"
+          compose exec -T web sh -c 'rm -rf /data/caddy/locks/* /data/caddy/certificates/*/"$1" /data/caddy/certificates/*/"$1".* 2>/dev/null || true' _ "$domain" || true
+          if [[ -n "$sub_domain" ]]; then
+            compose exec -T web sh -c 'rm -rf /data/caddy/certificates/*/"$1" /data/caddy/certificates/*/"$1".* 2>/dev/null || true' _ "$sub_domain" || true
+          fi
+        fi
+        printf '  Restarting Caddy web proxy to trigger immediate certificate issuance...\n'
+        compose restart web >/dev/null 2>&1 || compose up -d --force-recreate web
+        if wait_ready_check; then
+          printf '  %s✓%s HTTPS certificate is live and verified: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
+          exit 0
+        fi
+        printf '  %s!%s Certificate is still not live. Running root-cause diagnosis...\n' "$C_YELLOW" "$C_RESET" >&2
+        run_ssl_diagnosis || true
+        exit 1
+        ;;
+      custom)
+        (($# == 2)) || fail "Usage: nexora-reseller ssl custom <fullchain.pem> <privkey.pem>" 2
+        cert_src="$1"
+        key_src="$2"
+        [[ -f "$project_root/scripts/diagnose-https.py" ]] || fail "Missing scripts/diagnose-https.py helper."
+        python3 "$project_root/scripts/diagnose-https.py" --validate-cert "$cert_src" "$key_src" || fail "Custom certificate validation failed; no changes were made."
+        install -d -m 0700 "$project_root/certs"
+        cp -- "$cert_src" "$project_root/certs/fullchain.pem"
+        cp -- "$key_src" "$project_root/certs/privkey.pem"
+        chmod 0644 "$project_root/certs/fullchain.pem"
+        chmod 0600 "$project_root/certs/privkey.pem"
+        set_env_pairs "NEXORA_TLS_MODE=custom"
+        tls_mode="custom"
+        printf '  Installed custom certificate and recreating Caddy web proxy...\n'
+        compose up -d --force-recreate web
+        if wait_ready_check; then
+          printf '  %s✓%s Custom TLS certificate active and verified: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
+          exit 0
+        fi
+        if local_https_check 2>/dev/null; then
+          printf '  %s✓%s Custom TLS certificate is active locally on 127.0.0.1:443.\n' "$C_GREEN" "$C_RESET"
+          printf '  Note: Public https://%s/health/ready is not verified yet (normal for Cloudflare Origin certs accessed directly or pending DNS).\n' "$domain"
+          exit 0
+        fi
+        run_ssl_diagnosis || true
+        fail "Custom certificate was installed, but Caddy HTTPS check failed; inspect: nexora-reseller ssl logs"
+        ;;
+      ca)
+        (($# >= 1 && $# <= 2)) || fail "Usage: nexora-reseller ssl ca <auto|letsencrypt|zerossl> [email]" 2
+        ca_choice="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+        case "$ca_choice" in
+          auto|letsencrypt|zerossl) ;;
+          *) fail "ACME CA must be one of: auto, letsencrypt, zerossl." 2 ;;
+        esac
+        email_arg="${2:-}"
+        if [[ -n "$email_arg" && ! "$email_arg" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
+          fail "Invalid ACME email address: '$email_arg'." 2
+        fi
+        if [[ -n "$email_arg" ]]; then
+          set_env_pairs "NEXORA_TLS_MODE=auto" "NEXORA_ACME_CA=$ca_choice" "NEXORA_ACME_EMAIL=$email_arg"
+        else
+          set_env_pairs "NEXORA_TLS_MODE=auto" "NEXORA_ACME_CA=$ca_choice"
+        fi
+        tls_mode="auto"
+        acme_ca="$ca_choice"
+        printf '  Switched ACME CA to "%s" and recreating Caddy web proxy...\n' "$ca_choice"
+        compose up -d --force-recreate web
+        if wait_ready_check; then
+          printf '  %s✓%s HTTPS certificate verified via %s: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$ca_choice" "$domain"
+          exit 0
+        fi
+        run_ssl_diagnosis || true
+        exit 1
+        ;;
+      internal)
+        (($# == 0)) || fail "Usage: nexora-reseller ssl internal" 2
+        set_env_pairs "NEXORA_TLS_MODE=internal"
+        tls_mode="internal"
+        printf '  Enabled Caddy internal self-signed TLS (for Cloudflare Full / upstream TLS proxy)...\n'
+        compose up -d --force-recreate web
+        sleep 2
+        if local_https_check 2>/dev/null; then
+          printf '  %s✓%s Internal TLS active on port 443 (https://%s/ via local proxy check).\n' "$C_GREEN" "$C_RESET" "$domain"
+          printf '  Note: Browsers connecting directly will see a self-signed warning; use Cloudflare Full mode or upstream proxy.\n'
+          exit 0
+        fi
+        fail "Enabled internal TLS, but local HTTPS check failed; inspect: nexora-reseller ssl logs"
+        ;;
+      auto)
+        (($# == 0)) || fail "Usage: nexora-reseller ssl auto" 2
+        set_env_pairs "NEXORA_TLS_MODE=auto" "NEXORA_ACME_CA=auto"
+        tls_mode="auto"
+        acme_ca="auto"
+        printf '  Restored automatic Caddy HTTPS (Let'\''s Encrypt + ZeroSSL) and recreating web proxy...\n'
+        compose up -d --force-recreate web
+        if wait_ready_check; then
+          printf '  %s✓%s Automatic HTTPS active and verified: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
+          exit 0
+        fi
+        run_ssl_diagnosis || true
+        exit 1
+        ;;
+      logs)
+        (($# == 0)) || fail "Usage: nexora-reseller ssl logs" 2
+        compose logs --tail=200 web 2>&1 | grep -iE 'tls|acme|cert|obtain|challenge|issuer|error' | tail -n 50 || true
+        ;;
+      *)
+        fail "Unknown ssl action '$ssl_action'. Use: status, renew [--force], custom <cert> <key>, ca <auto|letsencrypt|zerossl>, internal, auto, logs" 2
+        ;;
+    esac
+    ;;
+  admin-password)
+    admin_user="${1:-admin}"
+    [[ "$admin_user" =~ ^[a-zA-Z0-9._@+-]{1,150}$ ]] || fail "Invalid administrator username: '$admin_user'." 2
+    if [[ ! -t 0 ]]; then
+      fail "Resetting administrator password requires an interactive terminal (TTY)."
     fi
-    exit 1
+    printf '  Updating password for administrator "%s" (min 12 chars, hidden input)...\n' "$admin_user"
+    compose exec -it app python manage.py bootstrap_admin "$admin_user" </dev/tty
+    printf '  %s✓%s Administrator "%s" password updated.\n' "$C_GREEN" "$C_RESET" "$admin_user"
     ;;
   domain)
     (($# == 1)) || fail "Usage: nexora-reseller domain <new-domain>" 2
@@ -352,60 +645,15 @@ case "$command_name" in
     else
       new_sites="$new_dom"
     fi
-    python3 - "$project_root/.env" "$new_dom" "$new_sites" <<'PY'
-import os
-import stat
-import sys
-import tempfile
-from pathlib import Path
-
-env_path = Path(sys.argv[1])
-new_dom = sys.argv[2]
-new_sites = sys.argv[3]
-lines = env_path.read_text(encoding="utf-8").splitlines()
-output = []
-found_dom = False
-found_sites = False
-for line in lines:
-    key, sep, _ = line.partition("=")
-    if sep and key == "NEXORA_DOMAIN":
-        output.append(f"NEXORA_DOMAIN={new_dom}")
-        found_dom = True
-    elif sep and key == "NEXORA_CADDY_SITES":
-        output.append(f"NEXORA_CADDY_SITES={new_sites}")
-        found_sites = True
-    else:
-        output.append(line)
-if not found_dom:
-    output.append(f"NEXORA_DOMAIN={new_dom}")
-if not found_sites:
-    output.append(f"NEXORA_CADDY_SITES={new_sites}")
-fd, tmp_name = tempfile.mkstemp(prefix=".env.", dir=str(env_path.parent))
-tmp_path = Path(tmp_name)
-try:
-    if hasattr(os, "fchmod"):
-        os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-        stream.write("\n".join(output) + "\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR)
-    os.replace(tmp_path, env_path)
-    os.chmod(env_path, stat.S_IRUSR | stat.S_IWUSR)
-finally:
-    try:
-        tmp_path.unlink()
-    except FileNotFoundError:
-        pass
-PY
+    set_env_pairs "NEXORA_DOMAIN=$new_dom" "NEXORA_CADDY_SITES=$new_sites"
     domain="$new_dom"
     printf '  Recreating app and web containers for https://%s/ ...\n' "$domain"
     compose up -d --force-recreate app web
     if wait_ready_check; then
       printf '  %s✓%s Panel domain updated and HTTPS verified: https://%s/\n' "$C_GREEN" "$C_RESET" "$domain"
     else
-      if [[ -f "$project_root/scripts/diagnose-https.py" && "${NEXORA_SKIP_NETWORK_DIAG:-}" != "1" ]]; then
-        compose logs --tail=40 web 2>&1 | python3 "$project_root/scripts/diagnose-https.py" "$domain" --caddy-logs-stdin || true
+      if [[ "${NEXORA_SKIP_NETWORK_DIAG:-}" != "1" ]]; then
+        run_ssl_diagnosis || true
       fi
       fail "Updated .env domain to $domain, but HTTPS is not ready yet; run: sudo nexora-reseller ssl"
     fi
@@ -576,6 +824,7 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
 
     rm -f -- "$release_dir/.env"
     cp -a "$release_dir/." "$project_root/"
+    install -d -m 0700 "$project_root/certs"
     chmod +x "$project_root/deploy/postgres/01-create-roles.sh" || true
     if [[ -w /usr/local/bin && -f "$project_root/scripts/nexora" ]]; then
       install -m 0755 "$project_root/scripts/nexora" /usr/local/bin/nexora-reseller || true
@@ -595,6 +844,10 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
     printf 'Nexora Reseller Diagnostics (sanitized — no secrets or .env)\n'
     printf '  Version : %s\n' "$(<"$project_root/VERSION")"
     printf '  Domain  : %s\n' "${domain:-unset}"
+    if [[ -n "$sub_domain" ]]; then
+      printf '  SubDom  : %s\n' "$sub_domain"
+    fi
+    printf '  TLS     : mode=%s, ca=%s\n' "$tls_mode" "$acme_ca"
     printf '  System  : %s\n' "$(. /etc/os-release 2>/dev/null; printf '%s %s' "${PRETTY_NAME:-unknown}" "$(dpkg --print-architecture 2>/dev/null || printf 'unknown')")"
     printf '  Disk    : %s\n' "$(df -h "$project_root" | awk 'NR == 2 {print $4 " free of " $2}')"
     printf '  Memory  : %s\n' "$(awk '/MemTotal:/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo 2>/dev/null || printf 'unknown')"

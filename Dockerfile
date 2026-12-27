@@ -21,5 +21,9 @@ EXPOSE 8000
 CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "3", "--forwarded-allow-ips=*", "--access-logfile", "-", "--error-logfile", "-"]
 
 FROM caddy:2-alpine AS web
-COPY deploy/Caddyfile /etc/caddy/Caddyfile
+COPY deploy/Caddyfile /etc/caddy/Caddyfile.template
+COPY deploy/caddy-entrypoint.sh /usr/local/bin/caddy-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/caddy-entrypoint.sh /etc/caddy/Caddyfile.template \
+    && chmod +x /usr/local/bin/caddy-entrypoint.sh
 COPY --from=frontend-build /src/frontend/dist /srv
+ENTRYPOINT ["/usr/local/bin/caddy-entrypoint.sh"]
