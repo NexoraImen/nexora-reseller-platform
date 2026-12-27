@@ -339,6 +339,11 @@ class SubProxyRewriterTests(SimpleTestCase):
         with (
             patch.object(sub_proxy, "_lookup_customer_by_token", return_value=fake_customer),
             patch.object(sub_proxy, "_lookup_support_username", return_value="brillian_help"),
+            patch.object(
+                sub_proxy,
+                "_lookup_global_subscription_filter",
+                return_value=sub_proxy.sub_filter.default_subscription_filter(),
+            ),
             patch.object(sub_proxy, "is_safe_upstream_url", return_value=True),
             patch.object(sub_proxy, "_fetch_upstream_subscription", return_value=upstream_resp),
         ):
@@ -412,6 +417,11 @@ class SubPageContentNegotiationTests(SimpleTestCase):
         with (
             patch.object(sub_proxy, "_lookup_customer_by_token", return_value=customer),
             patch.object(sub_proxy, "_lookup_support_username", return_value="atlas_help"),
+            patch.object(
+                sub_proxy,
+                "_lookup_global_subscription_filter",
+                return_value=sub_proxy.sub_filter.default_subscription_filter(),
+            ),
             patch.object(sub_proxy, "is_safe_upstream_url", return_value=True),
             patch.object(sub_proxy, "_fetch_upstream_subscription", return_value=upstream_resp),
         ):

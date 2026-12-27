@@ -11,6 +11,7 @@ urlpatterns = [
     path("sub/<str:token>", sub_proxy.white_label_subscription),
     path("sub-assets/<path:asset_path>", sub_proxy.serve_subscription_asset),
     path("api/v1/branding", views.SubscriptionBranding.as_view()),
+    path("api/v1/branding/scan-nodes", views.SubscriptionNodeScan.as_view()),
     path("api/v1/wallet/recharge-requests", RechargeRequests.as_view()),
     path("api/v1/admin/recharge-requests/<uuid:pk>/review", RechargeReview.as_view()),
     path("api/v1/auth/csrf", views.csrf),

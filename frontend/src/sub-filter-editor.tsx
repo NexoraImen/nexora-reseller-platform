@@ -1,0 +1,889 @@
+import { useMemo, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  Filter,
+  Lock,
+  Radar,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
+} from "lucide-react";
+import {
+  api,
+  digits,
+  type CountryCatalogItem,
+  type ScannedNodeItem,
+  type ScannedNodesPayload,
+  type SubscriptionFilterConfig,
+} from "./api";
+import { errorText, Field } from "./shared-ui";
+import { StatusBanner, ToggleSwitch } from "./ui-primitives";
+
+export const DEFAULT_SUBSCRIPTION_FILTER: SubscriptionFilterConfig = {
+  enabled: false,
+  mode: "all",
+  countries: [],
+  country_order: [],
+  protocols: [],
+  include_keywords: [],
+  exclude_keywords: [],
+  only_healthy: false,
+  max_nodes: 0,
+  lock_resellers: false,
+};
+
+const FALLBACK_CATALOG: CountryCatalogItem[] = [
+  { code: "DE", name_fa: "آلمان", flag: "🇩🇪" },
+  { code: "IT", name_fa: "ایتالیا", flag: "🇮🇹" },
+  { code: "NL", name_fa: "هلند", flag: "🇳🇱" },
+  { code: "FI", name_fa: "فنلاند", flag: "🇫🇮" },
+  { code: "TR", name_fa: "ترکیه", flag: "🇹🇷" },
+  { code: "FR", name_fa: "فرانسه", flag: "🇫🇷" },
+  { code: "SE", name_fa: "سوئد", flag: "🇸🇪" },
+  { code: "CH", name_fa: "سوئیس", flag: "🇨🇭" },
+  { code: "AT", name_fa: "اتریش", flag: "🇦🇹" },
+  { code: "GB", name_fa: "انگلیس", flag: "🇬🇧" },
+  { code: "US", name_fa: "آمریکا", flag: "🇺🇸" },
+  { code: "AE", name_fa: "امارات", flag: "🇦🇪" },
+];
+
+const POPULAR_CODES = new Set([
+  "DE",
+  "IT",
+  "NL",
+  "FI",
+  "TR",
+  "FR",
+  "SE",
+  "CH",
+  "AT",
+  "GB",
+  "US",
+  "AE",
+]);
+
+const PROTOCOL_LABELS: Record<string, string> = {
+  vless: "VLESS",
+  hysteria2: "Hysteria2",
+  trojan: "Trojan",
+  vmess: "VMess",
+  tuic: "TUIC",
+  ss: "Shadowsocks",
+  wireguard: "WireGuard",
+};
+
+export function normalizeFilterState(
+  raw?: Partial<SubscriptionFilterConfig> | null,
+): SubscriptionFilterConfig {
+  if (!raw) return { ...DEFAULT_SUBSCRIPTION_FILTER };
+  return {
+    enabled: Boolean(raw.enabled),
+    mode:
+      raw.mode === "allow" || raw.mode === "block" || raw.mode === "all"
+        ? raw.mode
+        : "all",
+    countries: Array.isArray(raw.countries) ? [...raw.countries] : [],
+    country_order: Array.isArray(raw.country_order) ? [...raw.country_order] : [],
+    protocols: Array.isArray(raw.protocols) ? [...raw.protocols] : [],
+    include_keywords: Array.isArray(raw.include_keywords) ? [...raw.include_keywords] : [],
+    exclude_keywords: Array.isArray(raw.exclude_keywords) ? [...raw.exclude_keywords] : [],
+    only_healthy: Boolean(raw.only_healthy),
+    max_nodes: Number.isFinite(Number(raw.max_nodes))
+      ? Math.max(0, Math.min(50, Math.trunc(Number(raw.max_nodes))))
+      : 0,
+    lock_resellers: Boolean(raw.lock_resellers),
+  };
+}
+
+function parseKeywordsInput(text: string): string[] {
+  return text
+    .split(/[,،\n]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
+function simulateFilter(
+  nodes: ScannedNodeItem[],
+  cfg: SubscriptionFilterConfig,
+): { delivered: ScannedNodeItem[]; failSafe: boolean } {
+  if (!cfg.enabled || nodes.length === 0) {
+    return { delivered: nodes, failSafe: false };
+  }
+
+  const countriesSet = new Set(cfg.countries.map((c) => c.toUpperCase()));
+  const protocolsSet = new Set(cfg.protocols.map((p) => p.toLowerCase()));
+  const includeKw = cfg.include_keywords.map((k) => k.toLowerCase()).filter(Boolean);
+  const excludeKw = cfg.exclude_keywords.map((k) => k.toLowerCase()).filter(Boolean);
+
+  let matched = nodes.filter((node) => {
+    const code = node.country.toUpperCase();
+    if (cfg.mode === "allow" && countriesSet.size > 0 && !countriesSet.has(code)) {
+      return false;
+    }
+    if (cfg.mode === "block" && countriesSet.size > 0 && countriesSet.has(code)) {
+      return false;
+    }
+    if (protocolsSet.size > 0 && !protocolsSet.has(node.protocol.toLowerCase())) {
+      return false;
+    }
+    const remarkLow = node.clean_remark.toLowerCase();
+    if (includeKw.length > 0 && !includeKw.some((kw) => remarkLow.includes(kw))) {
+      return false;
+    }
+    if (excludeKw.length > 0 && excludeKw.some((kw) => remarkLow.includes(kw))) {
+      return false;
+    }
+    if (cfg.only_healthy && node.healthy === false) {
+      return false;
+    }
+    return true;
+  });
+
+  let failSafe = false;
+  if (matched.length === 0) {
+    failSafe = true;
+    matched = [...nodes];
+  }
+
+  if (cfg.country_order.length > 0) {
+    const orderIndex = new Map(
+      cfg.country_order.map((code, idx) => [code.toUpperCase(), idx]),
+    );
+    matched = [...matched].sort((a, b) => {
+      const ia = orderIndex.get(a.country.toUpperCase()) ?? 999;
+      const ib = orderIndex.get(b.country.toUpperCase()) ?? 999;
+      return ia - ib;
+    });
+  }
+
+  if (cfg.max_nodes > 0 && matched.length > cfg.max_nodes) {
+    matched = matched.slice(0, cfg.max_nodes);
+  }
+
+  return { delivered: matched, failSafe };
+}
+
+export function SubscriptionFilterEditor({
+  value,
+  onChange,
+  isAdmin,
+  globalFilterLocked = false,
+  globalFilter,
+  effectiveSource,
+  countryCatalog,
+  supportedProtocols,
+  compact = false,
+}: {
+  value: SubscriptionFilterConfig;
+  onChange: (next: SubscriptionFilterConfig) => void;
+  isAdmin: boolean;
+  globalFilterLocked?: boolean;
+  globalFilter?: SubscriptionFilterConfig | null;
+  effectiveSource?: "global_locked" | "reseller" | "global_default" | "none";
+  countryCatalog?: CountryCatalogItem[];
+  supportedProtocols?: string[];
+  compact?: boolean;
+}) {
+  const [scan, setScan] = useState<ScannedNodesPayload | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState("");
+  const [showAllCountries, setShowAllCountries] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(
+    () =>
+      value.protocols.length > 0 ||
+      value.include_keywords.length > 0 ||
+      value.exclude_keywords.length > 0 ||
+      value.max_nodes > 0,
+  );
+  const [includeText, setIncludeText] = useState(() => value.include_keywords.join("، "));
+  const [excludeText, setExcludeText] = useState(() => value.exclude_keywords.join("، "));
+
+  const lockedForUser = !isAdmin && globalFilterLocked;
+  const catalog = countryCatalog && countryCatalog.length > 0 ? countryCatalog : FALLBACK_CATALOG;
+  const protocols =
+    supportedProtocols && supportedProtocols.length > 0
+      ? supportedProtocols
+      : Object.keys(PROTOCOL_LABELS);
+
+  const catalogByCode = useMemo(() => {
+    const map = new Map<string, CountryCatalogItem>();
+    for (const item of catalog) map.set(item.code.toUpperCase(), item);
+    return map;
+  }, [catalog]);
+
+  const scannedByCode = useMemo(() => {
+    const map = new Map<string, { total: number; healthy: number }>();
+    for (const item of scan?.countries ?? []) {
+      map.set(item.code.toUpperCase(), { total: item.total, healthy: item.healthy });
+    }
+    return map;
+  }, [scan]);
+
+  const scannedProtoCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of scan?.protocols ?? []) {
+      map.set(item.id.toLowerCase(), item.count);
+    }
+    return map;
+  }, [scan]);
+
+  const visibleCountries = useMemo(() => {
+    const selectedSet = new Set(value.countries.map((c) => c.toUpperCase()));
+    const scannedCodes = new Set(scannedByCode.keys());
+    const merged: CountryCatalogItem[] = [];
+    const seen = new Set<string>();
+
+    // 1. Scanned countries first (sorted by count descending)
+    for (const item of scan?.countries ?? []) {
+      const code = item.code.toUpperCase();
+      if (code === "OTHER" || seen.has(code)) continue;
+      seen.add(code);
+      merged.push(
+        catalogByCode.get(code) ?? { code, name_fa: item.name_fa, flag: item.flag },
+      );
+    }
+
+    // 2. Currently selected or popular countries (or full catalog if expanded)
+    for (const item of catalog) {
+      const code = item.code.toUpperCase();
+      if (seen.has(code)) continue;
+      if (showAllCountries || selectedSet.has(code) || POPULAR_CODES.has(code) || scannedCodes.has(code)) {
+        seen.add(code);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [catalog, catalogByCode, scan, scannedByCode, showAllCountries, value.countries]);
+
+  const preview = useMemo(() => {
+    if (!scan?.has_sample) return null;
+    const activeCfg = lockedForUser && globalFilter ? globalFilter : value;
+    return simulateFilter(scan.nodes, activeCfg);
+  }, [scan, lockedForUser, globalFilter, value]);
+
+  async function runScan(forceRefresh: boolean) {
+    if (scanning) return;
+    setScanning(true);
+    setScanError("");
+    try {
+      const res = await api<{ data: ScannedNodesPayload }>("/branding/scan-nodes", "POST", {
+        probe_health: true,
+        force_refresh: forceRefresh,
+      });
+      setScan(res.data);
+    } catch (err) {
+      setScanError(errorText(err));
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  function update(patch: Partial<SubscriptionFilterConfig>) {
+    if (lockedForUser) return;
+    onChange({ ...value, ...patch });
+  }
+
+  function toggleCountry(code: string) {
+    if (lockedForUser) return;
+    const upper = code.toUpperCase();
+    const exists = value.countries.includes(upper);
+    const nextCountries = exists
+      ? value.countries.filter((c) => c !== upper)
+      : [...value.countries, upper];
+    let nextOrder = value.country_order.filter((c) =>
+      value.mode === "allow" ? nextCountries.includes(c) : true,
+    );
+    if (!exists && value.mode === "allow" && !nextOrder.includes(upper)) {
+      nextOrder = [...nextOrder, upper];
+    }
+    update({
+      enabled: true,
+      mode: value.mode === "all" ? "allow" : value.mode,
+      countries: nextCountries,
+      country_order: nextOrder,
+    });
+  }
+
+  function moveCountryOrder(code: string, delta: -1 | 1) {
+    if (lockedForUser) return;
+    const base =
+      value.country_order.length > 0 ? [...value.country_order] : [...value.countries];
+    for (const c of value.countries) {
+      if (!base.includes(c)) base.push(c);
+    }
+    const idx = base.indexOf(code);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= base.length) return;
+    const copy = [...base];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, moved);
+    update({ country_order: copy });
+  }
+
+  function toggleProtocol(proto: string) {
+    if (lockedForUser) return;
+    const low = proto.toLowerCase();
+    const next = value.protocols.includes(low)
+      ? value.protocols.filter((p) => p !== low)
+      : [...value.protocols, low];
+    update({ enabled: true, protocols: next });
+  }
+
+  function applyPreset(kind: "de_it" | "block_tr_us" | "reset") {
+    if (lockedForUser) return;
+    if (kind === "de_it") {
+      setIncludeText("");
+      setExcludeText("");
+      onChange({
+        ...value,
+        enabled: true,
+        mode: "allow",
+        countries: ["DE", "IT"],
+        country_order: ["DE", "IT"],
+        only_healthy: true,
+        include_keywords: [],
+        exclude_keywords: [],
+      });
+    } else if (kind === "block_tr_us") {
+      onChange({
+        ...value,
+        enabled: true,
+        mode: "block",
+        countries: ["TR", "US"],
+        country_order: [],
+      });
+    } else {
+      setIncludeText("");
+      setExcludeText("");
+      onChange({
+        ...DEFAULT_SUBSCRIPTION_FILTER,
+        lock_resellers: isAdmin ? false : undefined,
+      });
+    }
+  }
+
+  const orderedSelectedCountries = useMemo(() => {
+    if (value.mode !== "allow" || value.countries.length === 0) return [];
+    const base = value.country_order.filter((c) => value.countries.includes(c));
+    for (const c of value.countries) {
+      if (!base.includes(c)) base.push(c);
+    }
+    return base;
+  }, [value.mode, value.countries, value.country_order]);
+
+  return (
+    <div className={`grid min-w-0 grid-cols-1 ${compact ? "gap-3" : "gap-3.5"}`}>
+      {lockedForUser && (
+        <StatusBanner tone="warning" className="text-xs">
+          <div className="grid gap-1">
+            <strong className="flex items-center gap-1.5 text-foreground">
+              <Lock size={14} aria-hidden="true" />
+              فیلتر سرورها توسط مدیر سامانه قفل شده است
+            </strong>
+            <span>
+              در حال حاضر سیاست سراسری مدیر روی تمام لینک‌های اشتراک اعمال می‌شود
+              {globalFilter && globalFilter.countries.length > 0
+                ? ` (${globalFilter.mode === "allow" ? "فقط" : "به‌جز"}: ${globalFilter.countries
+                    .map((c) => catalogByCode.get(c)?.name_fa || c)
+                    .join("، ")})`
+                : ""}
+              . برای تغییر، با مدیر سامانه هماهنگ کنید.
+            </span>
+          </div>
+        </StatusBanner>
+      )}
+
+      {!isAdmin && !lockedForUser && !value.enabled && effectiveSource === "global_default" && (
+        <StatusBanner tone="warning" className="text-xs">
+          <span>
+            در حال حاضر تنظیم پیش‌فرض مدیر روی لینک‌های شما اعمال می‌شود. با فعال‌کردن کلید زیر
+            می‌توانید فیلتر اختصاصی نمایندگی خودتان را تنظیم کنید.
+          </span>
+        </StatusBanner>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-control border border-border bg-surface p-3">
+        <div className="min-w-0 flex-1">
+          <strong className="flex items-center gap-1.5 text-[13.5px] font-bold text-foreground">
+            <Filter size={15} className="text-accent-ink" aria-hidden="true" />
+            فیلتر و کاستومایز سرورهای سابسکریپشن V2Ray
+          </strong>
+          <p className="m-0 mt-0.5 text-xs leading-5 text-muted">
+            انتخاب کنید کدام کشورها و سرورهای وصل در اپلیکیشن V2Ray مشتری نمایش داده شوند.
+          </p>
+        </div>
+        <ToggleSwitch
+          checked={value.enabled}
+          onChange={(checked) => update({ enabled: checked })}
+          disabled={lockedForUser}
+          label="فعال‌سازی فیلتر ساب"
+        />
+      </div>
+
+      {isAdmin && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-control border border-border bg-surface p-3">
+          <div className="min-w-0 flex-1">
+            <strong className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
+              <Lock size={14} className="text-warning" aria-hidden="true" />
+              قفل‌کردن فیلتر سراسری برای همهٔ نمایندگان
+            </strong>
+            <p className="m-0 mt-0.5 text-[11.5px] leading-5 text-muted">
+              اگر فعال باشد، همهٔ نمایندگان همین فیلتر را دریافت می‌کنند و اجازهٔ تغییر آن را نخواهند
+              داشت. در غیر این صورت، هر نماینده می‌تواند فیلتر اختصاصی خودش را بسازد.
+            </p>
+          </div>
+          <ToggleSwitch
+            checked={Boolean(value.lock_resellers)}
+            onChange={(checked) =>
+              update({
+                lock_resellers: checked,
+                enabled: checked ? true : value.enabled,
+              })
+            }
+            disabled={!value.enabled && !value.lock_resellers}
+            label="قفل‌کردن برای نمایندگان"
+          />
+        </div>
+      )}
+
+      {/* Live Upstream Node Scan Box */}
+      <div className="grid min-w-0 gap-2.5 rounded-control border border-border bg-surface p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <span className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+              <Radar size={15} className="text-accent-ink" aria-hidden="true" />
+              اسکن زندهٔ سرورهای بالادستی و تست اتصال
+            </span>
+            <p className="m-0 mt-0.5 text-[11.5px] text-muted">
+              لوکیشن‌ها و وضعیت اتصال سرورها را از یک اشتراک فعال می‌خواند تا دقیق انتخاب کنید.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="secondary shrink-0 px-3 py-1.5 text-xs"
+            disabled={scanning}
+            onClick={() => void runScan(Boolean(scan?.has_sample))}
+          >
+            {scanning ? (
+              <>
+                <RefreshCw size={13} className="animate-spin" aria-hidden="true" />
+                در حال اسکن و تست…
+              </>
+            ) : (
+              <>
+                <Activity size={13} aria-hidden="true" />
+                {scan?.has_sample ? "اسکن مجدد" : "اسکن سرورها و تست وصل‌بودن"}
+              </>
+            )}
+          </button>
+        </div>
+
+        {scanError && (
+          <StatusBanner tone="error" className="text-xs">
+            {scanError}
+          </StatusBanner>
+        )}
+
+        {scan && !scan.has_sample && (
+          <StatusBanner tone="warning" className="text-xs">
+            {scan.message || "مشتری متصل به سرویس یافت نشد؛ می‌توانید کشورها را دستی انتخاب کنید."}
+          </StatusBanner>
+        )}
+
+        {scan?.has_sample && preview && (
+          <div className="grid gap-2.5 border-t border-border pt-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1 rounded-full bg-surface-tertiary px-2.5 py-1 font-medium text-foreground">
+                کل سرورها: <strong className="tabular-nums">{digits(scan.total_nodes)}</strong>
+              </span>
+              {scan.health_checked && scan.healthy_nodes !== null && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2.5 py-1 font-medium text-success">
+                  وصل (TCP):{" "}
+                  <strong className="tabular-nums">
+                    {digits(scan.healthy_nodes)} از {digits(scan.total_nodes)}
+                  </strong>
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-1 font-semibold text-accent-ink">
+                <Eye size={13} aria-hidden="true" />
+                تحویل به مشتری:{" "}
+                <strong className="tabular-nums">{digits(preview.delivered.length)} سرور</strong>
+              </span>
+              {preview.failSafe && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2.5 py-1 font-semibold text-warning">
+                  <AlertTriangle size={13} aria-hidden="true" />
+                  تضمین Fail-Safe فعال شد (هیچ نودی با فیلتر فعلی مطابقت نداشت)
+                </span>
+              )}
+            </div>
+
+            {preview.delivered.length > 0 && (
+              <div className="max-h-40 overflow-y-auto rounded-control border border-border bg-surface-tertiary p-2">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] text-muted">
+                  <span>پیش‌نمایش لیست کانفیگ در اپلیکیشن مشتری (به ترتیب نمایش)</span>
+                  <span className="tabular-nums">{digits(preview.delivered.length)} مورد</span>
+                </div>
+                <div className="grid gap-1">
+                  {preview.delivered.slice(0, 14).map((node, idx) => (
+                    <div
+                      key={`${node.clean_remark}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded bg-surface px-2 py-1 text-[11.5px]"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground">
+                        <span className="shrink-0">{node.flag}</span>
+                        <bdi dir="ltr" className="truncate font-mono text-[11px]">
+                          {node.clean_remark}
+                        </bdi>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <span className="rounded bg-surface-tertiary px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted">
+                          {node.protocol}
+                        </span>
+                        {node.healthy === true ? (
+                          <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-success tabular-nums">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            {node.latency_ms ? `${digits(node.latency_ms)}ms` : "وصل"}
+                          </span>
+                        ) : node.healthy === false ? (
+                          <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-danger">
+                            <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                            قطع
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  ))}
+                  {preview.delivered.length > 14 && (
+                    <span className="px-2 py-0.5 text-[11px] text-muted">
+                      و {digits(preview.delivered.length - 14)} سرور دیگر…
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Filter Controls (disabled visually when locked or off) */}
+      <div
+        className={`grid min-w-0 gap-3 transition-opacity ${
+          lockedForUser ? "pointer-events-none opacity-60" : !value.enabled ? "opacity-75" : ""
+        }`}
+      >
+        {/* Quick Presets */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11.5px] font-medium text-muted">انتخاب سریع:</span>
+          <button
+            type="button"
+            className="secondary px-2.5 py-1 text-[11.5px]"
+            disabled={lockedForUser}
+            onClick={() => applyPreset("de_it")}
+          >
+            🇩🇪 🇮🇹 فقط آلمان و ایتالیا (وصل‌ها)
+          </button>
+          <button
+            type="button"
+            className="secondary px-2.5 py-1 text-[11.5px]"
+            disabled={lockedForUser}
+            onClick={() => applyPreset("block_tr_us")}
+          >
+            مخفی‌سازی ترکیه و آمریکا
+          </button>
+          <button
+            type="button"
+            className="secondary px-2.5 py-1 text-[11.5px]"
+            disabled={lockedForUser}
+            onClick={() => applyPreset("reset")}
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            بازنشانی
+          </button>
+        </div>
+
+        {/* Mode selector */}
+        <div className="grid grid-cols-3 gap-1.5 rounded-control border border-border bg-surface p-1">
+          {[
+            { id: "all" as const, label: "همهٔ لوکیشن‌ها" },
+            { id: "allow" as const, label: "فقط انتخاب‌شده‌ها" },
+            { id: "block" as const, label: "مخفی‌سازی انتخاب‌شده‌ها" },
+          ].map((opt) => {
+            const active = value.mode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={lockedForUser}
+                onClick={() =>
+                  update({
+                    enabled: opt.id !== "all" ? true : value.enabled,
+                    mode: opt.id,
+                  })
+                }
+                className={`rounded-[7px] px-2 py-1.5 text-center text-xs font-semibold transition-colors ${
+                  active
+                    ? "bg-accent text-white shadow-xs"
+                    : "bg-transparent text-muted hover:text-foreground"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Countries selection grid */}
+        {value.mode !== "all" && (
+          <div className="grid gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-foreground">
+                {value.mode === "allow"
+                  ? "کشورهایی که به مشتری نمایش داده شوند:"
+                  : "کشورهایی که از ساب مشتری حذف شوند:"}
+              </span>
+              <span className="text-[11px] text-muted tabular-nums">
+                {digits(value.countries.length)} کشور انتخاب‌شده
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-4">
+              {visibleCountries.map((country) => {
+                const selected = value.countries.includes(country.code);
+                const stats = scannedByCode.get(country.code);
+                return (
+                  <button
+                    key={country.code}
+                    type="button"
+                    disabled={lockedForUser}
+                    onClick={() => toggleCountry(country.code)}
+                    className={`flex min-w-0 items-center justify-between gap-1.5 rounded-control border px-2.5 py-2 text-right text-xs transition-colors ${
+                      selected
+                        ? value.mode === "block"
+                          ? "border-danger bg-danger-soft font-semibold text-danger"
+                          : "border-accent bg-accent-soft font-semibold text-accent-ink"
+                        : "border-border bg-surface text-foreground hover:border-border-strong"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 truncate">
+                      <span className="shrink-0 text-sm">{country.flag}</span>
+                      <span className="truncate">{country.name_fa}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {stats && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
+                            scan?.health_checked && stats.healthy === 0
+                              ? "bg-danger-soft text-danger"
+                              : "bg-surface-tertiary text-muted"
+                          }`}
+                        >
+                          {scan?.health_checked
+                            ? `${digits(stats.healthy)}/${digits(stats.total)}`
+                            : digits(stats.total)}
+                        </span>
+                      )}
+                      {selected && <Check size={13} aria-hidden="true" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {catalog.length > visibleCountries.length || showAllCountries ? (
+              <button
+                type="button"
+                className="justify-self-start bg-transparent p-0 text-xs font-medium text-accent-ink hover:underline"
+                onClick={() => setShowAllCountries((v) => !v)}
+              >
+                {showAllCountries ? "نمایش کشورهای پرتکرار" : "مشاهدهٔ همهٔ کشورها…"}
+              </button>
+            ) : null}
+
+            {/* Priority ordering strip for allow mode */}
+            {value.mode === "allow" && orderedSelectedCountries.length >= 2 && (
+              <div className="rounded-control border border-border bg-surface p-2.5">
+                <span className="mb-1.5 block text-[11.5px] font-semibold text-foreground">
+                  اولویت نمایش در بالای لیست V2Ray مشتری (از اول به آخر):
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {orderedSelectedCountries.map((code, idx) => {
+                    const item = catalogByCode.get(code);
+                    return (
+                      <div
+                        key={code}
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-tertiary px-2 py-1 text-xs"
+                      >
+                        <span className="font-bold text-accent-ink tabular-nums">
+                          {digits(idx + 1)}.
+                        </span>
+                        <span>{item?.flag || "🌐"}</span>
+                        <span className="font-medium text-foreground">
+                          {item?.name_fa || code}
+                        </span>
+                        <button
+                          type="button"
+                          className="rounded p-0.5 text-muted hover:bg-surface hover:text-foreground disabled:opacity-30"
+                          disabled={idx === 0 || lockedForUser}
+                          onClick={() => moveCountryOrder(code, -1)}
+                          aria-label={`افزایش اولویت ${item?.name_fa || code}`}
+                        >
+                          <ArrowUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded p-0.5 text-muted hover:bg-surface hover:text-foreground disabled:opacity-30"
+                          disabled={idx === orderedSelectedCountries.length - 1 || lockedForUser}
+                          onClick={() => moveCountryOrder(code, 1)}
+                          aria-label={`کاهش اولویت ${item?.name_fa || code}`}
+                        >
+                          <ArrowDown size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Only Healthy toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-control border border-border bg-surface p-3">
+          <div className="min-w-0 flex-1">
+            <strong className="block text-xs font-semibold text-foreground">
+              حذف خودکار سرورهای آفلاین / داون (تست اتصال TCP هر ۵ دقیقه)
+            </strong>
+            <p className="m-0 mt-0.5 text-[11.5px] leading-5 text-muted">
+              سرورهایی که پورت آن‌ها خاموش یا تایم‌اوت باشد خودکار از لینک مشتری حذف می‌شوند. برای
+              محدودیت‌های اینترنت ایران، انتخاب دستی لوکیشن‌های پایدار (مثل آلمان و ایتالیا) بهترین
+              نتیجه را دارد.
+            </p>
+          </div>
+          <ToggleSwitch
+            checked={value.only_healthy}
+            onChange={(checked) =>
+              update({
+                only_healthy: checked,
+                enabled: checked ? true : value.enabled,
+              })
+            }
+            disabled={lockedForUser}
+            label="حذف خودکار سرورهای قطع"
+          />
+        </div>
+
+        {/* Advanced Collapsible (Protocols, Max Nodes, Keywords) */}
+        <div className="rounded-control border border-border bg-surface">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between gap-2 bg-transparent px-3 py-2.5 text-xs font-semibold text-foreground"
+            onClick={() => setShowAdvanced((v) => !v)}
+          >
+            <span className="flex items-center gap-1.5">
+              <SlidersHorizontal size={14} className="text-muted" aria-hidden="true" />
+              تنظیمات پیشرفته (پروتکل‌ها، سقف تعداد سرور و کلمات کلیدی)
+            </span>
+            {showAdvanced ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+          </button>
+
+          {showAdvanced && (
+            <div className="grid gap-3 border-t border-border p-3">
+              <div className="grid gap-1.5">
+                <span className="text-xs font-medium text-foreground">
+                  محدودکردن پروتکل‌ها (خالی = همهٔ پروتکل‌ها)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {protocols.map((proto) => {
+                    const active = value.protocols.includes(proto);
+                    const count = scannedProtoCounts.get(proto);
+                    return (
+                      <button
+                        key={proto}
+                        type="button"
+                        disabled={lockedForUser}
+                        onClick={() => toggleProtocol(proto)}
+                        className={`rounded-full border px-2.5 py-1 font-mono text-[11.5px] font-medium transition-colors ${
+                          active
+                            ? "border-accent bg-accent-soft text-accent-ink"
+                            : "border-border bg-surface-tertiary text-muted hover:text-foreground"
+                        }`}
+                      >
+                        {PROTOCOL_LABELS[proto] || proto.toUpperCase()}
+                        {count !== undefined ? ` (${digits(count)})` : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="حداکثر تعداد سرور (۰ = نامحدود)">
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    dir="ltr"
+                    disabled={lockedForUser}
+                    value={value.max_nodes}
+                    onChange={(e) => {
+                      const n = Math.max(0, Math.min(50, Number(e.target.value) || 0));
+                      update({ max_nodes: n, enabled: n > 0 ? true : value.enabled });
+                    }}
+                  />
+                </Field>
+                <Field label="فقط شامل کلمات (با ویرگول)">
+                  <input
+                    disabled={lockedForUser}
+                    value={includeText}
+                    placeholder="مثلاً VIP, Reality"
+                    onChange={(e) => {
+                      setIncludeText(e.target.value);
+                      const list = parseKeywordsInput(e.target.value);
+                      update({
+                        include_keywords: list,
+                        enabled: list.length > 0 ? true : value.enabled,
+                      });
+                    }}
+                  />
+                </Field>
+                <Field label="حذف سرورهای دارای کلمات (با ویرگول)">
+                  <input
+                    disabled={lockedForUser}
+                    value={excludeText}
+                    placeholder="مثلاً Test, Relay"
+                    onChange={(e) => {
+                      setExcludeText(e.target.value);
+                      const list = parseKeywordsInput(e.target.value);
+                      update({
+                        exclude_keywords: list,
+                        enabled: list.length > 0 ? true : value.enabled,
+                      });
+                    }}
+                  />
+                </Field>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-start gap-2 rounded-control border border-emerald-500/20 bg-success-soft/60 px-3 py-2 text-[11.5px] leading-5 text-foreground">
+          <ShieldCheck size={15} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
+          <span>
+            <strong>تضمین ضدخطا (Fail-Safe):</strong> اگر به هر دلیل هیچ سروری با فیلتر شما همخوانی
+            نداشته باشد، تمام سرورهای بالادستی به‌صورت خودکار تحویل داده می‌شوند تا اشتراک مشتری هرگز
+            خالی نماند.
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}

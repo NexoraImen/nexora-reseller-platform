@@ -31,6 +31,7 @@ class Reseller(models.Model):
         choices=SubscriptionTemplate,
         default=SubscriptionTemplate.OBSIDIAN_ORB,
     )
+    subscription_filter = models.JSONField(default=dict, blank=True)
     is_direct_admin = models.BooleanField(default=False)
     version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)

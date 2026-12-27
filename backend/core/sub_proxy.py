@@ -31,6 +31,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from . import connectix as cx
+from . import sub_filter
 from . import telegram as tg
 
 if TYPE_CHECKING:
@@ -503,8 +504,14 @@ def _contains_proxy_uri(text: str) -> bool:
     return False
 
 
-def rewrite_subscription_body(raw_bytes: bytes, *, brand: str, strip_terms: list[str]) -> bytes:
-    """Rewrite Base64 URI lists, plaintext URI lists, or Sing-box JSON subscriptions fail-safely."""
+def rewrite_subscription_body(
+    raw_bytes: bytes,
+    *,
+    brand: str,
+    strip_terms: list[str],
+    filter_config: dict[str, Any] | None = None,
+) -> bytes:
+    """Rewrite and optionally filter Base64 URI lists, plaintext URI lists, or Sing-box JSON fail-safely."""
     if not raw_bytes:
         return raw_bytes
     try:
@@ -516,6 +523,10 @@ def rewrite_subscription_body(raw_bytes: bytes, *, brand: str, strip_terms: list
     if not trimmed:
         return raw_bytes
 
+    norm_filter = (
+        sub_filter.normalize_subscription_filter(filter_config, allow_lock=True) if filter_config else None
+    )
+
     # 1. Sing-box JSON
     if trimmed.startswith("{") and trimmed.endswith("}"):
         try:
@@ -524,6 +535,8 @@ def rewrite_subscription_body(raw_bytes: bytes, *, brand: str, strip_terms: list
             return raw_bytes
         if isinstance(parsed, dict) and isinstance(parsed.get("outbounds"), list):
             rewritten = _rewrite_singbox_json(parsed, brand=brand, strip_terms=strip_terms)
+            if norm_filter and norm_filter["enabled"]:
+                rewritten, _ = sub_filter.apply_filter_to_singbox_config(rewritten, norm_filter)
             return json.dumps(rewritten, ensure_ascii=False, indent=2).encode("utf-8")
         return raw_bytes
 
@@ -533,6 +546,8 @@ def rewrite_subscription_body(raw_bytes: bytes, *, brand: str, strip_terms: list
         rewritten_lines = [
             rewrite_uri_line(line, brand=brand, strip_terms=strip_terms) for line in text.splitlines()
         ]
+        if norm_filter and norm_filter["enabled"]:
+            rewritten_lines, _ = sub_filter.apply_filter_to_uri_lines(rewritten_lines, norm_filter)
         out = "\n".join(rewritten_lines) + ("\n" if trailing_nl else "")
         return out.encode("utf-8")
 
@@ -549,6 +564,8 @@ def rewrite_subscription_body(raw_bytes: bytes, *, brand: str, strip_terms: list
                 for line in decoded_text.splitlines()
                 if line.strip()
             ]
+            if norm_filter and norm_filter["enabled"]:
+                rewritten_lines, _ = sub_filter.apply_filter_to_uri_lines(rewritten_lines, norm_filter)
             rewritten_payload = "\n".join(rewritten_lines).encode("utf-8")
             return base64.b64encode(rewritten_payload)
 
@@ -598,6 +615,18 @@ def _fetch_upstream_subscription(
         event_hooks={"request": [_validate_request_url]},
     ) as client:
         return client.get(url, headers=request_headers)
+
+
+def _lookup_global_subscription_filter() -> dict[str, Any]:
+    from .models import Reseller
+
+    raw = (
+        Reseller.objects.using("control")
+        .filter(is_direct_admin=True)
+        .values_list("subscription_filter", flat=True)
+        .first()
+    )
+    return sub_filter.normalize_subscription_filter(raw, allow_lock=True)
 
 
 def _lookup_customer_by_token(token: str):
@@ -1011,7 +1040,19 @@ def white_label_subscription(request, token: str) -> HttpResponse:
 
     brand = effective_brand_for_reseller(customer.reseller)
     strip_terms = build_strip_terms(customer.connectix_username)
-    rewritten_body = rewrite_subscription_body(upstream_resp.content, brand=brand, strip_terms=strip_terms)
+    reseller_raw_filter = getattr(customer.reseller, "subscription_filter", None)
+    global_filter = (
+        sub_filter.normalize_subscription_filter(reseller_raw_filter, allow_lock=True)
+        if getattr(customer.reseller, "is_direct_admin", False)
+        else _lookup_global_subscription_filter()
+    )
+    effective_filter, _ = sub_filter.resolve_effective_filter(reseller_raw_filter, global_filter)
+    rewritten_body = rewrite_subscription_body(
+        upstream_resp.content,
+        brand=brand,
+        strip_terms=strip_terms,
+        filter_config=effective_filter,
+    )
 
     support_username = _lookup_support_username(customer.reseller_id)
     out_headers = build_proxy_response_headers(

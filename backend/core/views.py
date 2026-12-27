@@ -22,7 +22,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import connectix as cx
-from . import services, sub_proxy
+from . import services, sub_filter, sub_proxy
 from . import telegram as tg
 from .models import (
     AuditLog,
@@ -66,6 +66,7 @@ from .serializers import (
     ResellerOutput,
     ResellerRetailPriceBatchInput,
     SubscriptionBrandingInput,
+    SubscriptionNodeScanInput,
     VersionInput,
     WalletAdjustmentInput,
     WalletJournalOutput,
@@ -1475,6 +1476,12 @@ def _branding_payload(tenant: Reseller) -> dict[str, object]:
     sub_domain = str(getattr(settings, "NEXORA_SUB_DOMAIN", "") or "").strip()
     panel_domain = str(getattr(settings, "NEXORA_DOMAIN", "") or "").strip()
     template = sub_proxy.resolve_subscription_template(getattr(tenant, "subscription_template", ""))
+    is_admin_tenant = bool(getattr(tenant, "is_direct_admin", False))
+    tenant_filter = sub_filter.normalize_subscription_filter(
+        getattr(tenant, "subscription_filter", None), allow_lock=is_admin_tenant
+    )
+    global_filter = tenant_filter if is_admin_tenant else sub_proxy._lookup_global_subscription_filter()
+    effective_filter, effective_source = sub_filter.resolve_effective_filter(tenant_filter, global_filter)
     return {
         "subscription_brand": tenant.subscription_brand,
         "effective_brand": sub_proxy.effective_brand_for_reseller(tenant),
@@ -1482,6 +1489,13 @@ def _branding_payload(tenant: Reseller) -> dict[str, object]:
         "available_templates": list(sub_proxy.SUBSCRIPTION_TEMPLATES),
         "subscription_domain": sub_domain or panel_domain,
         "white_label_enabled": bool(sub_domain or panel_domain),
+        "subscription_filter": tenant_filter,
+        "global_subscription_filter": global_filter,
+        "effective_subscription_filter": effective_filter,
+        "global_filter_locked": bool(global_filter["enabled"] and global_filter["lock_resellers"]),
+        "effective_filter_source": effective_source,
+        "country_catalog": sub_filter.country_catalog_payload(),
+        "supported_protocols": list(sub_filter.SUPPORTED_PROTOCOLS),
     }
 
 
@@ -1508,7 +1522,7 @@ class SubscriptionBranding(APIView):
         tenant = _resolve_branding_tenant(request.user)
         data = validated(SubscriptionBrandingInput, request)
         update_fields: list[str] = []
-        if "subscription_brand" in request.data or "subscription_brand" in data:
+        if "subscription_brand" in data:
             tenant.subscription_brand = str(data.get("subscription_brand") or "").strip()[:64]
             update_fields.append("subscription_brand")
         if "subscription_template" in data and data["subscription_template"]:
@@ -1516,6 +1530,22 @@ class SubscriptionBranding(APIView):
                 data["subscription_template"]
             )
             update_fields.append("subscription_template")
+        if "subscription_filter" in data:
+            if not request.user.is_superuser:
+                global_filter = sub_proxy._lookup_global_subscription_filter()
+                if global_filter["enabled"] and global_filter["lock_resellers"]:
+                    raise ValidationError(
+                        {
+                            "subscription_filter": (
+                                "تنظیمات فیلتر سابسکریپشن توسط مدیر سامانه قفل شده است "
+                                "و امکان تغییر آن توسط نماینده وجود ندارد."
+                            )
+                        }
+                    )
+            tenant.subscription_filter = sub_filter.normalize_subscription_filter(
+                data["subscription_filter"], allow_lock=bool(request.user.is_superuser)
+            )
+            update_fields.append("subscription_filter")
         if not update_fields:
             tenant.subscription_brand = str(data.get("subscription_brand") or "").strip()[:64]
             update_fields.append("subscription_brand")
@@ -1528,6 +1558,130 @@ class SubscriptionBranding(APIView):
             using="control",
         )
         return Response({"data": _branding_payload(tenant)})
+
+
+def _empty_scan_payload(reason: str, message: str) -> dict[str, object]:
+    return {
+        "has_sample": False,
+        "reason": reason,
+        "message": message,
+        "total_nodes": 0,
+        "healthy_nodes": None,
+        "health_checked": False,
+        "countries": [],
+        "protocols": [],
+        "nodes": [],
+    }
+
+
+class SubscriptionNodeScan(APIView):
+    """Read-only inspector returning sanitized country/protocol/node availability from a sample active customer."""
+
+    @extend_schema(request=SubscriptionNodeScanInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        tenant = _resolve_branding_tenant(request.user)
+        data = validated(SubscriptionNodeScanInput, request)
+
+        qs = (
+            Customer.objects.using("control")
+            .select_related("reseller")
+            .filter(status=Customer.Status.ACTIVE, connectix_client_id__isnull=False)
+        )
+        if not request.user.is_superuser:
+            qs = qs.filter(reseller_id=tenant.id)
+
+        sample = None
+        if data.get("customer_id"):
+            sample = qs.filter(pk=data["customer_id"]).first()
+            if sample is None:
+                raise ValidationError({"customer_id": "مشتری متصل معتبری برای اسکن یافت نشد."})
+        else:
+            sample = (
+                qs.filter(reseller_id=tenant.id)
+                .exclude(upstream_subscription_url="")
+                .order_by("-updated_at")
+                .first()
+                or qs.exclude(upstream_subscription_url="").order_by("-updated_at").first()
+                or qs.filter(reseller_id=tenant.id).order_by("-updated_at").first()
+                or qs.order_by("-updated_at").first()
+            )
+
+        if sample is None:
+            return Response(
+                {
+                    "data": _empty_scan_payload(
+                        "no_linked_customer",
+                        "هنوز مشتری متصل به سرویس بالادستی ثبت نشده است. می‌توانید لوکیشن‌ها را دستی انتخاب کنید.",
+                    )
+                }
+            )
+
+        upstream_url = str(sample.upstream_subscription_url or "").strip()
+        if not upstream_url:
+            details = cx.show_client(str(sample.connectix_client_id))
+            upstream_url = str((details or {}).get("subscription_link") or "").strip()
+            if upstream_url:
+                changed = ["upstream_subscription_url"]
+                sample.upstream_subscription_url = upstream_url
+                if not sample.connectix_username and details and details.get("username"):
+                    sample.connectix_username = str(details["username"])[:150]
+                    changed.append("connectix_username")
+                sample.save(using="control", update_fields=changed)
+
+        if not upstream_url or not sub_proxy.is_safe_upstream_url(upstream_url):
+            return Response(
+                {
+                    "data": _empty_scan_payload(
+                        "upstream_unavailable",
+                        "لینک سرویس بالادستی برای مشتری نمونه در دسترس یا معتبر نیست.",
+                    )
+                }
+            )
+
+        try:
+            upstream_resp = sub_proxy._fetch_upstream_subscription(
+                upstream_url, {"User-Agent": "v2rayNG/1.8.23"}
+            )
+        except Exception:
+            return Response(
+                {
+                    "data": _empty_scan_payload(
+                        "upstream_fetch_failed",
+                        "دریافت فهرست سرورها از سرویس بالادستی ناموفق بود؛ کمی بعد دوباره تلاش کنید.",
+                    )
+                }
+            )
+
+        if upstream_resp.status_code != 200 or len(upstream_resp.content) > sub_proxy._MAX_UPSTREAM_BYTES:
+            return Response(
+                {
+                    "data": _empty_scan_payload(
+                        "upstream_fetch_failed",
+                        "پاسخ سرویس بالادستی قابل بررسی نبود.",
+                    )
+                }
+            )
+
+        brand = sub_proxy.effective_brand_for_reseller(tenant)
+        strip_terms = sub_proxy.build_strip_terms(sample.connectix_username)
+        summary = sub_filter.inspect_subscription_payload(
+            upstream_resp.content,
+            probe_health=bool(data.get("probe_health", True)),
+            force_refresh=bool(data.get("force_refresh", False)),
+            clean_remark_fn=lambda remark: sub_proxy.clean_remark(
+                remark, brand=brand, strip_terms=strip_terms
+            ),
+        )
+        return Response(
+            {
+                "data": {
+                    "has_sample": True,
+                    "reason": None,
+                    "message": "",
+                    **summary,
+                }
+            }
+        )
 
 
 def _rotate_customer_subscription_link(customer: Customer) -> tuple[str, str]:

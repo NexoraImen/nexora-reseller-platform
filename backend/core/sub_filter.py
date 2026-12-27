@@ -1,0 +1,825 @@
+"""Subscription node inspection, country/protocol filtering, priority ordering, and cached TCP health probe.
+
+Operates strictly on decoded subscription entries without ever modifying cryptographic
+parameters, UUIDs, passwords, SNI, or transport settings. Includes mandatory fail-safe
+protection so a filter can never deliver an empty broken subscription when nodes exist.
+"""
+
+from __future__ import annotations
+
+import base64
+import ipaddress
+import json
+import re
+import socket
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+SUPPORTED_PROTOCOLS: tuple[str, ...] = (
+    "vless",
+    "hysteria2",
+    "trojan",
+    "vmess",
+    "tuic",
+    "ss",
+    "wireguard",
+)
+_SUPPORTED_PROTOCOL_SET = set(SUPPORTED_PROTOCOLS)
+
+_PROTOCOL_ALIASES: dict[str, str] = {
+    "hy2": "hysteria2",
+    "ssr": "ss",
+    "shadowsocks": "ss",
+}
+
+_BUILTIN_SINGBOX_TYPES = {"direct", "block", "dns"}
+_GROUP_SINGBOX_TYPES = {"selector", "urltest"}
+_FORBIDDEN_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".arpa")
+_BASE64_RE = re.compile(r"^[A-Za-z0-9+/=_-]+$")
+
+_HEALTH_CACHE_TTL_SECONDS = 300.0
+_HEALTH_LOCK = threading.Lock()
+_HEALTH_CACHE: dict[tuple[str, int], tuple[float, bool, int | None]] = {}
+
+
+def clear_health_cache() -> None:
+    with _HEALTH_LOCK:
+        _HEALTH_CACHE.clear()
+
+
+@dataclass(frozen=True)
+class CountryEntry:
+    code: str
+    name_fa: str
+    flag: str
+    keywords: tuple[str, ...]
+
+
+COUNTRY_CATALOG: tuple[CountryEntry, ...] = (
+    CountryEntry(
+        "DE",
+        "آلمان",
+        "🇩🇪",
+        ("germany", "deutschland", "frankfurt", "falkenstein", "nuremberg", "berlin", "munich", "آلمان"),
+    ),
+    CountryEntry(
+        "IT", "ایتالیا", "🇮🇹", ("italy", "italia", "milan", "milano", "rome", "roma", "turin", "ایتالیا")
+    ),
+    CountryEntry("NL", "هلند", "🇳🇱", ("netherlands", "holland", "amsterdam", "rotterdam", "هلند")),
+    CountryEntry("FI", "فنلاند", "🇫🇮", ("finland", "helsinki", "espoo", "فنلاند")),
+    CountryEntry(
+        "TR", "ترکیه", "🇹🇷", ("turkey", "turkiye", "türkiye", "istanbul", "izmir", "ankara", "ترکیه")
+    ),
+    CountryEntry("FR", "فرانسه", "🇫🇷", ("france", "paris", "marseille", "strasbourg", "فرانسه")),
+    CountryEntry("SE", "سوئد", "🇸🇪", ("sweden", "stockholm", "gothenburg", "سوئد")),
+    CountryEntry("CH", "سوئیس", "🇨🇭", ("switzerland", "zurich", "zürich", "geneva", "سوئیس", "سوییس")),
+    CountryEntry("AT", "اتریش", "🇦🇹", ("austria", "vienna", "wien", "اتریش")),
+    CountryEntry(
+        "GB",
+        "انگلیس",
+        "🇬🇧",
+        ("united kingdom", "britain", "england", "london", "manchester", "انگلیس", "بریتانیا"),
+    ),
+    CountryEntry(
+        "US",
+        "آمریکا",
+        "🇺🇸",
+        (
+            "united states",
+            "america",
+            "new york",
+            "newyork",
+            "dallas",
+            "miami",
+            "los angeles",
+            "chicago",
+            "ashburn",
+            "آمریکا",
+            "امریکا",
+        ),
+    ),
+    CountryEntry("CA", "کانادا", "🇨🇦", ("canada", "toronto", "montreal", "vancouver", "کانادا")),
+    CountryEntry("PL", "لهستان", "🇵🇱", ("poland", "warsaw", "krakow", "لهستان")),
+    CountryEntry("ES", "اسپانیا", "🇪🇸", ("spain", "madrid", "barcelona", "اسپانیا")),
+    CountryEntry("AE", "امارات", "🇦🇪", ("uae", "emirates", "dubai", "abu dhabi", "امارات", "دبی")),
+    CountryEntry("SG", "سنگاپور", "🇸🇬", ("singapore", "سنگاپور")),
+    CountryEntry("JP", "ژاپن", "🇯🇵", ("japan", "tokyo", "osaka", "ژاپن")),
+    CountryEntry("RU", "روسیه", "🇷🇺", ("russia", "moscow", "saint petersburg", "روسیه")),
+    CountryEntry("RO", "رومانی", "🇷🇴", ("romania", "bucharest", "رومانی")),
+    CountryEntry("BG", "بلغارستان", "🇧🇬", ("bulgaria", "sofia", "بلغارستان")),
+    CountryEntry("CZ", "چک", "🇨🇿", ("czech", "prague", "چک")),
+    CountryEntry("IE", "ایرلند", "🇮🇪", ("ireland", "dublin", "ایرلند")),
+    CountryEntry("NO", "نروژ", "🇳🇴", ("norway", "oslo", "نروژ")),
+    CountryEntry("UA", "اوکراین", "🇺🇦", ("ukraine", "kyiv", "kiev", "اوکراین")),
+    CountryEntry("HK", "هنگ‌کنگ", "🇭🇰", ("hong kong", "hongkong", "هنگ کنگ", "هنگ‌کنگ")),
+    CountryEntry("OTHER", "سایر لوکیشن‌ها", "🌐", ()),
+)
+
+COUNTRY_BY_CODE: dict[str, CountryEntry] = {entry.code: entry for entry in COUNTRY_CATALOG}
+_CODE_TOKEN_RE_CACHE: dict[str, re.Pattern[str]] = {
+    entry.code: re.compile(
+        rf"(?<![A-Za-z])({'UK|GB' if entry.code == 'GB' else entry.code})(?![A-Za-z])",
+        re.IGNORECASE,
+    )
+    for entry in COUNTRY_CATALOG
+    if entry.code != "OTHER"
+}
+
+
+def default_subscription_filter() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "mode": "all",
+        "countries": [],
+        "country_order": [],
+        "protocols": [],
+        "include_keywords": [],
+        "exclude_keywords": [],
+        "only_healthy": False,
+        "max_nodes": 0,
+        "lock_resellers": False,
+    }
+
+
+def _clean_str_list(raw: Any, *, max_items: int = 40, max_len: int = 48, upper: bool = False) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = str(item or "").strip()[:max_len]
+        if not text:
+            continue
+        norm = text.upper() if upper else text
+        key = norm.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(norm)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def normalize_subscription_filter(raw: Any, *, allow_lock: bool = False) -> dict[str, Any]:
+    """Sanitize and normalize a persisted or incoming subscription filter configuration."""
+    base = default_subscription_filter()
+    if not isinstance(raw, dict):
+        return base
+
+    mode = str(raw.get("mode") or "all").strip().lower()
+    if mode not in {"all", "allow", "block"}:
+        mode = "all"
+
+    protocols_raw = _clean_str_list(raw.get("protocols"), max_items=16, max_len=24)
+    protocols: list[str] = []
+    for p in protocols_raw:
+        low = _PROTOCOL_ALIASES.get(p.lower(), p.lower())
+        if low in _SUPPORTED_PROTOCOL_SET and low not in protocols:
+            protocols.append(low)
+
+    try:
+        max_nodes = int(raw.get("max_nodes") or 0)
+    except (TypeError, ValueError):
+        max_nodes = 0
+    max_nodes = max(0, min(50, max_nodes))
+
+    base.update(
+        {
+            "enabled": bool(raw.get("enabled", False)),
+            "mode": mode,
+            "countries": _clean_str_list(raw.get("countries"), max_items=40, max_len=32, upper=True),
+            "country_order": _clean_str_list(raw.get("country_order"), max_items=40, max_len=32, upper=True),
+            "protocols": protocols,
+            "include_keywords": _clean_str_list(raw.get("include_keywords"), max_items=30, max_len=48),
+            "exclude_keywords": _clean_str_list(raw.get("exclude_keywords"), max_items=30, max_len=48),
+            "only_healthy": bool(raw.get("only_healthy", False)),
+            "max_nodes": max_nodes,
+            "lock_resellers": bool(raw.get("lock_resellers", False)) if allow_lock else False,
+        }
+    )
+    return base
+
+
+def resolve_effective_filter(
+    reseller_filter: Any,
+    global_filter: Any,
+) -> tuple[dict[str, Any], str]:
+    """Resolve effective filter & source label: global_locked | reseller | global_default | none."""
+    norm_global = normalize_subscription_filter(global_filter, allow_lock=True)
+    norm_reseller = normalize_subscription_filter(reseller_filter, allow_lock=False)
+
+    if norm_global["enabled"] and norm_global["lock_resellers"]:
+        return norm_global, "global_locked"
+    if norm_reseller["enabled"]:
+        return norm_reseller, "reseller"
+    if norm_global["enabled"]:
+        return norm_global, "global_default"
+    return default_subscription_filter(), "none"
+
+
+def detect_country(text: str) -> CountryEntry:
+    """Detect country from flag emoji, English/Persian country/city name, or ISO-2 token."""
+    raw = str(text or "")
+    if not raw.strip():
+        return COUNTRY_BY_CODE["OTHER"]
+
+    # 1. Flag emojis (highest confidence)
+    for entry in COUNTRY_CATALOG:
+        if entry.code != "OTHER" and entry.flag in raw:
+            return entry
+
+    # 2. Country / major city keywords (English & Persian)
+    folded = raw.casefold()
+    for entry in COUNTRY_CATALOG:
+        if entry.code == "OTHER":
+            continue
+        for kw in entry.keywords:
+            if kw in folded:
+                return entry
+
+    # 3. Standalone ISO-2 code tokens (DE, IT, NL, UK, etc.)
+    for entry in COUNTRY_CATALOG:
+        if entry.code == "OTHER":
+            continue
+        pattern = _CODE_TOKEN_RE_CACHE[entry.code]
+        if pattern.search(raw):
+            return entry
+
+    return COUNTRY_BY_CODE["OTHER"]
+
+
+def _decode_b64(encoded: str) -> bytes | None:
+    compact = re.sub(r"\s+", "", encoded)
+    if not compact or not _BASE64_RE.fullmatch(compact):
+        return None
+    padded = compact + "=" * (-len(compact) % 4)
+    try:
+        if "-" in padded or "_" in padded:
+            return base64.urlsafe_b64decode(padded.encode("ascii"))
+        return base64.b64decode(padded.encode("ascii"), validate=False)
+    except Exception:
+        return None
+
+
+def extract_uri_node_meta(line: str) -> dict[str, Any] | None:
+    """Extract protocol, remark, detected country, and host:port from a proxy URI line."""
+    stripped = str(line or "").strip()
+    if not stripped or "://" not in stripped:
+        return None
+    scheme, rest = stripped.split("://", 1)
+    proto = _PROTOCOL_ALIASES.get(scheme.lower(), scheme.lower())
+    if proto not in _SUPPORTED_PROTOCOL_SET:
+        return None
+
+    remark = ""
+    host = ""
+    port = 0
+
+    if proto == "vmess":
+        decoded = _decode_b64(rest.strip())
+        if decoded is not None:
+            try:
+                obj = json.loads(decoded.decode("utf-8"))
+                if isinstance(obj, dict):
+                    remark = str(obj.get("ps") or "").strip()
+                    host = str(obj.get("add") or "").strip().lower().strip("[]")
+                    try:
+                        port = int(obj.get("port") or 0)
+                    except (TypeError, ValueError):
+                        port = 0
+            except Exception:
+                pass
+    else:
+        base_part = stripped
+        if "#" in stripped:
+            base_part, raw_frag = stripped.split("#", 1)
+            remark = unquote(raw_frag).strip()
+        try:
+            parsed = urlparse(base_part)
+            host = (parsed.hostname or "").strip().lower().strip("[]")
+            port = int(parsed.port or 0)
+            # Legacy ss://base64(method:pass@host:port)#remark support
+            if proto == "ss" and not port and "@" not in base_part:
+                b64_part = base_part.split("://", 1)[1].split("?", 1)[0]
+                decoded_ss = _decode_b64(b64_part)
+                if decoded_ss:
+                    ss_text = decoded_ss.decode("utf-8", errors="ignore")
+                    if "@" in ss_text:
+                        hp = ss_text.rsplit("@", 1)[1]
+                        if ":" in hp:
+                            h, p = hp.rsplit(":", 1)
+                            host = h.strip().lower().strip("[]")
+                            if p.isdigit():
+                                port = int(p)
+        except Exception:
+            pass
+
+    country = detect_country(remark or host)
+    return {
+        "protocol": proto,
+        "remark": remark,
+        "country": country.code,
+        "country_fa": country.name_fa,
+        "flag": country.flag,
+        "host": host,
+        "port": port if 1 <= port <= 65535 else 0,
+    }
+
+
+def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        if _is_disallowed_ip(ip_obj.ipv4_mapped):
+            return True
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def is_public_probe_host(host: str) -> bool:
+    """Ensure TCP health checks can ONLY ever touch public internet hosts (strict SSRF protection)."""
+    cleaned = str(host or "").strip().lower().rstrip(".")
+    if not cleaned or cleaned == "localhost" or cleaned.endswith(_FORBIDDEN_HOST_SUFFIXES):
+        return False
+    try:
+        ip_lit = ipaddress.ip_address(cleaned)
+    except ValueError:
+        ip_lit = None
+    if ip_lit is not None:
+        return not _is_disallowed_ip(ip_lit)
+    if "." not in cleaned:
+        return False
+    try:
+        infos = socket.getaddrinfo(cleaned, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            resolved = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if _is_disallowed_ip(resolved):
+            return False
+    return True
+
+
+def _tcp_probe_once(host: str, port: int, timeout: float) -> tuple[bool, int | None]:
+    if not host or not (1 <= port <= 65535) or not is_public_probe_host(host):
+        return False, None
+    start = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            elapsed_ms = max(1, int((time.monotonic() - start) * 1000))
+            return True, elapsed_ms
+    except OSError:
+        return False, None
+
+
+def probe_nodes_health(
+    targets: list[tuple[str, int]],
+    *,
+    force_refresh: bool = False,
+    timeout: float = 1.6,
+) -> dict[tuple[str, int], dict[str, Any]]:
+    """Probe public (host, port) TCP reachability in parallel with 5-minute TTL caching."""
+    unique_targets = list(
+        dict.fromkeys((h.strip().lower(), int(p)) for h, p in targets if h and 1 <= int(p) <= 65535)
+    )
+    if not unique_targets:
+        return {}
+
+    now = time.monotonic()
+    results: dict[tuple[str, int], dict[str, Any]] = {}
+    to_probe: list[tuple[str, int]] = []
+
+    with _HEALTH_LOCK:
+        for key in unique_targets:
+            cached = _HEALTH_CACHE.get(key)
+            if not force_refresh and cached is not None and (now - cached[0]) < _HEALTH_CACHE_TTL_SECONDS:
+                results[key] = {"healthy": cached[1], "latency_ms": cached[2]}
+            else:
+                to_probe.append(key)
+
+    if to_probe:
+        bounded = to_probe[:32]
+        with ThreadPoolExecutor(max_workers=min(8, len(bounded))) as pool:
+            futures = {pool.submit(_tcp_probe_once, h, p, timeout): (h, p) for h, p in bounded}
+            checked_at = time.monotonic()
+            for fut, key in futures.items():
+                try:
+                    healthy, latency_ms = fut.result()
+                except Exception:
+                    healthy, latency_ms = False, None
+                results[key] = {"healthy": healthy, "latency_ms": latency_ms}
+                with _HEALTH_LOCK:
+                    _HEALTH_CACHE[key] = (checked_at, healthy, latency_ms)
+
+    return results
+
+
+def _matches_country_selection(meta: dict[str, Any], selected: list[str]) -> bool:
+    if not selected:
+        return False
+    code = str(meta.get("country") or "OTHER").upper()
+    remark_folded = str(meta.get("remark") or "").casefold()
+    country_fa_folded = str(meta.get("country_fa") or "").casefold()
+    for item in selected:
+        upper = item.upper()
+        if upper == code:
+            return True
+        if upper == "UK" and code == "GB":
+            return True
+        low = item.casefold()
+        if low and (low in remark_folded or low == country_fa_folded):
+            return True
+    return False
+
+
+def _order_key(meta: dict[str, Any], order_list: list[str], original_idx: int) -> tuple[int, int]:
+    code = str(meta.get("country") or "OTHER").upper()
+    for pos, item in enumerate(order_list):
+        if item.upper() == code or (item.upper() == "UK" and code == "GB"):
+            return (pos, original_idx)
+    return (len(order_list) + 100, original_idx)
+
+
+def _passes_node_filter(
+    meta: dict[str, Any],
+    config: dict[str, Any],
+    health_map: dict[tuple[str, int], dict[str, Any]] | None,
+) -> bool:
+    # 1. Health check filter (only drops explicitly unreachable nodes)
+    if config["only_healthy"] and health_map is not None:
+        host = str(meta.get("host") or "")
+        port = int(meta.get("port") or 0)
+        if host and port:
+            probe = health_map.get((host, port))
+            if probe is not None and not probe["healthy"]:
+                return False
+
+    # 2. Country allowlist / blocklist
+    mode = config["mode"]
+    countries = config["countries"]
+    if mode == "allow" and countries:
+        if not _matches_country_selection(meta, countries):
+            return False
+    elif mode == "block" and countries:
+        if _matches_country_selection(meta, countries):
+            return False
+
+    # 3. Protocol allowlist
+    protocols = config["protocols"]
+    if protocols and str(meta.get("protocol") or "").lower() not in protocols:
+        return False
+
+    # 4. Keyword include / exclude on remark
+    remark_folded = str(meta.get("remark") or "").casefold()
+    inc_kw = config["include_keywords"]
+    if inc_kw and not any(kw.casefold() in remark_folded for kw in inc_kw):
+        return False
+
+    exc_kw = config["exclude_keywords"]
+    if exc_kw and any(kw.casefold() in remark_folded for kw in exc_kw):
+        return False
+
+    return True
+
+
+def apply_filter_to_uri_lines(
+    lines: list[str],
+    config: dict[str, Any],
+    *,
+    health_map: dict[tuple[str, int], dict[str, Any]] | None = None,
+) -> tuple[list[str], bool]:
+    """Filter and priority-order URI lines with mandatory Fail-Safe (never empties a non-empty list)."""
+    if not lines or not config.get("enabled"):
+        return lines, False
+
+    parsed: list[tuple[int, str, dict[str, Any] | None]] = [
+        (idx, line, extract_uri_node_meta(line)) for idx, line in enumerate(lines)
+    ]
+    proxy_entries = [(idx, line, meta) for idx, line, meta in parsed if meta is not None]
+    if not proxy_entries:
+        return lines, False
+
+    if config["only_healthy"] and health_map is None:
+        targets = [(m["host"], m["port"]) for _, _, m in proxy_entries if m and m["host"] and m["port"]]
+        health_map = probe_nodes_health(targets)
+
+    matched = [
+        (idx, line, meta)
+        for idx, line, meta in proxy_entries
+        if _passes_node_filter(meta, config, health_map)
+    ]
+
+    failsafe_used = False
+    if not matched:
+        # Fail-Safe: prefer healthy nodes, otherwise keep all original nodes
+        failsafe_used = True
+        if health_map:
+            healthy_only = [
+                (idx, line, meta)
+                for idx, line, meta in proxy_entries
+                if health_map.get((meta["host"], meta["port"]), {}).get("healthy", True)
+            ]
+            matched = healthy_only or proxy_entries
+        else:
+            matched = proxy_entries
+
+    order_list = config["country_order"]
+    if order_list:
+        matched.sort(key=lambda item: _order_key(item[2], order_list, item[0]))
+
+    max_nodes = config["max_nodes"]
+    if max_nodes > 0 and len(matched) > max_nodes:
+        matched = matched[:max_nodes]
+
+    return [line for _, line, _ in matched], failsafe_used
+
+
+def apply_filter_to_singbox_config(
+    data: dict[str, Any],
+    config: dict[str, Any],
+    *,
+    health_map: dict[tuple[str, int], dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Filter and order Sing-box proxy outbounds while keeping selector/urltest references valid."""
+    if not config.get("enabled"):
+        return data, False
+    outbounds = data.get("outbounds")
+    if not isinstance(outbounds, list):
+        return data, False
+
+    proxy_entries: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    other_entries: list[tuple[int, dict[str, Any]]] = []
+
+    for idx, ob in enumerate(outbounds):
+        if not isinstance(ob, dict):
+            continue
+        ob_type = str(ob.get("type") or "").lower()
+        if ob_type in _BUILTIN_SINGBOX_TYPES or ob_type in _GROUP_SINGBOX_TYPES:
+            other_entries.append((idx, ob))
+            continue
+        proto = _PROTOCOL_ALIASES.get(ob_type, ob_type)
+        tag = str(ob.get("tag") or "")
+        host = str(ob.get("server") or "").strip().lower().strip("[]")
+        try:
+            port = int(ob.get("server_port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        country = detect_country(tag or host)
+        meta = {
+            "protocol": proto,
+            "remark": tag,
+            "country": country.code,
+            "country_fa": country.name_fa,
+            "flag": country.flag,
+            "host": host,
+            "port": port if 1 <= port <= 65535 else 0,
+        }
+        proxy_entries.append((idx, ob, meta))
+
+    if not proxy_entries:
+        return data, False
+
+    if config["only_healthy"] and health_map is None:
+        targets = [(m["host"], m["port"]) for _, _, m in proxy_entries if m["host"] and m["port"]]
+        health_map = probe_nodes_health(targets)
+
+    matched = [
+        (idx, ob, meta) for idx, ob, meta in proxy_entries if _passes_node_filter(meta, config, health_map)
+    ]
+
+    failsafe_used = False
+    if not matched:
+        failsafe_used = True
+        matched = proxy_entries
+
+    order_list = config["country_order"]
+    if order_list:
+        matched.sort(key=lambda item: _order_key(item[2], order_list, item[0]))
+
+    max_nodes = config["max_nodes"]
+    if max_nodes > 0 and len(matched) > max_nodes:
+        matched = matched[:max_nodes]
+
+    kept_proxy_tags = {str(ob.get("tag") or "") for _, ob, _ in matched if ob.get("tag")}
+    all_proxy_tags = {str(ob.get("tag") or "") for _, ob, _ in proxy_entries if ob.get("tag")}
+    dropped_tags = all_proxy_tags - kept_proxy_tags
+
+    rebuilt_outbounds: list[dict[str, Any]] = []
+    ordered_kept_proxies = [ob for _, ob, _ in matched]
+    for _idx, ob in sorted(other_entries, key=lambda pair: pair[0]):
+        ob_copy = dict(ob)
+        ob_type = str(ob_copy.get("type") or "").lower()
+        if ob_type in _GROUP_SINGBOX_TYPES and isinstance(ob_copy.get("outbounds"), list):
+            filtered_refs = [
+                ref for ref in ob_copy["outbounds"] if not (isinstance(ref, str) and ref in dropped_tags)
+            ]
+            # Splice ordered proxy tags in place of the original proxy block so leading groups (e.g. Auto)
+            # and trailing built-ins (e.g. direct) keep their original positions.
+            first_proxy_pos = next(
+                (i for i, ref in enumerate(filtered_refs) if isinstance(ref, str) and ref in kept_proxy_tags),
+                None,
+            )
+            if first_proxy_pos is not None:
+                before = [
+                    r
+                    for r in filtered_refs[:first_proxy_pos]
+                    if not (isinstance(r, str) and r in kept_proxy_tags)
+                ]
+                after = [
+                    r
+                    for r in filtered_refs[first_proxy_pos:]
+                    if not (isinstance(r, str) and r in kept_proxy_tags)
+                ]
+                ordered_proxy_refs = [
+                    str(p.get("tag")) for p in ordered_kept_proxies if str(p.get("tag")) in filtered_refs
+                ]
+                ob_copy["outbounds"] = before + ordered_proxy_refs + after
+            else:
+                ob_copy["outbounds"] = filtered_refs
+            if isinstance(ob_copy.get("default"), str) and ob_copy["default"] in dropped_tags:
+                if ob_copy["outbounds"]:
+                    ob_copy["default"] = ob_copy["outbounds"][0]
+                else:
+                    ob_copy.pop("default", None)
+        rebuilt_outbounds.append(ob_copy)
+
+    rebuilt_outbounds.extend(ordered_kept_proxies)
+    result = dict(data)
+    result["outbounds"] = rebuilt_outbounds
+    return result, failsafe_used
+
+
+def inspect_subscription_payload(
+    raw_bytes: bytes,
+    *,
+    clean_remark_fn,
+    probe_health: bool = False,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Parse raw upstream subscription bytes into sanitized country/protocol/node inventory (no secrets)."""
+    nodes_meta: list[dict[str, Any]] = []
+    if not raw_bytes:
+        return _format_inspection([], None)
+
+    try:
+        text = raw_bytes.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return _format_inspection([], None)
+
+    if not text:
+        return _format_inspection([], None)
+
+    # 1. Sing-box JSON
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("outbounds"), list):
+            for ob in parsed["outbounds"]:
+                if not isinstance(ob, dict):
+                    continue
+                ob_type = str(ob.get("type") or "").lower()
+                if ob_type in _BUILTIN_SINGBOX_TYPES or ob_type in _GROUP_SINGBOX_TYPES:
+                    continue
+                proto = _PROTOCOL_ALIASES.get(ob_type, ob_type)
+                tag = str(ob.get("tag") or "")
+                host = str(ob.get("server") or "").strip().lower().strip("[]")
+                try:
+                    port = int(ob.get("server_port") or 0)
+                except (TypeError, ValueError):
+                    port = 0
+                country = detect_country(tag or host)
+                nodes_meta.append(
+                    {
+                        "protocol": proto,
+                        "remark": tag,
+                        "clean_remark": clean_remark_fn(tag),
+                        "country": country.code,
+                        "country_fa": country.name_fa,
+                        "flag": country.flag,
+                        "host": host,
+                        "port": port if 1 <= port <= 65535 else 0,
+                    }
+                )
+            health_map = (
+                probe_nodes_health(
+                    [(n["host"], n["port"]) for n in nodes_meta if n["host"] and n["port"]],
+                    force_refresh=force_refresh,
+                )
+                if probe_health
+                else None
+            )
+            return _format_inspection(nodes_meta, health_map)
+
+    # 2. Plaintext or Base64 URI list
+    lines = text.splitlines()
+    extracted = [m for m in (extract_uri_node_meta(line) for line in lines) if m is not None]
+    if not extracted:
+        decoded = _decode_b64(text)
+        if decoded is not None:
+            decoded_text = decoded.decode("utf-8", errors="ignore")
+            extracted = [
+                m
+                for m in (extract_uri_node_meta(line) for line in decoded_text.splitlines())
+                if m is not None
+            ]
+
+    for m in extracted:
+        nodes_meta.append(
+            {
+                **m,
+                "clean_remark": clean_remark_fn(m["remark"]),
+            }
+        )
+
+    health_map = (
+        probe_nodes_health(
+            [(n["host"], n["port"]) for n in nodes_meta if n["host"] and n["port"]],
+            force_refresh=force_refresh,
+        )
+        if probe_health
+        else None
+    )
+    return _format_inspection(nodes_meta, health_map)
+
+
+def _format_inspection(
+    nodes_meta: list[dict[str, Any]],
+    health_map: dict[tuple[str, int], dict[str, Any]] | None,
+) -> dict[str, Any]:
+    country_counts: dict[str, dict[str, Any]] = {}
+    proto_counts: dict[str, int] = {}
+    sanitized_nodes: list[dict[str, Any]] = []
+    healthy_count = 0
+
+    for item in nodes_meta:
+        code = item["country"]
+        proto = item["protocol"]
+        probe = (
+            health_map.get((item["host"], item["port"]))
+            if health_map is not None and item["host"] and item["port"]
+            else None
+        )
+        healthy = probe["healthy"] if probe is not None else None
+        latency_ms = probe["latency_ms"] if probe is not None else None
+        if healthy is True:
+            healthy_count += 1
+
+        if code not in country_counts:
+            country_counts[code] = {
+                "code": code,
+                "name_fa": item["country_fa"],
+                "flag": item["flag"],
+                "total": 0,
+                "healthy": 0,
+            }
+        country_counts[code]["total"] += 1
+        if healthy is True:
+            country_counts[code]["healthy"] += 1
+
+        proto_counts[proto] = proto_counts.get(proto, 0) + 1
+        sanitized_nodes.append(
+            {
+                "clean_remark": item["clean_remark"],
+                "country": code,
+                "country_fa": item["country_fa"],
+                "flag": item["flag"],
+                "protocol": proto,
+                "healthy": healthy,
+                "latency_ms": latency_ms,
+            }
+        )
+
+    countries_sorted = sorted(country_counts.values(), key=lambda c: (-c["total"], c["code"]))
+    protocols_sorted = [
+        {"id": p, "count": count} for p, count in sorted(proto_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    return {
+        "total_nodes": len(sanitized_nodes),
+        "healthy_nodes": healthy_count if health_map is not None else None,
+        "health_checked": health_map is not None,
+        "countries": countries_sorted,
+        "protocols": protocols_sorted,
+        "nodes": sanitized_nodes,
+    }
+
+
+def country_catalog_payload() -> list[dict[str, str]]:
+    return [
+        {"code": c.code, "name_fa": c.name_fa, "flag": c.flag} for c in COUNTRY_CATALOG if c.code != "OTHER"
+    ]

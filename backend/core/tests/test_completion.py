@@ -413,3 +413,74 @@ def test_reseller_subscription_template_validation_and_isolation(accounts):
         format="json",
     )
     assert forbidden.status_code == 403
+
+
+def test_subscription_filter_policy_isolation_and_admin_lock(accounts):
+    admin_user, resellers, users, _ = accounts
+    admin = client_for(admin_user)
+    r0 = client_for(users[0])
+    r1 = client_for(users[1])
+
+    # Reseller 0 saves allowlist DE + IT; lock_resellers is silently ignored for non-admin
+    res0 = r0.put(
+        "/api/v1/branding",
+        {
+            "subscription_filter": {
+                "enabled": True,
+                "mode": "allow",
+                "countries": ["DE", "IT"],
+                "country_order": ["IT", "DE"],
+                "only_healthy": True,
+                "lock_resellers": True,
+            }
+        },
+        format="json",
+    )
+    assert res0.status_code == 200
+    d0 = res0.json()["data"]
+    assert d0["subscription_filter"]["enabled"] is True
+    assert d0["subscription_filter"]["countries"] == ["DE", "IT"]
+    assert d0["subscription_filter"]["lock_resellers"] is False
+    assert d0["effective_filter_source"] == "reseller"
+
+    # Reseller 1 remains isolated and unaffected
+    res1 = r1.get("/api/v1/branding")
+    assert res1.status_code == 200
+    assert res1.json()["data"]["subscription_filter"]["enabled"] is False
+    assert res1.json()["data"]["effective_filter_source"] == "none"
+
+    # Admin enables global filter + locks resellers
+    adm = admin.put(
+        "/api/v1/branding",
+        {
+            "subscription_filter": {
+                "enabled": True,
+                "mode": "allow",
+                "countries": ["DE"],
+                "lock_resellers": True,
+            }
+        },
+        format="json",
+    )
+    assert adm.status_code == 200
+    assert adm.json()["data"]["global_filter_locked"] is True
+
+    # Reseller 0 now sees global_locked and cannot overwrite subscription_filter
+    r0_after = r0.get("/api/v1/branding")
+    assert r0_after.status_code == 200
+    assert r0_after.json()["data"]["global_filter_locked"] is True
+    assert r0_after.json()["data"]["effective_filter_source"] == "global_locked"
+    assert r0_after.json()["data"]["effective_subscription_filter"]["countries"] == ["DE"]
+
+    blocked = r0.put(
+        "/api/v1/branding",
+        {"subscription_filter": {"enabled": True, "mode": "allow", "countries": ["TR"]}},
+        format="json",
+    )
+    assert blocked.status_code == 400
+
+    # Scan nodes when reseller has no linked customer returns graceful empty sample
+    scan_empty = r0.post("/api/v1/branding/scan-nodes", {"probe_health": False}, format="json")
+    assert scan_empty.status_code == 200
+    assert scan_empty.json()["data"]["has_sample"] is False
+    assert scan_empty.json()["data"]["reason"] == "no_linked_customer"
