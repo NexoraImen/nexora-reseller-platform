@@ -484,3 +484,48 @@ def test_subscription_filter_policy_isolation_and_admin_lock(accounts):
     assert scan_empty.status_code == 200
     assert scan_empty.json()["data"]["has_sample"] is False
     assert scan_empty.json()["data"]["reason"] == "no_linked_customer"
+
+    # Admin can scan directly from upstream Connectix clients even with zero local linked customers
+    import base64
+
+    import httpx
+
+    fake_sub_body = base64.b64encode(
+        b"vless://11111111-1111-1111-1111-111111111111@de.edge.example:443?security=tls#Nexora%20DE%2001\n"
+        b"trojan://secretpass@it.edge.example:443?security=tls#Nexora%20IT%2001"
+    )
+    fake_resp = httpx.Response(200, content=fake_sub_body, headers={"content-type": "text/plain"})
+    with (
+        patch(
+            "core.views.cx.list_clients",
+            return_value={
+                "data": [
+                    {
+                        "id": "11111111-2222-3333-4444-555555555555",
+                        "username": "seller_u1",
+                        "is_active": True,
+                        "is_expired": False,
+                    }
+                ],
+                "meta": {"total": 1},
+            },
+        ),
+        patch(
+            "core.views.cx.show_client",
+            return_value={
+                "id": "11111111-2222-3333-4444-555555555555",
+                "username": "seller_u1",
+                "subscription_link": "https://sub.upstream.example/raw/token",
+            },
+        ),
+        patch("core.views.sub_proxy.is_safe_upstream_url", return_value=True),
+        patch("core.views.sub_proxy._fetch_upstream_subscription", return_value=fake_resp),
+    ):
+        adm_scan = admin.post("/api/v1/branding/scan-nodes", {"probe_health": False}, format="json")
+    assert adm_scan.status_code == 200
+    scan_data = adm_scan.json()["data"]
+    assert scan_data["has_sample"] is True
+    assert scan_data["total_nodes"] == 2
+    assert {c["code"] for c in scan_data["countries"]} == {"DE", "IT"}
+    assert "de.edge.example" not in str(scan_data)
+    assert "secretpass" not in str(scan_data)

@@ -1606,7 +1606,45 @@ class SubscriptionNodeScan(APIView):
                 or qs.order_by("-updated_at").first()
             )
 
-        if sample is None:
+        upstream_url = ""
+        sample_username = ""
+        if sample is not None:
+            upstream_url = str(sample.upstream_subscription_url or "").strip()
+            sample_username = str(sample.connectix_username or "")
+            if not upstream_url:
+                details = cx.show_client(str(sample.connectix_client_id))
+                upstream_url = str((details or {}).get("subscription_link") or "").strip()
+                if upstream_url:
+                    changed = ["upstream_subscription_url"]
+                    sample.upstream_subscription_url = upstream_url
+                    if not sample.connectix_username and details and details.get("username"):
+                        sample.connectix_username = str(details["username"])[:150]
+                        sample_username = sample.connectix_username
+                        changed.append("connectix_username")
+                    sample.save(using="control", update_fields=changed)
+        elif request.user.is_superuser:
+            # Allow Admin to scan real upstream Connectix node inventory even before
+            # creating or linking local customers in this panel (read-only).
+            upstream_list = cx.list_clients(page=1, per_page=10)
+            candidates = (upstream_list or {}).get("data") or []
+            picked = next(
+                (c for c in candidates if c.get("is_active") and not c.get("is_expired") and c.get("id")),
+                None,
+            ) or next((c for c in candidates if c.get("id")), None)
+            if picked is not None:
+                details = cx.show_client(str(picked["id"]))
+                upstream_url = str((details or {}).get("subscription_link") or "").strip()
+                sample_username = str((details or {}).get("username") or picked.get("username") or "")
+            else:
+                return Response(
+                    {
+                        "data": _empty_scan_payload(
+                            "no_linked_customer",
+                            "هنوز هیچ اکانت فعالی در پنل یا سرویس بالادستی ثبت نشده است. می‌توانید لوکیشن‌ها را دستی انتخاب کنید.",
+                        )
+                    }
+                )
+        else:
             return Response(
                 {
                     "data": _empty_scan_payload(
@@ -1615,18 +1653,6 @@ class SubscriptionNodeScan(APIView):
                     )
                 }
             )
-
-        upstream_url = str(sample.upstream_subscription_url or "").strip()
-        if not upstream_url:
-            details = cx.show_client(str(sample.connectix_client_id))
-            upstream_url = str((details or {}).get("subscription_link") or "").strip()
-            if upstream_url:
-                changed = ["upstream_subscription_url"]
-                sample.upstream_subscription_url = upstream_url
-                if not sample.connectix_username and details and details.get("username"):
-                    sample.connectix_username = str(details["username"])[:150]
-                    changed.append("connectix_username")
-                sample.save(using="control", update_fields=changed)
 
         if not upstream_url or not sub_proxy.is_safe_upstream_url(upstream_url):
             return Response(
@@ -1663,7 +1689,7 @@ class SubscriptionNodeScan(APIView):
             )
 
         brand = sub_proxy.effective_brand_for_reseller(tenant)
-        strip_terms = sub_proxy.build_strip_terms(sample.connectix_username)
+        strip_terms = sub_proxy.build_strip_terms(sample_username)
         summary = sub_filter.inspect_subscription_payload(
             upstream_resp.content,
             probe_health=bool(data.get("probe_health", True)),
