@@ -254,8 +254,8 @@ install_docker_repository() {
   docker_arch="$(dpkg --print-architecture)"
   codename="${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}"
   [[ -n "$codename" ]] || die "Could not determine Ubuntu/Debian codename."
-  apt-get update
-  apt-get install -y ca-certificates curl gpg iproute2 python3
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y ca-certificates curl gpg iproute2 python3
   install -m 0755 -d /etc/apt/keyrings
   if [[ ! -s /etc/apt/keyrings/docker.asc ]]; then
     curl --proto '=https' --tlsv1.2 -fsSL "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/docker.asc
@@ -271,18 +271,18 @@ Architectures: $docker_arch
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
   fi
-  apt-get update
-  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   systemctl enable --now docker
 }
 
 if ! command -v curl >/dev/null || ! command -v ss >/dev/null; then
-  apt-get update
-  apt-get install -y ca-certificates curl iproute2
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y ca-certificates curl iproute2
 fi
 if ! command -v python3 >/dev/null; then
-  apt-get update
-  apt-get install -y python3
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y python3
 fi
 
 step 2 'DNS & Public IP Verification'
@@ -311,7 +311,11 @@ while true; do
   prompt "  ${C_WHITE}Choice [1-3]${C_RESET}: " dns_override
   case "${dns_override:-1}" in
     1) continue ;;
-    2) warn "Continuing with operator-confirmed DNS override."; break ;;
+    2)
+      warn "Continuing with operator-confirmed DNS override."
+      info "Note: Automatic HTTPS requires TCP ports 80 & 443 to reach this VPS."
+      break
+      ;;
     *) die "Stopped until DNS is configured." ;;
   esac
 done
@@ -520,13 +524,19 @@ step 8 'HTTPS Certificate & Live Readiness Verification'
 https_ready=false
 while true; do
   info "Waiting for Caddy to issue TLS certificate for https://$domain ..."
-  for attempt in $(seq 1 24); do
+  for attempt in $(seq 1 18); do
     if ready_check >/dev/null 2>&1; then
       https_ready=true
       break
     fi
+    if (( attempt >= 4 )); then
+      if compose logs --tail=20 web 2>&1 | grep -qE 'authorization failed|acme:error:|Timeout during connect'; then
+        warn "Caddy reported an ACME validation error; stopping early to show the exact cause."
+        break
+      fi
+    fi
     if (( attempt % 6 == 0 )); then
-      info "Still waiting for HTTPS certificate (attempt $attempt/24)..."
+      info "Still waiting for HTTPS certificate (attempt $attempt/18)..."
     fi
     sleep 5
   done
@@ -534,15 +544,45 @@ while true; do
     ok "HTTPS certificate and /health/ready verified."
     break
   fi
-  warn "https://$domain/health/ready is not reachable yet. Recent Caddy logs:"
-  compose logs --tail=30 web >&2 || true
-  printf '\n    %s1%s) Wait another 2 minutes for TLS certificate\n' "$C_LBLUE" "$C_RESET"
-  printf '    %s2%s) Finish setup now (verify later via: sudo nexora-reseller status)\n' "$C_LBLUE" "$C_RESET"
-  prompt "  ${C_WHITE}Choice [1-2]${C_RESET}: " tls_choice
-  case "${tls_choice:-1}" in
-    1) continue ;;
+  warn "https://$domain/health/ready is not reachable yet."
+  if [[ -f "$project_root/scripts/diagnose-https.py" ]]; then
+    compose logs --tail=40 web 2>&1 | python3 "$project_root/scripts/diagnose-https.py" "$domain" --caddy-logs-stdin || true
+  else
+    compose logs --tail=20 web >&2 || true
+  fi
+  printf '\n    %s1%s) Restart Caddy & retry HTTPS check now (after fixing DNS / firewall)\n' "$C_LBLUE" "$C_RESET"
+  printf '    %s2%s) Change panel domain right now\n' "$C_LBLUE" "$C_RESET"
+  printf '    %s3%s) Finish setup now (panel is installed — fix DNS later & run: sudo nexora-reseller ssl)\n' "$C_LBLUE" "$C_RESET"
+  prompt "  ${C_WHITE}Choice [1-3]${C_RESET}: " tls_choice
+  case "${tls_choice:-3}" in
+    1)
+      info "Restarting Caddy to clear ACME retry backoff..."
+      compose restart web >/dev/null 2>&1 || true
+      continue
+      ;;
+    2)
+      new_domain=""
+      while true; do
+        prompt "  ${C_WHITE}New panel domain${C_RESET} ${C_DIM}(e.g. panel.yourdomain.com)${C_RESET}: " new_domain
+        new_domain="$(printf '%s' "$new_domain" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]' | sed 's|^https\?://||; s|/.*||; s|:.*||')"
+        if [[ ${#new_domain} -le 253 && "$new_domain" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] \
+           && [[ "$new_domain" != *.example && "$new_domain" != *.invalid && "$new_domain" != *.test && "$new_domain" != *.localhost ]]; then
+          break
+        fi
+        bad "Enter a valid public domain name (without https://, path, or port)."
+      done
+      if /usr/local/bin/nexora-reseller --project-dir "$project_root" domain "$new_domain"; then
+        domain="$new_domain"
+        https_ready=true
+        ok "Domain switched to $domain and HTTPS verified."
+        break
+      else
+        domain="$new_domain"
+        continue
+      fi
+      ;;
     *)
-      warn "Finishing without live HTTPS confirmation. Check firewall ports 80/443 and run: sudo nexora-reseller status"
+      warn "Finishing setup. Panel, database, and admin account are ready; once DNS/firewall is fixed run: sudo nexora-reseller ssl"
       break
       ;;
   esac
@@ -562,7 +602,7 @@ printf '  %sCompose Name :%s %s\n' "$C_GRAY" "$C_RESET" "$compose_project_name"
 if [[ "$https_ready" == true ]]; then
   printf '  %sHTTPS / TLS  :%s %sVerified (live)%s\n' "$C_GRAY" "$C_RESET" "$C_GREEN" "$C_RESET"
 else
-  printf '  %sHTTPS / TLS  :%s %sPending — run: sudo nexora-reseller status%s\n' "$C_GRAY" "$C_RESET" "$C_YELLOW" "$C_RESET"
+  printf '  %sHTTPS / TLS  :%s %sPending — fix DNS/firewall then run: sudo nexora-reseller ssl%s\n' "$C_GRAY" "$C_RESET" "$C_YELLOW" "$C_RESET"
 fi
 if [[ "$api_verified" == true ]]; then
   printf '  %sUpstream API :%s %sVerified (read-only)%s\n' "$C_GRAY" "$C_RESET" "$C_GREEN" "$C_RESET"
@@ -574,6 +614,8 @@ printf '  %sManagement Menu (quick access to everything):%s\n' "$C_BOLD$C_WHITE"
 printf '    %ssudo nexora-reseller%s\n\n' "$C_CYAN" "$C_RESET"
 printf '  %sDirect Commands:%s\n' "$C_WHITE" "$C_RESET"
 printf '    sudo nexora-reseller status    %s# Container & HTTPS health%s\n' "$C_DIM" "$C_RESET"
+printf '    sudo nexora-reseller ssl       %s# Diagnose DNS/firewall & retry HTTPS%s\n' "$C_DIM" "$C_RESET"
+printf '    sudo nexora-reseller domain    %s# Change panel domain safely%s\n' "$C_DIM" "$C_RESET"
 printf '    sudo nexora-reseller logs      %s# View app/web/db logs%s\n' "$C_DIM" "$C_RESET"
 printf '    sudo nexora-reseller backup    %s# Validated DB backup%s\n' "$C_DIM" "$C_RESET"
 printf '    sudo nexora-reseller token     %s# Rotate upstream API token%s\n' "$C_DIM" "$C_RESET"

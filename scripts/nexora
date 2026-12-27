@@ -46,7 +46,9 @@ Nexora Reseller Platform — Server Management CLI
   nexora-reseller [--project-dir DIR] restore <file> [--confirm-restore] Restore a verified backup (auto-saves current DB first)
   nexora-reseller [--project-dir DIR] update [--force]                   Upgrade to the latest GitHub release (SHA-256 + backup)
   nexora-reseller [--project-dir DIR] token                              Rotate upstream API token or base URL securely
+  nexora-reseller [--project-dir DIR] domain <new-domain>                Change the panel domain in .env and re-issue HTTPS
   nexora-reseller [--project-dir DIR] sub-domain <domain|off>            Configure or disable a dedicated white-label subscription domain
+  nexora-reseller [--project-dir DIR] ssl                                Diagnose DNS/firewall/ACME errors and retry HTTPS issuance
   nexora-reseller [--project-dir DIR] doctor                             Run a sanitized health report (excludes all secrets)
   nexora-reseller [--project-dir DIR] check                              Alias for doctor (safe to share with support)
 EOF
@@ -93,8 +95,11 @@ done
 
 [[ -n "$command_name" ]] || fail "No command specified." 2
 case "$command_name" in
-  menu|url|version|status|restart|backup|token|doctor|check)
+  menu|url|version|status|restart|backup|token|ssl|doctor|check)
     (($# == 0)) || fail "Command '$command_name' takes no arguments." 2
+    ;;
+  domain)
+    (($# == 1)) || fail "Usage: nexora-reseller domain <new-domain>" 2
     ;;
   logs)
     (($# <= 1)) || fail "Usage: nexora-reseller logs [app|web|db]" 2
@@ -214,8 +219,10 @@ case "$command_name" in
       printf '    %s8%s)  %sAPI Token%s  %s— Rotate upstream Connectix token or base URL%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s9%s)  %sDoctor%s     %s— Sanitized diagnostics report (no secrets)%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s10%s) %sSub Domain%s %s— Configure or disable white-label subscription domain%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s11%s) %sSSL Doctor%s %s— Diagnose DNS/firewall & retry HTTPS certificate%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s12%s) %sDomain%s     %s— Change panel public domain safely%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s0%s)  %sExit%s\n\n' "$C_GRAY" "$C_RESET" "$C_GRAY" "$C_RESET"
-      read -r -p "  Select option [0-10]: " choice || break
+      read -r -p "  Select option [0-12]: " choice || break
       printf '\n'
       case "$choice" in
         1) "$0" --project-dir "$project_root" status || true ;;
@@ -250,8 +257,17 @@ case "$command_name" in
             "$0" --project-dir "$project_root" sub-domain "$new_sub_input" || true
           fi
           ;;
+        11) "$0" --project-dir "$project_root" ssl || true ;;
+        12)
+          printf '  Current panel domain: %s\n' "${domain:-unset}"
+          read -r -p "  New panel domain (empty to cancel): " new_dom_input || true
+          if [[ -n "${new_dom_input:-}" ]]; then
+            "$0" --project-dir "$project_root" domain "$new_dom_input" || true
+            domain="$(read_setting NEXORA_DOMAIN)"
+          fi
+          ;;
         0|q|Q) break ;;
-        *) printf '  Invalid choice. Enter a number between 0 and 10.\n' ;;
+        *) printf '  Invalid choice. Enter a number between 0 and 12.\n' ;;
       esac
     done
     ;;
@@ -271,7 +287,7 @@ case "$command_name" in
     if ready_check; then
       printf '  %s✓%s App, database, and HTTPS are ready: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
     else
-      printf '  %s✗%s HTTPS readiness check failed; inspect: nexora-reseller doctor & logs\n' "$C_RED" "$C_RESET" >&2
+      printf '  %s✗%s HTTPS readiness check failed; run: sudo nexora-reseller ssl\n' "$C_RED" "$C_RESET" >&2
       exit 1
     fi
     ;;
@@ -292,6 +308,107 @@ case "$command_name" in
   token)
     (($# == 0)) || fail "Command 'token' takes no arguments." 2
     exec bash "$project_root/scripts/configure-api-token.sh"
+    ;;
+  ssl)
+    (($# == 0)) || fail "Command 'ssl' takes no arguments." 2
+    [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail "Invalid NEXORA_DOMAIN in .env."
+    if ready_check 2>/dev/null; then
+      printf '  %s✓%s HTTPS certificate and panel readiness are live: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
+      exit 0
+    fi
+    diag_rc=0
+    if [[ -f "$project_root/scripts/diagnose-https.py" ]]; then
+      diag_flags=("--caddy-logs-stdin")
+      if [[ "${NEXORA_SKIP_NETWORK_DIAG:-}" == "1" ]]; then
+        diag_flags+=("--no-network")
+      fi
+      compose logs --tail=40 web 2>&1 | python3 "$project_root/scripts/diagnose-https.py" "$domain" "${diag_flags[@]}" || diag_rc=$?
+    else
+      printf '  HTTPS check failed for https://%s/health/ready. Inspect: nexora-reseller logs web\n' "$domain" >&2
+      diag_rc=1
+    fi
+    if [[ "$diag_rc" -eq 0 ]]; then
+      printf '  DNS matches this server. Restarting Caddy to request certificate immediately...\n'
+      compose restart web >/dev/null 2>&1 || true
+      if wait_ready_check; then
+        printf '  %s✓%s HTTPS certificate issued and verified: https://%s/health/ready\n' "$C_GREEN" "$C_RESET" "$domain"
+        exit 0
+      fi
+      printf '  %s✗%s Certificate still pending; verify ports 80/443 are open in your firewall and re-run: sudo nexora-reseller ssl\n' "$C_RED" "$C_RESET" >&2
+      exit 1
+    fi
+    exit 1
+    ;;
+  domain)
+    (($# == 1)) || fail "Usage: nexora-reseller domain <new-domain>" 2
+    new_dom="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]' | sed 's|^https\?://||; s|/.*||; s|:.*||')"
+    if (( ${#new_dom} > 253 )) || [[ ! "$new_dom" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] \
+       || [[ "$new_dom" == *.example || "$new_dom" == *.invalid || "$new_dom" == *.test || "$new_dom" == *.localhost ]]; then
+      fail "Invalid panel domain: '$1'. Pass a public DNS name (without https:// or path)." 2
+    fi
+    existing_sub="$(read_setting NEXORA_SUB_DOMAIN)"
+    if [[ -n "$existing_sub" && "$existing_sub" != "$new_dom" ]]; then
+      new_sites="$new_dom, $existing_sub"
+    else
+      new_sites="$new_dom"
+    fi
+    python3 - "$project_root/.env" "$new_dom" "$new_sites" <<'PY'
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+env_path = Path(sys.argv[1])
+new_dom = sys.argv[2]
+new_sites = sys.argv[3]
+lines = env_path.read_text(encoding="utf-8").splitlines()
+output = []
+found_dom = False
+found_sites = False
+for line in lines:
+    key, sep, _ = line.partition("=")
+    if sep and key == "NEXORA_DOMAIN":
+        output.append(f"NEXORA_DOMAIN={new_dom}")
+        found_dom = True
+    elif sep and key == "NEXORA_CADDY_SITES":
+        output.append(f"NEXORA_CADDY_SITES={new_sites}")
+        found_sites = True
+    else:
+        output.append(line)
+if not found_dom:
+    output.append(f"NEXORA_DOMAIN={new_dom}")
+if not found_sites:
+    output.append(f"NEXORA_CADDY_SITES={new_sites}")
+fd, tmp_name = tempfile.mkstemp(prefix=".env.", dir=str(env_path.parent))
+tmp_path = Path(tmp_name)
+try:
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+        stream.write("\n".join(output) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR)
+    os.replace(tmp_path, env_path)
+    os.chmod(env_path, stat.S_IRUSR | stat.S_IWUSR)
+finally:
+    try:
+        tmp_path.unlink()
+    except FileNotFoundError:
+        pass
+PY
+    domain="$new_dom"
+    printf '  Recreating app and web containers for https://%s/ ...\n' "$domain"
+    compose up -d --force-recreate app web
+    if wait_ready_check; then
+      printf '  %s✓%s Panel domain updated and HTTPS verified: https://%s/\n' "$C_GREEN" "$C_RESET" "$domain"
+    else
+      if [[ -f "$project_root/scripts/diagnose-https.py" && "${NEXORA_SKIP_NETWORK_DIAG:-}" != "1" ]]; then
+        compose logs --tail=40 web 2>&1 | python3 "$project_root/scripts/diagnose-https.py" "$domain" --caddy-logs-stdin || true
+      fi
+      fail "Updated .env domain to $domain, but HTTPS is not ready yet; run: sudo nexora-reseller ssl"
+    fi
     ;;
   sub-domain)
     (($# == 1)) || fail "Usage: nexora-reseller sub-domain <domain|off>" 2
@@ -489,7 +606,7 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
       https_ok=true
       printf '  HTTPS readiness: OK (https://%s/health/ready)\n' "$domain"
     else
-      printf '  HTTPS readiness: FAILED\n'
+      printf '  HTTPS readiness: FAILED (run: sudo nexora-reseller ssl)\n'
     fi
     printf '\nThis report excludes tokens, passwords, .env contents, and raw logs.\n'
     [[ "$compose_ok" == true && "$https_ok" == true ]]
