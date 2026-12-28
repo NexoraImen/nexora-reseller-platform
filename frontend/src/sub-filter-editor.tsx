@@ -15,6 +15,8 @@ import {
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
+  Tag,
 } from "lucide-react";
 import {
   api,
@@ -38,7 +40,55 @@ export const DEFAULT_SUBSCRIPTION_FILTER: SubscriptionFilterConfig = {
   only_healthy: false,
   max_nodes: 0,
   lock_resellers: false,
+  remark_template: "",
+  country_names: {},
 };
+
+const COUNTRY_EN_FALLBACK: Record<string, string> = {
+  DE: "Germany",
+  IT: "Italy",
+  NL: "Netherlands",
+  FI: "Finland",
+  TR: "Turkey",
+  FR: "France",
+  SE: "Sweden",
+  CH: "Switzerland",
+  AT: "Austria",
+  GB: "UK",
+  US: "USA",
+  CA: "Canada",
+  PL: "Poland",
+  ES: "Spain",
+  AE: "UAE",
+  SG: "Singapore",
+  JP: "Japan",
+  RU: "Russia",
+  RO: "Romania",
+  BG: "Bulgaria",
+  CZ: "Czechia",
+  IE: "Ireland",
+  NO: "Norway",
+  UA: "Ukraine",
+  HK: "HongKong",
+  OTHER: "Global",
+};
+
+const NAMING_TOKENS: { token: string; label: string }[] = [
+  { token: "{code}", label: "کد کشور (DE)" },
+  { token: "{flag}", label: "پرچم (🇩🇪)" },
+  { token: "{country}", label: "نام فارسی (آلمان)" },
+  { token: "{country_en}", label: "نام انگلیسی (Germany)" },
+  { token: "{brand}", label: "نام برند" },
+  { token: "{num}", label: "شماره در کشور (1,2)" },
+  { token: "{proto}", label: "پروتکل (VLESS)" },
+];
+
+const NAMING_PRESETS: { label: string; template: string }[] = [
+  { label: "DE-Vpn-Brand1", template: "{code}-Vpn-{brand}{num}" },
+  { label: "🇩🇪 DE-Brand-1", template: "{flag} {code}-{brand}-{num}" },
+  { label: "🇩🇪 آلمان | Brand 1", template: "{flag} {country} | {brand} {num}" },
+  { label: "پیش‌فرض (نام اصلی)", template: "" },
+];
 
 const FALLBACK_CATALOG: CountryCatalogItem[] = [
   { code: "DE", name_fa: "آلمان", flag: "🇩🇪" },
@@ -100,7 +150,64 @@ export function normalizeFilterState(
       ? Math.max(0, Math.min(50, Math.trunc(Number(raw.max_nodes))))
       : 0,
     lock_resellers: Boolean(raw.lock_resellers),
+    remark_template: typeof raw.remark_template === "string" ? raw.remark_template : "",
+    country_names:
+      raw.country_names && typeof raw.country_names === "object"
+        ? { ...raw.country_names }
+        : {},
   };
+}
+
+function formatPreviewNodeName(
+  node: Pick<ScannedNodeItem, "clean_remark" | "country" | "country_fa" | "flag" | "protocol">,
+  cfg: SubscriptionFilterConfig,
+  brand: string,
+  countryNum: number,
+  globalIndex: number,
+  countryTotal: number,
+  catalogByCode: Map<string, CountryCatalogItem>,
+): string {
+  const code = (node.country || "OTHER").toUpperCase();
+  const countryNames = cfg.country_names ?? {};
+  const pattern = (countryNames[code] || cfg.remark_template || "").trim();
+  if (!pattern) return node.clean_remark;
+
+  const entry = catalogByCode.get(code);
+  const cleanBrand = brand.trim() || "Bestvip";
+  const protoUpper = (node.protocol || "vless").toUpperCase();
+  const protoShort = protoUpper === "HYSTERIA2" ? "HY2" : protoUpper;
+
+  const tokens: Record<string, string> = {
+    "{flag}": node.flag || entry?.flag || "🌐",
+    "{code}": code === "OTHER" ? "GL" : code,
+    "{country}": node.country_fa || entry?.name_fa || "سایر",
+    "{country_en}": entry?.name_en || COUNTRY_EN_FALLBACK[code] || "Global",
+    "{brand}": cleanBrand,
+    "{proto}": protoShort,
+    "{num}": String(countryNum),
+    "{index}": String(globalIndex),
+    "{orig}": node.clean_remark,
+  };
+
+  const hasExplicitNum = pattern.includes("{num}") || pattern.includes("{index}");
+  let rendered = pattern;
+  for (const [token, val] of Object.entries(tokens)) {
+    if (rendered.includes(token)) {
+      rendered = rendered.split(token).join(val);
+    }
+  }
+  rendered = rendered.replace(/\s+/g, " ").trim();
+  if (!rendered) return node.clean_remark;
+
+  if (!hasExplicitNum && countryTotal > 1) {
+    const lastChar = rendered[rendered.length - 1];
+    if (/[A-Za-z]/.test(lastChar) && !rendered.includes(" ")) {
+      rendered = `${rendered}${countryNum}`;
+    } else {
+      rendered = `${rendered} ${countryNum}`;
+    }
+  }
+  return rendered.slice(0, 96);
 }
 
 function parseKeywordsInput(text: string): string[] {
@@ -181,6 +288,7 @@ export function SubscriptionFilterEditor({
   effectiveSource,
   countryCatalog,
   supportedProtocols,
+  brandLabel = "Bestvip",
   compact = false,
 }: {
   value: SubscriptionFilterConfig;
@@ -191,12 +299,16 @@ export function SubscriptionFilterEditor({
   effectiveSource?: "global_locked" | "reseller" | "global_default" | "none";
   countryCatalog?: CountryCatalogItem[];
   supportedProtocols?: string[];
+  brandLabel?: string;
   compact?: boolean;
 }) {
   const [scan, setScan] = useState<ScannedNodesPayload | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState("");
   const [showAllCountries, setShowAllCountries] = useState(false);
+  const [showPerCountryNames, setShowPerCountryNames] = useState(
+    () => Object.keys(value.country_names ?? {}).length > 0,
+  );
   const [showAdvanced, setShowAdvanced] = useState(
     () =>
       value.protocols.length > 0 ||
@@ -267,8 +379,91 @@ export function SubscriptionFilterEditor({
   const preview = useMemo(() => {
     if (!scan?.has_sample) return null;
     const activeCfg = lockedForUser && globalFilter ? globalFilter : value;
-    return simulateFilter(scan.nodes, activeCfg);
-  }, [scan, lockedForUser, globalFilter, value]);
+    const result = simulateFilter(scan.nodes, activeCfg);
+    const totals = new Map<string, number>();
+    for (const n of result.delivered) {
+      const code = n.country.toUpperCase();
+      totals.set(code, (totals.get(code) ?? 0) + 1);
+    }
+    const seen = new Map<string, number>();
+    const named = result.delivered.map((n, idx) => {
+      const code = n.country.toUpperCase();
+      const num = (seen.get(code) ?? 0) + 1;
+      seen.set(code, num);
+      return {
+        ...n,
+        rendered_remark: formatPreviewNodeName(
+          n,
+          activeCfg,
+          brandLabel,
+          num,
+          idx + 1,
+          totals.get(code) ?? 1,
+          catalogByCode,
+        ),
+      };
+    });
+    return { delivered: named, failSafe: result.failSafe };
+  }, [scan, lockedForUser, globalFilter, value, brandLabel, catalogByCode]);
+
+  const sampleNamingPreviews = useMemo(() => {
+    const activeCfg = lockedForUser && globalFilter ? globalFilter : value;
+    const sampleNodes: Pick<
+      ScannedNodeItem,
+      "clean_remark" | "country" | "country_fa" | "flag" | "protocol"
+    >[] = [
+      {
+        clean_remark: `${brandLabel} | 🇩🇪 آلمان 1`,
+        country: "DE",
+        country_fa: "آلمان",
+        flag: "🇩🇪",
+        protocol: "vless",
+      },
+      {
+        clean_remark: `${brandLabel} | 🇩🇪 آلمان 2`,
+        country: "DE",
+        country_fa: "آلمان",
+        flag: "🇩🇪",
+        protocol: "vless",
+      },
+      {
+        clean_remark: `${brandLabel} | 🇮🇹 ایتالیا 1`,
+        country: "IT",
+        country_fa: "ایتالیا",
+        flag: "🇮🇹",
+        protocol: "vless",
+      },
+    ];
+    const totals = new Map<string, number>([
+      ["DE", 2],
+      ["IT", 1],
+    ]);
+    const seen = new Map<string, number>();
+    return sampleNodes.map((n, idx) => {
+      const num = (seen.get(n.country) ?? 0) + 1;
+      seen.set(n.country, num);
+      return formatPreviewNodeName(
+        n,
+        activeCfg,
+        brandLabel,
+        num,
+        idx + 1,
+        totals.get(n.country) ?? 1,
+        catalogByCode,
+      );
+    });
+  }, [lockedForUser, globalFilter, value, brandLabel, catalogByCode]);
+
+  function updateCountryName(code: string, nameVal: string) {
+    if (lockedForUser) return;
+    const next = { ...(value.country_names ?? {}) };
+    if (nameVal.trim()) {
+      next[code] = nameVal;
+    } else {
+      delete next[code];
+    }
+    update({ country_names: next });
+  }
 
   async function runScan(forceRefresh: boolean) {
     if (scanning) return;
@@ -449,7 +644,12 @@ export function SubscriptionFilterEditor({
                 enabled: checked ? true : value.enabled,
               })
             }
-            disabled={!value.enabled && !value.lock_resellers}
+            disabled={
+              !value.enabled &&
+              !value.lock_resellers &&
+              !(value.remark_template ?? "").trim() &&
+              Object.keys(value.country_names ?? {}).length === 0
+            }
             label="قفل‌کردن برای نمایندگان"
           />
         </div>
@@ -541,7 +741,7 @@ export function SubscriptionFilterEditor({
                       <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground">
                         <span className="shrink-0">{node.flag}</span>
                         <bdi dir="ltr" className="truncate font-mono text-[11px]">
-                          {node.clean_remark}
+                          {node.rendered_remark}
                         </bdi>
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
@@ -577,7 +777,13 @@ export function SubscriptionFilterEditor({
       {/* Filter Controls (disabled visually when locked or off) */}
       <div
         className={`grid min-w-0 gap-3 transition-opacity ${
-          lockedForUser ? "pointer-events-none opacity-60" : !value.enabled ? "opacity-75" : ""
+          lockedForUser
+            ? "pointer-events-none opacity-60"
+            : !value.enabled &&
+                !(value.remark_template ?? "").trim() &&
+                Object.keys(value.country_names ?? {}).length === 0
+              ? "opacity-80"
+              : ""
         }`}
       >
         {/* Quick Presets */}
@@ -779,6 +985,146 @@ export function SubscriptionFilterEditor({
             disabled={lockedForUser}
             label="حذف خودکار سرورهای قطع"
           />
+        </div>
+
+        {/* Custom Config Naming Studio (always usable even without country filtering) */}
+        <div className="grid min-w-0 gap-2.5 rounded-control border border-border bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <strong className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                <Tag size={14} className="text-accent-ink" aria-hidden="true" />
+                الگوی نام‌گذاری اختصاصی کانفیگ‌ها در V2Ray
+              </strong>
+              <p className="m-0 mt-0.5 text-[11.5px] leading-5 text-muted">
+                نام هر سرور در اپلیکیشن مشتری را دلخواه تعریف کنید (مثلاً{" "}
+                <bdi dir="ltr" className="font-mono text-foreground">
+                  DE-Vpn-{brandLabel.trim() || "Bestvip"}1
+                </bdi>
+                ). حتی بدون فیلتر کشورها هم اعمال می‌شود.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-muted">الگوهای آماده:</span>
+            {NAMING_PRESETS.map((preset) => {
+              const active = (value.remark_template ?? "") === preset.template;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={lockedForUser}
+                  onClick={() => update({ remark_template: preset.template })}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    active
+                      ? "border-accent bg-accent-soft text-accent-ink"
+                      : "border-border bg-surface-tertiary text-muted hover:text-foreground"
+                  }`}
+                >
+                  <bdi dir="ltr">{preset.label}</bdi>
+                </button>
+              );
+            })}
+          </div>
+
+          <Field
+            label="الگوی سراسری نام کانفیگ (خالی = نام اصلی تمیزشده)"
+            hint="متغیرهای زیر را با یک کلیک اضافه کنید:"
+          >
+            <input
+              dir="ltr"
+              maxLength={80}
+              disabled={lockedForUser}
+              value={value.remark_template ?? ""}
+              onChange={(e) => update({ remark_template: e.target.value })}
+              placeholder="{code}-Vpn-{brand}{num}"
+              className="font-mono text-xs"
+            />
+          </Field>
+
+          <div className="flex flex-wrap gap-1.5">
+            {NAMING_TOKENS.map((item) => (
+              <button
+                key={item.token}
+                type="button"
+                disabled={lockedForUser}
+                onClick={() =>
+                  update({
+                    remark_template: `${value.remark_template ?? ""}${item.token}`.slice(0, 80),
+                  })
+                }
+                className="rounded border border-border bg-surface-tertiary px-2 py-0.5 text-[11px] text-foreground hover:border-accent"
+              >
+                <bdi dir="ltr" className="font-mono font-semibold text-accent-ink">
+                  {item.token}
+                </bdi>{" "}
+                <span className="text-muted">{item.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="rounded-control border border-border bg-surface-tertiary px-3 py-2">
+            <span className="mb-1 flex items-center gap-1 text-[11px] font-medium text-muted">
+              <Sparkles size={12} className="text-accent-ink" aria-hidden="true" />
+              پیش‌نمایش زندهٔ نام کانفیگ‌ها در اپلیکیشن مشتری:
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {sampleNamingPreviews.map((sample, idx) => (
+                <span
+                  key={`${sample}-${idx}`}
+                  dir="ltr"
+                  className="rounded border border-border bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-foreground"
+                >
+                  {sample}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {/* Per-country custom names collapsible */}
+          <div className="rounded-control border border-border bg-surface-tertiary/60">
+            <button
+              type="button"
+              className="flex w-full items-center justify-between gap-2 bg-transparent px-3 py-2 text-xs font-semibold text-foreground"
+              onClick={() => setShowPerCountryNames((v) => !v)}
+            >
+              <span>
+                نام‌گذاری اختصاصی برای هر کشور جداگانه{" "}
+                {Object.keys(value.country_names ?? {}).length > 0 && (
+                  <span className="text-accent-ink tabular-nums">
+                    ({digits(Object.keys(value.country_names ?? {}).length)} کشور تنظیم‌شده)
+                  </span>
+                )}
+              </span>
+              {showPerCountryNames ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            {showPerCountryNames && (
+              <div className="grid gap-2 border-t border-border p-2.5 sm:grid-cols-2">
+                {visibleCountries.slice(0, 12).map((country) => (
+                  <label
+                    key={country.code}
+                    className="grid gap-1 text-[11.5px] font-medium text-foreground"
+                  >
+                    <span className="flex items-center justify-between">
+                      <span>
+                        {country.flag} {country.name_fa}
+                      </span>
+                      <span className="font-mono text-[10.5px] text-muted">{country.code}</span>
+                    </span>
+                    <input
+                      dir="ltr"
+                      maxLength={64}
+                      disabled={lockedForUser}
+                      value={(value.country_names ?? {})[country.code] ?? ""}
+                      onChange={(e) => updateCountryName(country.code, e.target.value)}
+                      placeholder={`${country.code}-Vpn-${brandLabel.trim() || "Bestvip"}{num}`}
+                      className="font-mono text-xs"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Advanced Collapsible (Protocols, Max Nodes, Keywords) */}
