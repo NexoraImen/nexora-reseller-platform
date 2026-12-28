@@ -1492,7 +1492,9 @@ def _branding_payload(tenant: Reseller) -> dict[str, object]:
         "subscription_filter": tenant_filter,
         "global_subscription_filter": global_filter,
         "effective_subscription_filter": effective_filter,
-        "global_filter_locked": bool(global_filter["enabled"] and global_filter["lock_resellers"]),
+        "global_filter_locked": bool(
+            sub_filter.is_policy_configured(global_filter) and global_filter["lock_resellers"]
+        ),
         "effective_filter_source": effective_source,
         "country_catalog": sub_filter.country_catalog_payload(),
         "supported_protocols": list(sub_filter.SUPPORTED_PROTOCOLS),
@@ -1533,7 +1535,7 @@ class SubscriptionBranding(APIView):
         if "subscription_filter" in data:
             if not request.user.is_superuser:
                 global_filter = sub_proxy._lookup_global_subscription_filter()
-                if global_filter["enabled"] and global_filter["lock_resellers"]:
+                if sub_filter.is_policy_configured(global_filter) and global_filter["lock_resellers"]:
                     raise ValidationError(
                         {
                             "subscription_filter": (

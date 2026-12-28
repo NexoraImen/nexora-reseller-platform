@@ -133,6 +133,10 @@ class SubscriptionFilterInput(StrictSerializer):
     only_healthy = serializers.BooleanField(required=False, default=False)
     max_nodes = serializers.IntegerField(min_value=0, max_value=50, required=False, default=0)
     lock_resellers = serializers.BooleanField(required=False, default=False)
+    remark_template = serializers.CharField(required=False, allow_blank=True, max_length=80, default="")
+    country_names = serializers.DictField(
+        child=serializers.CharField(max_length=64, allow_blank=True), required=False, default=dict
+    )
 
 
 class SubscriptionBrandingInput(StrictSerializer):

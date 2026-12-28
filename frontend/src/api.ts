@@ -95,10 +95,13 @@ export type SubscriptionFilterConfig = {
   only_healthy: boolean;
   max_nodes: number;
   lock_resellers?: boolean;
+  remark_template?: string;
+  country_names?: Record<string, string>;
 };
 export type CountryCatalogItem = {
   code: string;
   name_fa: string;
+  name_en?: string;
   flag: string;
 };
 export type ScannedCountryStat = {

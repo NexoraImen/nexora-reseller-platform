@@ -436,3 +436,132 @@ class SubscriptionFilterUnitTests(SimpleTestCase):
         self.assertNotIn("connectix.vip", out)
         self.assertNotIn("t.me/connectix", out)
         self.assertIn("Atlas", unquote(out))
+
+    def test_custom_remark_template_and_per_country_names_across_all_formats(self):
+        # 1. Pattern "{code}-Vpn-{brand}{num}" -> DE-Vpn-Bestvip1, DE-Vpn-Bestvip2, IT-Vpn-Bestvip1
+        cfg_template = sub_filter.normalize_subscription_filter(
+            {
+                "enabled": False,  # works even without country filtering!
+                "remark_template": "{code}-Vpn-{brand}{num}",
+            }
+        )
+        # Plaintext URI list
+        uri_lines = [
+            "vless://11111111-1111-1111-1111-111111111111@de1.edge.example:443#🇩🇪%20آلمان%201",
+            "vless://22222222-2222-2222-2222-222222222222@de2.edge.example:443#🇩🇪%20آلمان%202",
+            "trojan://pass@it1.edge.example:443#🇮🇹%20ایتالیا%201",
+        ]
+        raw_plain = "\n".join(uri_lines).encode("utf-8")
+        out_plain = sub_proxy.rewrite_subscription_body(
+            raw_plain, brand="Bestvip", strip_terms=["nexora"], filter_config=cfg_template
+        ).decode("utf-8")
+        remarks_plain = [unquote(line.split("#", 1)[1]) for line in out_plain.splitlines() if "#" in line]
+        self.assertEqual(remarks_plain, ["DE-Vpn-Bestvip1", "DE-Vpn-Bestvip2", "IT-Vpn-Bestvip1"])
+
+        # Base64 URI list
+        raw_b64 = base64.b64encode(raw_plain)
+        out_b64 = base64.b64decode(
+            sub_proxy.rewrite_subscription_body(
+                raw_b64, brand="Bestvip", strip_terms=["nexora"], filter_config=cfg_template
+            )
+        ).decode("utf-8")
+        remarks_b64 = [unquote(line.split("#", 1)[1]) for line in out_b64.splitlines() if "#" in line]
+        self.assertEqual(remarks_b64, ["DE-Vpn-Bestvip1", "DE-Vpn-Bestvip2", "IT-Vpn-Bestvip1"])
+
+        # Xray JSON Array with per-country override (DE without explicit {num} auto-numbers, IT custom)
+        cfg_per_country = sub_filter.normalize_subscription_filter(
+            {
+                "enabled": True,
+                "mode": "allow",
+                "countries": ["DE", "IT"],
+                "country_order": ["DE", "IT"],
+                "remark_template": "{flag} {code}-{brand}-{num}",
+                "country_names": {
+                    "DE": "DE-Vpn-Bestvip",
+                    "IT": "🇮🇹 ایتالیا VIP {num}",
+                },
+            }
+        )
+        xray_items = [
+            {
+                "remarks": "🇩🇪 کانکشن 1 | آلمان",
+                "outbounds": [
+                    {
+                        "tag": "proxy",
+                        "protocol": "vless",
+                        "settings": {"vnext": [{"address": "de1.edge.example", "port": 443}]},
+                    }
+                ],
+            },
+            {
+                "remarks": "🇩🇪 کانکشن 2 | آلمان",
+                "outbounds": [
+                    {
+                        "tag": "proxy",
+                        "protocol": "vless",
+                        "settings": {"vnext": [{"address": "de2.edge.example", "port": 443}]},
+                    }
+                ],
+            },
+            {
+                "remarks": "🇮🇹 میلان",
+                "outbounds": [
+                    {
+                        "tag": "proxy",
+                        "protocol": "trojan",
+                        "settings": {"servers": [{"address": "it1.edge.example", "port": 443}]},
+                    }
+                ],
+            },
+            {
+                "remarks": "🇹🇷 استانبول",
+                "outbounds": [
+                    {
+                        "tag": "proxy",
+                        "protocol": "vless",
+                        "settings": {"vnext": [{"address": "tr1.edge.example", "port": 443}]},
+                    }
+                ],
+            },
+        ]
+        out_xray = json.loads(
+            sub_proxy.rewrite_subscription_body(
+                json.dumps(xray_items, ensure_ascii=False).encode("utf-8"),
+                brand="Bestvip",
+                strip_terms=[],
+                filter_config=cfg_per_country,
+            ).decode("utf-8")
+        )
+        self.assertEqual(
+            [item["remarks"] for item in out_xray],
+            ["DE-Vpn-Bestvip1", "DE-Vpn-Bestvip2", "🇮🇹 ایتالیا VIP 1"],
+        )
+
+        # Sing-box JSON preserves valid selector/urltest references with custom names
+        singbox = {
+            "outbounds": [
+                {
+                    "type": "selector",
+                    "tag": "Proxy",
+                    "outbounds": ["Auto", "DE 1", "DE 2", "direct"],
+                    "default": "DE 1",
+                },
+                {"type": "urltest", "tag": "Auto", "outbounds": ["DE 1", "DE 2"]},
+                {"type": "vless", "tag": "DE 1", "server": "de1.edge.example", "server_port": 443},
+                {"type": "vless", "tag": "DE 2", "server": "de2.edge.example", "server_port": 443},
+                {"type": "direct", "tag": "direct"},
+            ]
+        }
+        out_sb = json.loads(
+            sub_proxy.rewrite_subscription_body(
+                json.dumps(singbox).encode("utf-8"),
+                brand="Bestvip",
+                strip_terms=[],
+                filter_config=cfg_template,
+            ).decode("utf-8")
+        )
+        selector = next(ob for ob in out_sb["outbounds"] if ob["type"] == "selector")
+        urltest = next(ob for ob in out_sb["outbounds"] if ob["type"] == "urltest")
+        self.assertEqual(selector["outbounds"], ["Auto", "DE-Vpn-Bestvip1", "DE-Vpn-Bestvip2", "direct"])
+        self.assertEqual(selector["default"], "DE-Vpn-Bestvip1")
+        self.assertEqual(urltest["outbounds"], ["DE-Vpn-Bestvip1", "DE-Vpn-Bestvip2"])

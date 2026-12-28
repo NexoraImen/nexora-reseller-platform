@@ -386,7 +386,13 @@ def _decode_base64_tolerant(encoded: str) -> bytes | None:
         return None
 
 
-def rewrite_uri_line(line: str, *, brand: str, strip_terms: list[str]) -> str:
+def rewrite_uri_line(
+    line: str,
+    *,
+    brand: str,
+    strip_terms: list[str],
+    custom_remark: str | None = None,
+) -> str:
     """Rewrite only the human-readable remark/ps of a proxy URI line, leaving transport fields intact."""
     stripped = line.strip()
     if not stripped:
@@ -404,7 +410,11 @@ def rewrite_uri_line(line: str, *, brand: str, strip_terms: list[str]) -> str:
             return line
         if not isinstance(obj, dict):
             return line
-        obj["ps"] = clean_remark(str(obj.get("ps") or ""), brand=brand, strip_terms=strip_terms)
+        obj["ps"] = (
+            custom_remark
+            if custom_remark is not None
+            else clean_remark(str(obj.get("ps") or ""), brand=brand, strip_terms=strip_terms)
+        )
         encoded_json = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return "vmess://" + base64.b64encode(encoded_json).decode("ascii")
 
@@ -412,17 +422,31 @@ def rewrite_uri_line(line: str, *, brand: str, strip_terms: list[str]) -> str:
         if lower.startswith(scheme):
             if "#" in stripped:
                 base_part, raw_frag = stripped.split("#", 1)
-                new_frag = clean_remark(unquote(raw_frag), brand=brand, strip_terms=strip_terms)
+                new_frag = (
+                    custom_remark
+                    if custom_remark is not None
+                    else clean_remark(unquote(raw_frag), brand=brand, strip_terms=strip_terms)
+                )
                 return f"{base_part}#{quote(new_frag, safe='')}"
             if scheme == "ssr://":
                 return line
-            new_frag = clean_remark("", brand=brand, strip_terms=strip_terms)
+            new_frag = (
+                custom_remark
+                if custom_remark is not None
+                else clean_remark("", brand=brand, strip_terms=strip_terms)
+            )
             return f"{stripped}#{quote(new_frag, safe='')}"
 
     return line
 
 
-def _rewrite_singbox_json(data: dict, *, brand: str, strip_terms: list[str]) -> dict:
+def _rewrite_singbox_json(
+    data: dict,
+    *,
+    brand: str,
+    strip_terms: list[str],
+    filter_config: dict[str, Any] | None = None,
+) -> dict:
     outbounds = data.get("outbounds")
     if not isinstance(outbounds, list):
         return data
@@ -430,6 +454,18 @@ def _rewrite_singbox_json(data: dict, *, brand: str, strip_terms: list[str]) -> 
     all_terms_folded = [t.casefold() for t in build_strip_terms(extra_terms=strip_terms)]
     used_tags: set[str] = set()
     tag_map: dict[str, str] = {}
+    use_custom_naming = sub_filter.has_custom_naming(filter_config)
+
+    country_totals: dict[str, int] = {}
+    if use_custom_naming:
+        for ob in outbounds:
+            if not isinstance(ob, dict) or not isinstance(ob.get("tag"), str):
+                continue
+            ob_type = str(ob.get("type") or "").lower()
+            if ob_type in _BUILTIN_SINGBOX_TYPES or ob_type in _GROUP_SINGBOX_TYPES:
+                continue
+            c = sub_filter.detect_country(ob["tag"] or str(ob.get("server") or ""))
+            country_totals[c.code] = country_totals.get(c.code, 0) + 1
 
     for ob in outbounds:
         if not isinstance(ob, dict) or not isinstance(ob.get("tag"), str):
@@ -442,6 +478,8 @@ def _rewrite_singbox_json(data: dict, *, brand: str, strip_terms: list[str]) -> 
             if not any(term in old_tag.casefold() for term in all_terms_folded):
                 used_tags.add(old_tag)
 
+    country_seen: dict[str, int] = {}
+    global_idx = 0
     for ob in outbounds:
         if not isinstance(ob, dict) or not isinstance(ob.get("tag"), str):
             continue
@@ -454,7 +492,23 @@ def _rewrite_singbox_json(data: dict, *, brand: str, strip_terms: list[str]) -> 
         ):
             continue
 
-        candidate = clean_remark(old_tag, brand=brand, strip_terms=strip_terms)
+        cleaned_orig = clean_remark(old_tag, brand=brand, strip_terms=strip_terms)
+        if use_custom_naming and filter_config is not None and ob_type not in _GROUP_SINGBOX_TYPES:
+            global_idx += 1
+            c = sub_filter.detect_country(old_tag or str(ob.get("server") or ""))
+            country_seen[c.code] = country_seen.get(c.code, 0) + 1
+            meta = {"country": c.code, "protocol": ob_type, "remark": old_tag}
+            candidate = sub_filter.format_custom_node_remark(
+                meta,
+                config=filter_config,
+                brand=brand,
+                cleaned_orig=cleaned_orig,
+                country_num=country_seen[c.code],
+                global_index=global_idx,
+                country_total=country_totals.get(c.code, 1),
+            )
+        else:
+            candidate = cleaned_orig
         unique_tag = candidate
         suffix = 2
         while unique_tag in used_tags:
@@ -504,18 +558,100 @@ def _contains_proxy_uri(text: str) -> bool:
     return False
 
 
-def _rewrite_xray_json_array(items: list[Any], *, brand: str, strip_terms: list[str]) -> list[Any]:
+def _rewrite_uri_lines_batch(
+    lines: list[str],
+    *,
+    brand: str,
+    strip_terms: list[str],
+    filter_config: dict[str, Any] | None = None,
+) -> list[str]:
+    use_custom_naming = sub_filter.has_custom_naming(filter_config)
+    if not use_custom_naming or filter_config is None:
+        return [rewrite_uri_line(line, brand=brand, strip_terms=strip_terms) for line in lines]
+
+    metas = [sub_filter.extract_uri_node_meta(line) for line in lines]
+    country_totals: dict[str, int] = {}
+    for m in metas:
+        if m is not None and not m.get("is_info"):
+            code = str(m["country"])
+            country_totals[code] = country_totals.get(code, 0) + 1
+
+    country_seen: dict[str, int] = {}
+    global_idx = 0
+    out: list[str] = []
+    for line, m in zip(lines, metas):
+        if m is None or m.get("is_info"):
+            out.append(rewrite_uri_line(line, brand=brand, strip_terms=strip_terms))
+            continue
+        code = str(m["country"])
+        country_seen[code] = country_seen.get(code, 0) + 1
+        global_idx += 1
+        cleaned_orig = clean_remark(str(m.get("remark") or ""), brand=brand, strip_terms=strip_terms)
+        custom = sub_filter.format_custom_node_remark(
+            m,
+            config=filter_config,
+            brand=brand,
+            cleaned_orig=cleaned_orig,
+            country_num=country_seen[code],
+            global_index=global_idx,
+            country_total=country_totals.get(code, 1),
+        )
+        out.append(rewrite_uri_line(line, brand=brand, strip_terms=strip_terms, custom_remark=custom))
+    return out
+
+
+def _rewrite_xray_json_array(
+    items: list[Any],
+    *,
+    brand: str,
+    strip_terms: list[str],
+    filter_config: dict[str, Any] | None = None,
+) -> list[Any]:
     """Rewrite only `remarks`/`remark` fields of an Xray JSON config array without touching transport."""
+    use_custom_naming = sub_filter.has_custom_naming(filter_config)
+    metas = (
+        [sub_filter.extract_xray_item_meta(item) for item in items]
+        if use_custom_naming
+        else [None] * len(items)
+    )
+    country_totals: dict[str, int] = {}
+    if use_custom_naming:
+        for m in metas:
+            if m is not None and not m.get("is_info"):
+                code = str(m["country"])
+                country_totals[code] = country_totals.get(code, 0) + 1
+
+    country_seen: dict[str, int] = {}
+    global_idx = 0
     out: list[Any] = []
-    for item in items:
+    for item, m in zip(items, metas):
         if not isinstance(item, dict):
             out.append(item)
             continue
         copied = dict(item)
-        if isinstance(copied.get("remarks"), str):
-            copied["remarks"] = clean_remark(copied["remarks"], brand=brand, strip_terms=strip_terms)
-        elif isinstance(copied.get("remark"), str):
-            copied["remark"] = clean_remark(copied["remark"], brand=brand, strip_terms=strip_terms)
+        key_name = (
+            "remarks"
+            if isinstance(copied.get("remarks"), str)
+            else ("remark" if isinstance(copied.get("remark"), str) else "")
+        )
+        if key_name:
+            orig_val = copied[key_name]
+            cleaned_orig = clean_remark(orig_val, brand=brand, strip_terms=strip_terms)
+            if use_custom_naming and filter_config is not None and m is not None and not m.get("is_info"):
+                code = str(m["country"])
+                country_seen[code] = country_seen.get(code, 0) + 1
+                global_idx += 1
+                copied[key_name] = sub_filter.format_custom_node_remark(
+                    m,
+                    config=filter_config,
+                    brand=brand,
+                    cleaned_orig=cleaned_orig,
+                    country_num=country_seen[code],
+                    global_index=global_idx,
+                    country_total=country_totals.get(code, 1),
+                )
+            else:
+                copied[key_name] = cleaned_orig
         out.append(copied)
     return out
 
@@ -570,7 +706,9 @@ def rewrite_subscription_body(
             working = parsed_arr
             if norm_filter and norm_filter["enabled"]:
                 working, _ = sub_filter.apply_filter_to_xray_array(working, norm_filter)
-            rewritten_arr = _rewrite_xray_json_array(working, brand=brand, strip_terms=strip_terms)
+            rewritten_arr = _rewrite_xray_json_array(
+                working, brand=brand, strip_terms=strip_terms, filter_config=norm_filter
+            )
             return json.dumps(rewritten_arr, ensure_ascii=False).encode("utf-8")
         return raw_bytes
 
@@ -581,9 +719,12 @@ def rewrite_subscription_body(
         except Exception:
             return raw_bytes
         if isinstance(parsed, dict) and isinstance(parsed.get("outbounds"), list):
-            rewritten = _rewrite_singbox_json(parsed, brand=brand, strip_terms=strip_terms)
+            working_sb = parsed
             if norm_filter and norm_filter["enabled"]:
-                rewritten, _ = sub_filter.apply_filter_to_singbox_config(rewritten, norm_filter)
+                working_sb, _ = sub_filter.apply_filter_to_singbox_config(working_sb, norm_filter)
+            rewritten = _rewrite_singbox_json(
+                working_sb, brand=brand, strip_terms=strip_terms, filter_config=norm_filter
+            )
             return json.dumps(rewritten, ensure_ascii=False, indent=2).encode("utf-8")
         return raw_bytes
 
@@ -601,7 +742,9 @@ def rewrite_subscription_body(
                 uri_lines.append(raw_line)
         if norm_filter and norm_filter["enabled"]:
             uri_lines, _ = sub_filter.apply_filter_to_uri_lines(uri_lines, norm_filter)
-        rewritten_uris = [rewrite_uri_line(line, brand=brand, strip_terms=strip_terms) for line in uri_lines]
+        rewritten_uris = _rewrite_uri_lines_batch(
+            uri_lines, brand=brand, strip_terms=strip_terms, filter_config=norm_filter
+        )
         combined = comment_lines + rewritten_uris
         out = "\n".join(combined) + ("\n" if trailing_nl else "")
         return out.encode("utf-8")
@@ -617,9 +760,9 @@ def rewrite_subscription_body(
             raw_lines = [line for line in decoded_text.splitlines() if line.strip()]
             if norm_filter and norm_filter["enabled"]:
                 raw_lines, _ = sub_filter.apply_filter_to_uri_lines(raw_lines, norm_filter)
-            rewritten_lines = [
-                rewrite_uri_line(line, brand=brand, strip_terms=strip_terms) for line in raw_lines
-            ]
+            rewritten_lines = _rewrite_uri_lines_batch(
+                raw_lines, brand=brand, strip_terms=strip_terms, filter_config=norm_filter
+            )
             rewritten_payload = "\n".join(rewritten_lines).encode("utf-8")
             return base64.b64encode(rewritten_payload)
 

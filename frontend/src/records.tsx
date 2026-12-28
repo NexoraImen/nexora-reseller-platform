@@ -883,6 +883,8 @@ function BrandingModal({
           exclude_keywords: subFilter.exclude_keywords,
           only_healthy: subFilter.only_healthy,
           max_nodes: subFilter.max_nodes,
+          remark_template: subFilter.remark_template ?? "",
+          country_names: subFilter.country_names ?? {},
         };
       }
       await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", payload);
@@ -972,6 +974,7 @@ function BrandingModal({
                 effectiveSource={info?.effective_filter_source}
                 countryCatalog={info?.country_catalog}
                 supportedProtocols={info?.supported_protocols}
+                brandLabel={previewBrand}
                 compact
               />
             )}

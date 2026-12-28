@@ -820,6 +820,7 @@ export default function SystemPage() {
                     value={adminFilter}
                     onChange={setAdminFilter}
                     isAdmin
+                    brandLabel={adminBrand.trim() || branding?.effective_brand || "VIP"}
                     countryCatalog={branding?.country_catalog}
                     supportedProtocols={branding?.supported_protocols}
                   />

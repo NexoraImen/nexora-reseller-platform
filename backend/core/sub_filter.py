@@ -136,6 +136,36 @@ _CODE_TOKEN_RE_CACHE: dict[str, re.Pattern[str]] = {
 }
 
 
+COUNTRY_NAME_EN: dict[str, str] = {
+    "DE": "Germany",
+    "IT": "Italy",
+    "NL": "Netherlands",
+    "FI": "Finland",
+    "TR": "Turkey",
+    "FR": "France",
+    "SE": "Sweden",
+    "CH": "Switzerland",
+    "AT": "Austria",
+    "GB": "UK",
+    "US": "USA",
+    "CA": "Canada",
+    "PL": "Poland",
+    "ES": "Spain",
+    "AE": "UAE",
+    "SG": "Singapore",
+    "JP": "Japan",
+    "RU": "Russia",
+    "RO": "Romania",
+    "BG": "Bulgaria",
+    "CZ": "Czechia",
+    "IE": "Ireland",
+    "NO": "Norway",
+    "UA": "Ukraine",
+    "HK": "HongKong",
+    "OTHER": "Global",
+}
+
+
 def default_subscription_filter() -> dict[str, Any]:
     return {
         "enabled": False,
@@ -148,7 +178,95 @@ def default_subscription_filter() -> dict[str, Any]:
         "only_healthy": False,
         "max_nodes": 0,
         "lock_resellers": False,
+        "remark_template": "",
+        "country_names": {},
     }
+
+
+def _clean_single_line(raw: Any, *, max_len: int = 80) -> str:
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(raw or "")).strip()
+    return text[:max_len]
+
+
+def _clean_country_names(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        code = str(k or "").strip().upper()[:16]
+        if not code or code not in COUNTRY_BY_CODE:
+            continue
+        cleaned = _clean_single_line(v, max_len=64)
+        if cleaned:
+            out[code] = cleaned
+        if len(out) >= 40:
+            break
+    return out
+
+
+def has_custom_naming(config: dict[str, Any] | None) -> bool:
+    if not isinstance(config, dict):
+        return False
+    return bool(config.get("remark_template") or config.get("country_names"))
+
+
+def is_policy_configured(config: dict[str, Any] | None) -> bool:
+    if not isinstance(config, dict):
+        return False
+    return bool(config.get("enabled") or has_custom_naming(config))
+
+
+def format_custom_node_remark(
+    meta: dict[str, Any],
+    *,
+    config: dict[str, Any],
+    brand: str,
+    cleaned_orig: str,
+    country_num: int,
+    global_index: int,
+    country_total: int,
+) -> str:
+    """Render a custom operator/reseller node name from country_names override or remark_template."""
+    code = str(meta.get("country") or "OTHER").upper()
+    entry = COUNTRY_BY_CODE.get(code, COUNTRY_BY_CODE["OTHER"])
+    country_names = config.get("country_names") if isinstance(config.get("country_names"), dict) else {}
+    pattern = str(country_names.get(code) or config.get("remark_template") or "").strip()
+    if not pattern:
+        return cleaned_orig
+
+    clean_brand = str(brand or "").strip() or "VIP"
+    proto_upper = str(meta.get("protocol") or "").upper()
+    if proto_upper == "HYSTERIA2":
+        proto_short = "HY2"
+    else:
+        proto_short = proto_upper or "VPN"
+
+    tokens = {
+        "{flag}": entry.flag,
+        "{code}": code if code != "OTHER" else "GL",
+        "{country}": entry.name_fa,
+        "{country_en}": COUNTRY_NAME_EN.get(code, "Global"),
+        "{brand}": clean_brand,
+        "{proto}": proto_short,
+        "{num}": str(country_num),
+        "{index}": str(global_index),
+        "{orig}": cleaned_orig,
+    }
+    has_explicit_num = "{num}" in pattern or "{index}" in pattern
+    rendered = pattern
+    for token, val in tokens.items():
+        if token in rendered:
+            rendered = rendered.replace(token, val)
+    rendered = re.sub(r"\s+", " ", rendered).strip()
+    if not rendered:
+        return cleaned_orig
+
+    if not has_explicit_num and country_total > 1:
+        if rendered[-1].isascii() and rendered[-1].isalpha() and " " not in rendered:
+            rendered = f"{rendered}{country_num}"
+        else:
+            rendered = f"{rendered} {country_num}"
+    return rendered[:96]
 
 
 def _clean_str_list(raw: Any, *, max_items: int = 40, max_len: int = 48, upper: bool = False) -> list[str]:
@@ -206,6 +324,8 @@ def normalize_subscription_filter(raw: Any, *, allow_lock: bool = False) -> dict
             "only_healthy": bool(raw.get("only_healthy", False)),
             "max_nodes": max_nodes,
             "lock_resellers": bool(raw.get("lock_resellers", False)) if allow_lock else False,
+            "remark_template": _clean_single_line(raw.get("remark_template"), max_len=80),
+            "country_names": _clean_country_names(raw.get("country_names")),
         }
     )
     return base
@@ -219,11 +339,11 @@ def resolve_effective_filter(
     norm_global = normalize_subscription_filter(global_filter, allow_lock=True)
     norm_reseller = normalize_subscription_filter(reseller_filter, allow_lock=False)
 
-    if norm_global["enabled"] and norm_global["lock_resellers"]:
+    if is_policy_configured(norm_global) and norm_global["lock_resellers"]:
         return norm_global, "global_locked"
-    if norm_reseller["enabled"]:
+    if is_policy_configured(norm_reseller):
         return norm_reseller, "reseller"
-    if norm_global["enabled"]:
+    if is_policy_configured(norm_global):
         return norm_global, "global_default"
     return default_subscription_filter(), "none"
 
@@ -981,5 +1101,12 @@ def _format_inspection(
 
 def country_catalog_payload() -> list[dict[str, str]]:
     return [
-        {"code": c.code, "name_fa": c.name_fa, "flag": c.flag} for c in COUNTRY_CATALOG if c.code != "OTHER"
+        {
+            "code": c.code,
+            "name_fa": c.name_fa,
+            "name_en": COUNTRY_NAME_EN.get(c.code, c.code),
+            "flag": c.flag,
+        }
+        for c in COUNTRY_CATALOG
+        if c.code != "OTHER"
     ]
