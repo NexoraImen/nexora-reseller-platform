@@ -87,6 +87,8 @@ class Customer(models.Model):
     connectix_username = models.CharField(max_length=150, blank=True)
     subscription_token = models.CharField(max_length=64, unique=True, null=True, blank=True)
     upstream_subscription_url = models.TextField(blank=True, default="")
+    max_sub_devices = models.PositiveSmallIntegerField(null=True, blank=True)
+    sub_guard_locked = models.BooleanField(default=False)
     status = models.CharField(max_length=16, choices=Status, default=Status.ACTIVE)
     version = models.PositiveIntegerField(default=1)
     archived_at = models.DateTimeField(null=True, blank=True)
@@ -473,3 +475,62 @@ class WalletRechargeRequest(models.Model):
             ),
         ]
         indexes = [models.Index(fields=["reseller", "status", "-created_at"])]
+
+
+class CustomerSubDevice(models.Model):
+    class LockType(models.TextChoices):
+        HWID = "hwid", "شناسه سخت‌افزاری (HWID)"
+        IP = "ip", "نشانی IP"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    reseller = models.ForeignKey(Reseller, on_delete=models.PROTECT)
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="sub_devices")
+    lock_type = models.CharField(max_length=8, choices=LockType)
+    identifier = models.CharField(max_length=128)
+    last_ip = models.CharField(max_length=64, blank=True, default="")
+    app_name = models.CharField(max_length=64, blank=True, default="")
+    device_os = models.CharField(max_length=64, blank=True, default="")
+    device_model = models.CharField(max_length=96, blank=True, default="")
+    user_agent = models.CharField(max_length=160, blank=True, default="")
+    hit_count = models.PositiveIntegerField(default=1)
+    is_blocked = models.BooleanField(default=False)
+    first_seen_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["customer", "lock_type", "identifier"],
+                name="customer_sub_device_unique_id",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["reseller", "customer", "-last_seen_at"]),
+        ]
+
+
+class CustomerSubAccessLog(models.Model):
+    class Action(models.TextChoices):
+        REGISTERED = "registered", "ثبت دستگاه/IP جدید"
+        ALLOWED = "allowed", "دسترسی مجاز"
+        BLOCKED_LOCKED = "blocked_locked", "مسدود (اشتراک قفل‌شده)"
+        BLOCKED_HWID_LIMIT = "blocked_hwid_limit", "مسدود (سقف دستگاه HWID)"
+        BLOCKED_IP_LIMIT = "blocked_ip_limit", "مسدود (ورود با IP غیرمجاز)"
+        BLOCKED_HAPP_ONLY = "blocked_happ_only", "مسدود (الزام اپلیکیشن Happ)"
+        BLOCKED_MANUAL = "blocked_manual", "مسدود دستی"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    reseller = models.ForeignKey(Reseller, on_delete=models.PROTECT)
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="sub_access_logs")
+    client_ip = models.CharField(max_length=64, blank=True, default="")
+    hwid = models.CharField(max_length=128, blank=True, default="")
+    app_name = models.CharField(max_length=64, blank=True, default="")
+    device_os = models.CharField(max_length=64, blank=True, default="")
+    device_model = models.CharField(max_length=96, blank=True, default="")
+    action = models.CharField(max_length=32, choices=Action)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["reseller", "customer", "-created_at"]),
+        ]

@@ -22,11 +22,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import connectix as cx
-from . import services, sub_filter, sub_proxy
+from . import services, sub_filter, sub_guard, sub_proxy
 from . import telegram as tg
 from .models import (
     AuditLog,
     Customer,
+    CustomerSubDevice,
     PlanPriceHistory,
     PlanRule,
     PurchaseOrder,
@@ -54,6 +55,7 @@ from .serializers import (
     CustomerInput,
     CustomerOutput,
     CustomerServiceUpdateInput,
+    CustomerSubGuardUpdateInput,
     DashboardOutput,
     LoginInput,
     MeOutput,
@@ -1759,3 +1761,117 @@ class AdminCustomerRotateSubLink(APIView):
             using="control",
         )
         return Response({"data": {"subscription_link": sub_link, "qr_svg_data_uri": qr_svg}})
+
+
+def _effective_policy_for_customer(customer: Customer) -> dict[str, object]:
+    reseller_raw = getattr(customer.reseller, "subscription_filter", None)
+    global_filter = (
+        sub_filter.normalize_subscription_filter(reseller_raw, allow_lock=True)
+        if getattr(customer.reseller, "is_direct_admin", False)
+        else sub_proxy._lookup_global_subscription_filter()
+    )
+    effective, _ = sub_filter.resolve_effective_filter(reseller_raw, global_filter)
+    return effective
+
+
+def _apply_customer_sub_guard_action(actor, customer: Customer, data: dict) -> dict[str, object]:
+    action = data["action"]
+    changed_fields: list[str] = []
+    if action == "reset_all":
+        CustomerSubDevice.objects.using("control").filter(customer_id=customer.id).delete()
+        if customer.sub_guard_locked:
+            customer.sub_guard_locked = False
+            customer.save(using="control", update_fields=["sub_guard_locked"])
+        changed_fields = ["sub_devices", "sub_guard_locked"]
+    elif action == "unlock":
+        customer.sub_guard_locked = False
+        customer.save(using="control", update_fields=["sub_guard_locked"])
+        changed_fields = ["sub_guard_locked"]
+    elif action == "lock":
+        customer.sub_guard_locked = True
+        customer.save(using="control", update_fields=["sub_guard_locked"])
+        changed_fields = ["sub_guard_locked"]
+    elif action == "set_limit":
+        customer.max_sub_devices = data.get("max_sub_devices")
+        customer.save(using="control", update_fields=["max_sub_devices"])
+        changed_fields = ["max_sub_devices"]
+    elif action == "remove_device":
+        dev_id = data.get("device_id")
+        if not dev_id:
+            raise ValidationError({"device_id": "انتخاب دستگاه یا IP برای حذف الزامی است."})
+        deleted, _ = (
+            CustomerSubDevice.objects.using("control").filter(pk=dev_id, customer_id=customer.id).delete()
+        )
+        if not deleted:
+            raise ValidationError({"device_id": "دستگاه یا IP مورد نظر یافت نشد."})
+        changed_fields = ["sub_devices"]
+    elif action == "toggle_device_block":
+        dev_id = data.get("device_id")
+        if not dev_id:
+            raise ValidationError({"device_id": "انتخاب دستگاه یا IP الزامی است."})
+        dev = CustomerSubDevice.objects.using("control").filter(pk=dev_id, customer_id=customer.id).first()
+        if dev is None:
+            raise ValidationError({"device_id": "دستگاه یا IP مورد نظر یافت نشد."})
+        dev.is_blocked = not dev.is_blocked
+        dev.save(using="control", update_fields=["is_blocked"])
+        changed_fields = ["sub_devices"]
+
+    services.audit(
+        actor,
+        customer.reseller,
+        f"customer.sub_guard_{action}",
+        customer=customer,
+        fields=changed_fields,
+        using="control",
+    )
+    return sub_guard.serialize_customer_guard_state(customer, _effective_policy_for_customer(customer))
+
+
+class CustomerSubGuardView(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request, pk):
+        services.require_permission(request.user, "subscriptions.read")
+        customer = (
+            Customer.objects.using("control")
+            .select_related("reseller")
+            .get(pk=pk, reseller_id=request.user.reseller_id)
+        )
+        return Response(
+            {
+                "data": sub_guard.serialize_customer_guard_state(
+                    customer, _effective_policy_for_customer(customer)
+                )
+            }
+        )
+
+    @extend_schema(request=CustomerSubGuardUpdateInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_permission(request.user, "subscriptions.manage")
+        customer = (
+            Customer.objects.using("control")
+            .select_related("reseller")
+            .get(pk=pk, reseller_id=request.user.reseller_id)
+        )
+        data = validated(CustomerSubGuardUpdateInput, request)
+        return Response({"data": _apply_customer_sub_guard_action(request.user, customer, data)})
+
+
+class AdminCustomerSubGuardView(APIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request, pk):
+        services.require_admin(request.user)
+        customer = Customer.objects.using("control").select_related("reseller").get(pk=pk)
+        return Response(
+            {
+                "data": sub_guard.serialize_customer_guard_state(
+                    customer, _effective_policy_for_customer(customer)
+                )
+            }
+        )
+
+    @extend_schema(request=CustomerSubGuardUpdateInput, responses=OpenApiTypes.OBJECT)
+    def post(self, request, pk):
+        services.require_admin(request.user)
+        customer = Customer.objects.using("control").select_related("reseller").get(pk=pk)
+        data = validated(CustomerSubGuardUpdateInput, request)
+        return Response({"data": _apply_customer_sub_guard_action(request.user, customer, data)})

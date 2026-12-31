@@ -137,6 +137,25 @@ class SubscriptionFilterInput(StrictSerializer):
     country_names = serializers.DictField(
         child=serializers.CharField(max_length=64, allow_blank=True), required=False, default=dict
     )
+    guard_enabled = serializers.BooleanField(required=False, default=False)
+    guard_hwid_enabled = serializers.BooleanField(required=False, default=True)
+    guard_ip_lock_enabled = serializers.BooleanField(required=False, default=True)
+    guard_ip_match_mode = serializers.ChoiceField(
+        choices=["exact", "subnet24"], required=False, default="exact"
+    )
+    guard_auto_suspend_on_violation = serializers.BooleanField(required=False, default=False)
+    guard_default_max_devices = serializers.IntegerField(min_value=1, max_value=20, required=False, default=1)
+    guard_happ_only = serializers.BooleanField(required=False, default=False)
+    happ_hide_settings = serializers.BooleanField(required=False, default=True)
+    happ_announce = serializers.CharField(required=False, allow_blank=True, max_length=180, default="")
+
+
+class CustomerSubGuardUpdateInput(StrictSerializer):
+    action = serializers.ChoiceField(
+        choices=["reset_all", "unlock", "lock", "set_limit", "remove_device", "toggle_device_block"]
+    )
+    max_sub_devices = serializers.IntegerField(min_value=1, max_value=20, required=False, allow_null=True)
+    device_id = serializers.UUIDField(required=False, allow_null=True)
 
 
 class SubscriptionBrandingInput(StrictSerializer):

@@ -529,3 +529,144 @@ def test_subscription_filter_policy_isolation_and_admin_lock(accounts):
     assert {c["code"] for c in scan_data["countries"]} == {"DE", "IT"}
     assert "de.edge.example" not in str(scan_data)
     assert "secretpass" not in str(scan_data)
+
+
+def test_subscription_hwid_and_ip_guard_enforcement_and_tenant_isolation(accounts):
+    import base64
+    import uuid
+
+    import httpx
+    from django.test import RequestFactory
+
+    from core import sub_proxy
+    from core.models import Customer
+
+    _, resellers, users, _ = accounts
+    r0 = client_for(users[0])
+    r1 = client_for(users[1])
+
+    # Enable HWID + exact IP lock + auto-cutoff on violation for Reseller 0
+    cfg_resp = r0.put(
+        "/api/v1/branding",
+        {
+            "subscription_brand": "Bestvip",
+            "subscription_filter": {
+                "guard_enabled": True,
+                "guard_hwid_enabled": True,
+                "guard_ip_lock_enabled": True,
+                "guard_ip_match_mode": "exact",
+                "guard_auto_suspend_on_violation": True,
+                "guard_default_max_devices": 1,
+                "happ_hide_settings": True,
+                "happ_announce": "خوش آمدید",
+            },
+        },
+        format="json",
+    )
+    assert cfg_resp.status_code == 200
+
+    customer = Customer.objects.using("control").create(
+        reseller=resellers[0],
+        name="IP Locked User",
+        status=Customer.Status.ACTIVE,
+        connectix_client_id=uuid.uuid4(),
+        connectix_username="u_guard_1",
+        subscription_token="tok_guard_test_123456",
+        upstream_subscription_url="https://sub.upstream.example/raw/g1",
+    )
+
+    raw_b64 = base64.b64encode(
+        b"vless://11111111-1111-1111-1111-111111111111@de.edge.example:443?security=tls#DE%2001"
+    )
+    fake_resp = httpx.Response(200, content=raw_b64, headers={"content-type": "text/plain; charset=utf-8"})
+    factory = RequestFactory()
+
+    with (
+        patch.object(sub_proxy, "is_safe_upstream_url", return_value=True),
+        patch.object(sub_proxy, "_fetch_upstream_subscription", return_value=fake_resp),
+    ):
+        # 1. First V2Box request from IP 5.200.10.1 registers and succeeds
+        req1 = factory.get(
+            f"/sub/{customer.subscription_token}",
+            HTTP_USER_AGENT="V2Box/5.14.0",
+            HTTP_X_FORWARDED_FOR="5.200.10.1",
+        )
+        resp1 = sub_proxy.white_label_subscription(req1, customer.subscription_token)
+        assert resp1.status_code == 200
+        assert resp1["hide-settings"] == "1"
+        assert resp1["subscription-always-hwid-enable"] == "1"
+
+        # 2. Same IP 5.200.10.1 continues working cleanly
+        resp1_again = sub_proxy.white_label_subscription(req1, customer.subscription_token)
+        assert resp1_again.status_code == 200
+
+        # 3. Second IP 5.200.10.99 is blocked AND auto-locks the subscription
+        req2 = factory.get(
+            f"/sub/{customer.subscription_token}",
+            HTTP_USER_AGENT="v2rayNG/1.8.23",
+            HTTP_X_FORWARDED_FOR="5.200.10.99",
+        )
+        resp2 = sub_proxy.white_label_subscription(req2, customer.subscription_token)
+        assert resp2.status_code == 403
+        assert resp2["X-Sub-Guard-Reason"] == "blocked_ip_limit"
+
+        # 4. Because auto-cutoff triggered, even original IP is locked until operator resets
+        resp1_locked = sub_proxy.white_label_subscription(req1, customer.subscription_token)
+        assert resp1_locked.status_code == 403
+        assert resp1_locked["X-Sub-Guard-Reason"] == "blocked_locked"
+
+    # 5. Reseller 0 sees registered IP, locked state, and unauthorized IP in panel API
+    guard_state = r0.get(f"/api/v1/customers/{customer.id}/sub-guard")
+    assert guard_state.status_code == 200
+    gdata = guard_state.json()["data"]
+    assert gdata["sub_guard_locked"] is True
+    assert len(gdata["devices"]) == 1
+    assert gdata["devices"][0]["identifier"] == "5.200.10.1"
+    assert gdata["devices"][0]["app_name"] == "V2Box"
+    assert any(
+        log["client_ip"] == "5.200.10.99" and log["action"] == "blocked_ip_limit"
+        for log in gdata["recent_logs"]
+    )
+
+    # 6. Reseller 1 cannot view or reset Reseller 0's customer guard state (strict isolation)
+    assert r1.get(f"/api/v1/customers/{customer.id}/sub-guard").status_code == 404
+    assert (
+        r1.post(
+            f"/api/v1/customers/{customer.id}/sub-guard", {"action": "reset_all"}, format="json"
+        ).status_code
+        == 404
+    )
+
+    # 7. Reseller 0 resets all devices/IPs -> Happ HWID device can now register cleanly
+    reset_resp = r0.post(
+        f"/api/v1/customers/{customer.id}/sub-guard",
+        {"action": "reset_all"},
+        format="json",
+    )
+    assert reset_resp.status_code == 200
+    assert reset_resp.json()["data"]["sub_guard_locked"] is False
+    assert reset_resp.json()["data"]["devices"] == []
+
+    with (
+        patch.object(sub_proxy, "is_safe_upstream_url", return_value=True),
+        patch.object(sub_proxy, "_fetch_upstream_subscription", return_value=fake_resp),
+    ):
+        req_happ1 = factory.get(
+            f"/sub/{customer.subscription_token}",
+            HTTP_USER_AGENT="Happ/2.1.0",
+            HTTP_X_HWID="hwid-iphone-001",
+            HTTP_X_DEVICE_MODEL="iPhone 15",
+            HTTP_X_DEVICE_OS="iOS",
+            HTTP_X_FORWARDED_FOR="5.200.20.5",
+        )
+        assert sub_proxy.white_label_subscription(req_happ1, customer.subscription_token).status_code == 200
+
+        req_happ2 = factory.get(
+            f"/sub/{customer.subscription_token}",
+            HTTP_USER_AGENT="Happ/2.1.0",
+            HTTP_X_HWID="hwid-android-002",
+            HTTP_X_FORWARDED_FOR="5.200.20.6",
+        )
+        resp_happ2 = sub_proxy.white_label_subscription(req_happ2, customer.subscription_token)
+        assert resp_happ2.status_code == 403
+        assert resp_happ2["X-Sub-Guard-Reason"] == "blocked_hwid_limit"
