@@ -5,6 +5,7 @@
 		X-Content-Type-Options nosniff
 		Referrer-Policy same-origin
 		X-Frame-Options DENY
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		Strict-Transport-Security "max-age={$NEXORA_HSTS_SECONDS}"
 		-Server
 	}
@@ -13,7 +14,14 @@
 	@assets path /assets/* /sub-assets/*
 	header @assets Cache-Control "public, max-age=31536000, immutable"
 	handle /sub/* {
-		reverse_proxy app:8000
+		# Note: CF-Connecting-IP is stripped by default so clients cannot spoof IPs directly.
+		# If deploying behind Cloudflare with NEXORA_TRUST_CF_HEADER=1, restrict port 443 to
+		# Cloudflare IP ranges and remove the `header_up -CF-Connecting-IP` lines below.
+		reverse_proxy app:8000 {
+			header_up -CF-Connecting-IP
+			header_up -X-Real-IP
+			header_up X-Real-IP {remote_host}
+		}
 	}
 	handle /sub-assets/* {
 		root * /srv
@@ -27,8 +35,22 @@
 		respond 404
 	}
 	handle {
+		handle /api/v1/telegram/webhook/* {
+			request_body {
+				max_size 64KB
+			}
+			reverse_proxy app:8000 {
+				header_up -CF-Connecting-IP
+				header_up -X-Real-IP
+				header_up X-Real-IP {remote_host}
+			}
+		}
 		handle /api/* {
-			reverse_proxy app:8000
+			reverse_proxy app:8000 {
+				header_up -CF-Connecting-IP
+				header_up -X-Real-IP
+				header_up X-Real-IP {remote_host}
+			}
 		}
 		handle /health/* {
 			reverse_proxy app:8000

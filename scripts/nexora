@@ -267,23 +267,30 @@ wait_ready_check() {
   return 1
 }
 
+CLEANUP_PATHS=()
+cleanup_registered_paths() {
+  local p
+  for p in "${CLEANUP_PATHS[@]}"; do
+    [[ -n "$p" ]] && rm -rf -- "$p" 2>/dev/null || true
+  done
+}
+trap cleanup_registered_paths EXIT
+
 create_backup() {
   local label="$1"
-  local backup_root stamp backup_path
+  local backup_root stamp backup_path tmp_backup
   command -v docker >/dev/null || fail "Docker is not available."
   backup_root="${NEXORA_BACKUP_DIR:-/var/backups/nexora-reseller-platform}"
   install -d -m 0700 "$backup_root"
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  BACKUP_TEMP_PATH="$(mktemp "$backup_root/${label}-${stamp}.XXXXXX.tmp")" || fail "Could not create temporary backup file."
-  backup_path="${BACKUP_TEMP_PATH%.tmp}.dump"
-  trap 'rm -f -- "${BACKUP_TEMP_PATH:-}"' EXIT
-  compose exec -T db pg_dump -U postgres -d "$database" -Fc >"$BACKUP_TEMP_PATH" || fail "Database dump failed; partial file removed."
-  [[ -s "$BACKUP_TEMP_PATH" ]] || fail "Generated backup file is empty."
-  compose exec -T db pg_restore --list <"$BACKUP_TEMP_PATH" >/dev/null || fail "Backup archive validation (pg_restore --list) failed."
-  mv -- "$BACKUP_TEMP_PATH" "$backup_path"
-  BACKUP_TEMP_PATH=""
+  tmp_backup="$(mktemp "$backup_root/${label}-${stamp}.XXXXXX.tmp")" || fail "Could not create temporary backup file."
+  CLEANUP_PATHS+=("$tmp_backup")
+  backup_path="${tmp_backup%.tmp}.dump"
+  compose exec -T db pg_dump -U postgres -d "$database" -Fc >"$tmp_backup" || fail "Database dump failed; partial file removed."
+  [[ -s "$tmp_backup" ]] || fail "Generated backup file is empty."
+  compose exec -T db pg_restore --list <"$tmp_backup" >/dev/null || fail "Backup archive validation (pg_restore --list) failed."
+  mv -- "$tmp_backup" "$backup_path"
   chmod 0600 "$backup_path"
-  trap - EXIT
   LAST_BACKUP_PATH="$backup_path"
 }
 
@@ -566,7 +573,7 @@ PY
           *) fail "ACME CA must be one of: auto, letsencrypt, zerossl." 2 ;;
         esac
         email_arg="${2:-}"
-        if [[ -n "$email_arg" && ! "$email_arg" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
+        if [[ -n "$email_arg" && ! "$email_arg" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}$ ]]; then
           fail "Invalid ACME email address: '$email_arg'." 2
         fi
         if [[ -n "$email_arg" ]]; then
@@ -629,8 +636,8 @@ PY
       fail "Resetting administrator password requires an interactive terminal (TTY)."
     fi
     printf '  Updating password for administrator "%s" (min 12 chars, hidden input)...\n' "$admin_user"
-    compose exec -it app python manage.py bootstrap_admin "$admin_user" </dev/tty
-    printf '  %s✓%s Administrator "%s" password updated.\n' "$C_GREEN" "$C_RESET" "$admin_user"
+    compose exec -it app python manage.py reset_admin_password "$admin_user" </dev/tty
+    printf '  %s✓%s Administrator "%s" password updated and old sessions revoked.\n' "$C_GREEN" "$C_RESET" "$admin_user"
     ;;
   domain)
     (($# == 1)) || fail "Usage: nexora-reseller domain <new-domain>" 2
@@ -763,9 +770,10 @@ PY
     create_backup "nexora-pre-restore"
     printf '  %s✓%s Pre-restore safety backup saved: %s\n' "$C_GREEN" "$C_RESET" "$LAST_BACKUP_PATH"
     compose stop app
-    if ! compose exec -T db pg_restore -U postgres -d "$database" --clean --if-exists --no-owner --role=nexora_owner <"$backup_file"; then
+    compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$database' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
+    if ! compose exec -T db pg_restore -U postgres -d "$database" --single-transaction --exit-on-error --clean --if-exists --no-owner --role=nexora_owner <"$backup_file"; then
       compose up -d app >/dev/null 2>&1 || true
-      fail "Database restore failed. Your pre-restore safety backup is at: $LAST_BACKUP_PATH"
+      fail "Database restore failed cleanly (transaction rolled back). Safety backup: $LAST_BACKUP_PATH"
     fi
     compose run --rm migrate
     compose up -d app
@@ -805,9 +813,10 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
       [[ "$asset_url" == "https://github.com/$repo/releases/download/$tag/"* ]] || fail "Unexpected download URL in release $tag."
     done
     tmp_dir="$(mktemp -d)"
-    trap 'rm -rf -- "$tmp_dir"' EXIT
+    CLEANUP_PATHS+=("$tmp_dir")
     release_dir="$tmp_dir/source"
-    mkdir -m 0755 "$release_dir"
+    prev_snapshot="$tmp_dir/prev"
+    mkdir -m 0755 "$release_dir" "$prev_snapshot"
     printf '  Downloading %s and verifying SHA-256...\n' "$tag"
     curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "${release_urls[0]}" -o "$tmp_dir/$archive_name"
     curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "${release_urls[1]}" -o "$tmp_dir/$archive_name.sha256"
@@ -815,23 +824,32 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
     checksum_name="$(awk 'NR == 1 {print $2}' "$tmp_dir/$archive_name.sha256")"
     [[ "$checksum_hash" =~ ^[[:xdigit:]]{64}$ && "$checksum_name" == "$archive_name" && "$(wc -l < "$tmp_dir/$archive_name.sha256")" -eq 1 ]] || fail "Malformed SHA-256 file in release $tag."
     (cd "$tmp_dir" && sha256sum --check --status "$archive_name.sha256") || fail "SHA-256 verification failed; update aborted."
-    tar -xzf "$tmp_dir/$archive_name" -C "$release_dir" --strip-components=1
+    tar --no-same-owner --no-same-permissions -xzf "$tmp_dir/$archive_name" -C "$release_dir" --strip-components=1
     [[ -f "$release_dir/compose.yaml" && -f "$release_dir/scripts/installer-identity" && "$(<"$release_dir/scripts/installer-identity")" == "nexora-reseller-platform-v2" ]] || fail "Release $tag failed compatibility identity verification."
 
     LAST_BACKUP_PATH=""
     create_backup "nexora-pre-update"
     printf '  %s✓%s Pre-update safety backup saved: %s\n' "$C_GREEN" "$C_RESET" "$LAST_BACKUP_PATH"
 
+    # Snapshot current release files (excluding .env and certs) for safe rollback on build failure
+    tar -cf - -C "$project_root" --exclude='.env' --exclude='certs' . | tar -xf - -C "$prev_snapshot" || true
     rm -f -- "$release_dir/.env"
     cp -a "$release_dir/." "$project_root/"
     install -d -m 0700 "$project_root/certs"
     chmod +x "$project_root/deploy/postgres/01-create-roles.sh" || true
+    printf '  Rebuilding containers and applying migrations for %s...\n' "$tag"
+    if ! compose build migrate app web; then
+      printf '  %s!%s Container build failed; rolling back code files to v%s...\n' "$C_YELLOW" "$C_RESET" "$current_version" >&2
+      cp -a "$prev_snapshot/." "$project_root/" || true
+      fail "Update aborted during container build (rolled back to v$current_version; DB safety backup: $LAST_BACKUP_PATH)"
+    fi
     if [[ -w /usr/local/bin && -f "$project_root/scripts/nexora" ]]; then
       install -m 0755 "$project_root/scripts/nexora" /usr/local/bin/nexora-reseller || true
     fi
-    printf '  Rebuilding containers and applying migrations for %s...\n' "$tag"
-    compose build migrate app web
-    compose run --rm migrate
+    if ! compose run --rm migrate; then
+      printf '  %s!%s Migration failed; DB safety backup is at: %s\n' "$C_YELLOW" "$C_RESET" "$LAST_BACKUP_PATH" >&2
+      fail "Update stopped during migration. Restore safety backup if needed: nexora-reseller restore $LAST_BACKUP_PATH"
+    fi
     compose up -d --force-recreate app web
     if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && wait_ready_check; then
       printf '  %s✓%s Updated to %s and verified live HTTPS readiness.\n' "$C_GREEN" "$C_RESET" "$tag"

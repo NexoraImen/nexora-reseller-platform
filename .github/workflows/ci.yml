@@ -86,9 +86,11 @@ jobs:
       - name: Install locked frontend dependencies
         working-directory: frontend
         run: npm ci
-      - name: Typecheck and build frontend
+      - name: Typecheck, audit and build frontend
         working-directory: frontend
-        run: npm run build
+        run: |
+          npm audit --omit=dev --audit-level=high
+          npm run build
       - name: Install Chrome for browser acceptance
         run: npx --yes playwright install --with-deps chrome
       - name: Test complete browser flows on real PostgreSQL

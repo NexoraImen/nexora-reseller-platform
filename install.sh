@@ -167,7 +167,7 @@ checksum_name="$(awk 'NR == 1 {print $2}' "$tmp_dir/$archive_name.sha256")"
 }
 ok "Release $tag verified (SHA-256 OK)"
 
-tar -xzf "$tmp_dir/$archive_name" -C "$release_dir" --strip-components=1
+tar --no-same-owner --no-same-permissions -xzf "$tmp_dir/$archive_name" -C "$release_dir" --strip-components=1
 [[ -f "$release_dir/compose.yaml" && -f "$release_dir/scripts/install-server.sh" ]] || {
   err "Downloaded release archive is incomplete."
   exit 1
