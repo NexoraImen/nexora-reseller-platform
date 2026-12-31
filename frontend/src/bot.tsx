@@ -162,6 +162,7 @@ function TelegramBotPreview({
   uiConfig: BotUiConfig;
 }) {
   const [view, setView] = useState<PreviewAction>({ kind: "menu" });
+  const [previewRole, setPreviewRole] = useState<"operator" | "customer">("operator");
   const title = botFirstName.trim() || resellerName.trim() || "ربات فروش نکسورا";
   const handle = botUsername.trim() ? `@${botUsername.trim().replace(/^@/, "")}` : "@your_bot";
   const avatarChar = title.charAt(0) || "ر";
@@ -173,12 +174,36 @@ function TelegramBotPreview({
   const cleanSupportUser = supportUsername.trim().replace(/^@/, "");
 
   const renderSimulatedReply = () => {
+    if (previewRole === "customer") {
+      if (view.kind === "menu") {
+        return {
+          userPrompt: "/start",
+          text:
+            welcomeMessage.trim() ||
+            `سلام! به ربات فروش ${resellerName || "نکسورا"} خوش آمدید.\nدستورها:\n/plans — مشاهدهٔ طرح‌ها\n/status — وضعیت اشتراک\n/support — پشتیبانی`,
+          showDeliveryExtras: false,
+        };
+      }
+      if (view.kind === "std" && view.key === "plans") {
+        return {
+          userPrompt: "🏷️ مشاهدهٔ طرح‌ها",
+          text: "طرح‌های فعال اشتراک (صفحهٔ ۱ از ۱):\n• یک‌ماهه ۳۰ گیگ — ۱۲۰٬۰۰۰ تومان (۳۰ گیگابایت)\n• یک‌ماهه ۱۰۰ گیگ — ۲۸۰٬۰۰۰ تومان (۱۰۰ گیگابایت)\n\nبرای خرید، به پشتیبانی پیام دهید (/support).",
+          showDeliveryExtras: false,
+        };
+      }
+      if (view.kind === "std" && view.key === "account") {
+        return {
+          userPrompt: "📊 وضعیت اشتراک من",
+          text: "اشتراک شما: sara_nx42\nوضعیت: فعال ✅\nطرح فعلی: یک‌ماهه ۳۰ گیگ (مصرف: ۶.۰ گیگابایت)\nحجم کل: ۳۰ گیگابایت | باقیمانده: ۲۴.۰ گیگابایت\nتاریخ انقضا: 2027-01-30",
+          showDeliveryExtras: true,
+        };
+      }
+    }
+
     if (view.kind === "menu") {
       return {
         userPrompt: "/start",
-        text:
-          welcomeMessage.trim() ||
-          `سلام! به ربات فروش ${resellerName || "نکسورا"} خوش آمدید.\nاز منوی زیر گزینهٔ مورد نظر خود را انتخاب کنید:`,
+        text: `پنل عملیاتی نماینده «${resellerName || "نکسورا"}» در نکسورا\nیکی از بخش‌های زیر را انتخاب کنید:`,
         showDeliveryExtras: false,
       };
     }
@@ -276,12 +301,43 @@ function TelegramBotPreview({
       aria-label="پیش‌نمایش زندهٔ ربات"
       className="min-w-0 lg:sticky lg:top-20"
     >
-      <div className="mb-2 flex items-center justify-between px-1">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Sparkles size={14} className="text-accent-ink" aria-hidden="true" />
           پیش‌نمایش زندهٔ ربات
         </span>
-        <span className="text-[11px] text-muted">دکمه‌ها قابل کلیک هستند</span>
+        <div
+          role="group"
+          aria-label="نمای پیش‌نمایش ربات"
+          className="inline-flex rounded-lg border border-border bg-surface-secondary p-0.5 text-[11px]"
+        >
+          <button
+            type="button"
+            aria-pressed={previewRole === "operator"}
+            onClick={() => {
+              setPreviewRole("operator");
+              setView({ kind: "menu" });
+            }}
+            className={`min-h-7 rounded-md border-0 px-2 py-0.5 font-semibold transition ${
+              previewRole === "operator" ? "bg-accent text-white" : "bg-transparent text-muted"
+            }`}
+          >
+            نمای مدیر
+          </button>
+          <button
+            type="button"
+            aria-pressed={previewRole === "customer"}
+            onClick={() => {
+              setPreviewRole("customer");
+              setView({ kind: "menu" });
+            }}
+            className={`min-h-7 rounded-md border-0 px-2 py-0.5 font-semibold transition ${
+              previewRole === "customer" ? "bg-accent text-white" : "bg-transparent text-muted"
+            }`}
+          >
+            نمای مشتری
+          </button>
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-[24px] border border-border-strong bg-surface shadow-lg">
@@ -309,10 +365,18 @@ function TelegramBotPreview({
                       ? "font-medium text-success"
                       : status === "error"
                         ? "font-medium text-danger"
-                        : "text-accent-ink"
+                        : status === "disabled"
+                          ? "font-medium text-warning"
+                          : "text-muted"
                   }
                 >
-                  {status === "error" ? "خطای اتصال" : "ربات فعال"}
+                  {status === "active"
+                    ? "ربات فعال"
+                    : status === "error"
+                      ? "خطای اتصال"
+                      : status === "disabled"
+                        ? "غیرفعال"
+                        : "تنظیم‌نشده"}
                 </span>
               </div>
             </div>
@@ -381,23 +445,42 @@ function TelegramBotPreview({
             <div className="mt-1.5 grid gap-1.5">
               {view.kind === "menu" ? (
                 <>
-                  {stdRows.map((row, rowIdx) => (
-                    <div
-                      key={`std-row-${rowIdx}`}
-                      className={`grid gap-1.5 ${row.length === 2 ? "grid-cols-2" : "grid-cols-1"}`}
-                    >
-                      {row.map((btn) => (
+                  {previewRole === "customer" ? (
+                    <>
+                      {[
+                        { key: "plans", label: "🏷️ مشاهدهٔ طرح‌ها" },
+                        { key: "account", label: "📊 وضعیت اشتراک من" },
+                        { key: "support", label: "🆘 پشتیبانی" },
+                      ].map((btn) => (
                         <button
-                          key={btn.key}
+                          key={`cust-${btn.key}`}
                           type="button"
                           onClick={() => setView({ kind: "std", key: btn.key, label: btn.label })}
                           className="flex min-h-9 w-full items-center justify-center rounded-xl border border-border-strong/80 bg-surface/95 px-2.5 py-1.5 text-center text-[11.5px] font-medium text-foreground shadow-2xs transition hover:border-accent-border hover:bg-accent-soft/55"
                         >
-                          <span className="truncate">{btn.label}</span>
+                          {btn.label}
                         </button>
                       ))}
-                    </div>
-                  ))}
+                    </>
+                  ) : (
+                    stdRows.map((row, rowIdx) => (
+                      <div
+                        key={`std-row-${rowIdx}`}
+                        className={`grid gap-1.5 ${row.length === 2 ? "grid-cols-2" : "grid-cols-1"}`}
+                      >
+                        {row.map((btn) => (
+                          <button
+                            key={btn.key}
+                            type="button"
+                            onClick={() => setView({ kind: "std", key: btn.key, label: btn.label })}
+                            className="flex min-h-9 w-full items-center justify-center rounded-xl border border-border-strong/80 bg-surface/95 px-2.5 py-1.5 text-center text-[11.5px] font-medium text-foreground shadow-2xs transition hover:border-accent-border hover:bg-accent-soft/55"
+                          >
+                            <span className="truncate">{btn.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ))
+                  )}
 
                   {customRows.map((row, rowIdx) => (
                     <div
@@ -450,7 +533,7 @@ function TelegramBotPreview({
                   className="flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-border-strong/80 bg-surface/95 px-3 py-1.5 text-[11.5px] font-medium text-foreground shadow-2xs transition hover:border-accent-border hover:bg-accent-soft/55"
                 >
                   <Home size={13} aria-hidden="true" />
-                  🏠 بازگشت به منوی اصلی
+                  بازگشت به منوی اصلی
                 </button>
               )}
             </div>
@@ -500,7 +583,7 @@ function BotStudio({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  const canTestAndPair = mode === "reseller" || mode === "admin-direct";
+  const canTestAndPair = true;
   const baseEndpoint =
     mode === "reseller"
       ? "/bot"
@@ -603,6 +686,7 @@ function BotStudio({
 
   async function saveBot(event: FormEvent) {
     event.preventDefault();
+    if (busy) return;
     setError("");
     setMessage("");
     setWebhookSecret("");
@@ -717,19 +801,40 @@ function BotStudio({
   }
 
   async function runConnectivityTest() {
-    if (!canTestAndPair) return;
+    if (!canTestAndPair || busy) return;
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      const endpoint = mode === "admin-direct" ? "/admin/direct-bot/test" : "/bot/test";
-      const res = await api<{ data: { ok: boolean; message: string; bot: TelegramBotItem } }>(
-        endpoint,
-        "POST",
-      );
+      const endpoint =
+        mode === "admin-direct"
+          ? "/admin/direct-bot/test"
+          : mode === "admin-reseller"
+            ? `/admin/resellers/${resellerId}/bot/test`
+            : "/bot/test";
+      const res = await api<{
+        data: {
+          ok: boolean;
+          message: string;
+          bot: TelegramBotItem;
+          webhook_info?: {
+            url_set: boolean;
+            url_matches: boolean | null;
+            pending_update_count: number;
+            last_error_message: string;
+          } | null;
+        };
+      }>(endpoint, "POST");
       setBot(res.data.bot);
-      if (res.data.ok) setMessage(res.data.message);
-      else setError(res.data.message);
+      if (res.data.ok) {
+        const wh = res.data.webhook_info;
+        const whNote = wh
+          ? wh.url_set
+            ? ` (وب‌هوک متصل · صف انتظار: ${digits(wh.pending_update_count)}${wh.last_error_message ? ` · خطا: ${wh.last_error_message}` : ""})`
+            : " (هشدار: وب‌هوک هنوز روی تلگرام ثبت نشده است)"
+          : "";
+        setMessage(`${res.data.message}${whNote}`);
+      } else setError(res.data.message);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -738,12 +843,16 @@ function BotStudio({
   }
 
   async function requestPairingCode() {
-    if (!canTestAndPair) return;
+    if (!canTestAndPair || busy) return;
     setBusy(true);
     setError("");
     try {
       const endpoint =
-        mode === "admin-direct" ? "/admin/direct-bot/pairing-code" : "/bot/pairing-code";
+        mode === "admin-direct"
+          ? "/admin/direct-bot/pairing-code"
+          : mode === "admin-reseller"
+            ? `/admin/resellers/${resellerId}/bot/pairing-code`
+            : "/bot/pairing-code";
       const res = await api<{ data: { code: string; expires_at: string } }>(
         endpoint,
         "POST",
@@ -1278,6 +1387,7 @@ export default function BotPage({ me }: { me: Me }) {
   }, [admin, editingTarget, revision]);
 
   async function toggleAdminBot(row: AdminBotRow) {
+    if (busy) return;
     setBusy(true);
     setError("");
     setMessage("");
@@ -1316,14 +1426,16 @@ export default function BotPage({ me }: { me: Me }) {
               ربات شخصی مدیر
             </MotionButton>
           )}
-          <MotionButton
-            className="secondary px-3.5"
-            disabled={admin && editingTarget === null ? loading : false}
-            onClick={() => setRevision((v) => v + 1)}
-          >
-            <RefreshCw size={16} aria-hidden="true" />
-            تازه‌سازی
-          </MotionButton>
+          {(!admin || editingTarget === null) && (
+            <MotionButton
+              className="secondary px-3.5"
+              disabled={admin && editingTarget === null ? loading : false}
+              onClick={() => setRevision((v) => v + 1)}
+            >
+              <RefreshCw size={16} aria-hidden="true" />
+              تازه‌سازی
+            </MotionButton>
+          )}
         </div>
       </header>
 
