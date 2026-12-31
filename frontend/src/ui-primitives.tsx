@@ -205,7 +205,12 @@ export function MoneyInput({
   );
 
   useEffect(() => {
-    if (controlled && !focused.current) setDisplayValue(formatIntegerInput(value));
+    if (!controlled) return;
+    const nextRaw = normalizeDigits(String(value ?? "")).replace(/\D/g, "");
+    const curRaw = normalizeDigits(displayValue).replace(/\D/g, "");
+    if (nextRaw !== curRaw || !focused.current) {
+      setDisplayValue(formatIntegerInput(value));
+    }
   }, [controlled, value]);
 
   useLayoutEffect(() => {

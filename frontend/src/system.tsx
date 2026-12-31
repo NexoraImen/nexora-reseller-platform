@@ -805,6 +805,7 @@ export default function SystemPage() {
                 </div>
 
                 <Field
+                  group
                   label="قالب سه‌بعدی صفحهٔ اشتراک مشتریان مستقیم مدیر"
                   hint="پس از انتخاب قالب، روی دکمهٔ ذخیره کلیک کنید."
                 >

@@ -62,6 +62,7 @@ function AdjustModal({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (busy) return;
     const numeric = Number(normalizeDigits(amount).replace(/[,٬_\s]/g, ""));
     if (!Number.isSafeInteger(numeric) || numeric < 1 || numeric > 10_000_000_000) {
       setError("مبلغ باید یک عدد صحیح بین ۱ تا ۱۰ میلیارد تومان باشد.");
@@ -452,8 +453,11 @@ export default function WalletPage({ me }: { me: Me }) {
                     </td>
                     <td className="font-semibold text-foreground tabular-nums">
                       <span className="mobile-label" aria-hidden="true">مبلغ</span>
-                      {item.direction === "credit" ? "+" : "-"}
-                      {digits(item.amount)} تومان
+                      <bdi dir="ltr">
+                        {item.direction === "credit" ? "+" : "-"}
+                        {digits(item.amount)}
+                      </bdi>{" "}
+                      تومان
                     </td>
                     <td className="text-muted">
                       <span className="mobile-label" aria-hidden="true">مرجع</span>

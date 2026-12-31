@@ -98,19 +98,22 @@ export function ConnectHub({
         </button>
       </div>
 
-      {/* Direct Subscription URL Readout */}
+      {/* Direct Subscription URL Readout (selectable for manual copy fallback) */}
       <div className="sub-surface-soft flex min-w-0 items-center justify-between gap-2.5 px-3 py-2">
         <span className="shrink-0 text-[11.5px] font-medium" style={{ color: "var(--sub-muted)" }}>
           نشانی اشتراک
         </span>
-        <code
+        <input
+          type="text"
+          readOnly
           dir="ltr"
-          className="min-w-0 flex-1 truncate text-end text-xs"
-          style={{ fontFamily: "var(--sub-mono)", color: "var(--sub-text)" }}
+          aria-label="نشانی مستقیم اشتراک"
+          value={data.subscription_url}
+          onFocus={(e) => e.currentTarget.select()}
           title={data.subscription_url}
-        >
-          {data.subscription_url}
-        </code>
+          className="min-w-0 flex-1 border-0 bg-transparent text-end text-xs outline-none"
+          style={{ fontFamily: "var(--sub-mono)", color: "var(--sub-text)" }}
+        />
       </div>
 
       {/* Platform Switcher + Branded App Deep Links */}
@@ -123,6 +126,24 @@ export function ConnectHub({
             role="tablist"
             aria-label="انتخاب سیستم‌عامل"
             className="sub-surface-soft inline-flex max-w-full flex-wrap gap-1 p-1"
+            onKeyDown={(e) => {
+              const idx = PLATFORM_TABS.findIndex((t) => t.id === platform);
+              if (idx === -1) return;
+              let nextIdx = -1;
+              if (e.key === "ArrowLeft") nextIdx = (idx + 1) % PLATFORM_TABS.length;
+              else if (e.key === "ArrowRight")
+                nextIdx = (idx - 1 + PLATFORM_TABS.length) % PLATFORM_TABS.length;
+              else if (e.key === "Home") nextIdx = 0;
+              else if (e.key === "End") nextIdx = PLATFORM_TABS.length - 1;
+              if (nextIdx !== -1) {
+                e.preventDefault();
+                const nextTab = PLATFORM_TABS[nextIdx];
+                setPlatform(nextTab.id);
+                setActiveHint("");
+                const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                btns[nextIdx]?.focus();
+              }
+            }}
           >
             {PLATFORM_TABS.map((tab) => {
               const Icon = tab.icon;
@@ -133,11 +154,12 @@ export function ConnectHub({
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
                   onClick={() => {
                     setPlatform(tab.id);
                     setActiveHint("");
                   }}
-                  className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-[9px] border-0 px-2.5 py-1.5 text-xs font-semibold transition-colors"
+                  className="inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-[9px] border-0 px-3 py-1.5 text-xs font-semibold transition-colors"
                   style={{
                     background: selected ? "var(--sub-accent)" : "transparent",
                     color: selected ? "var(--sub-accent-contrast)" : "var(--sub-muted)",

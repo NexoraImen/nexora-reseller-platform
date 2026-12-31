@@ -27,11 +27,11 @@ import {
   Wallet,
 } from "lucide-react";
 import { api, ApiError, type Me } from "./api";
-import { Overview } from "./dashboard";
 import Login from "./login";
 import { MotionButton } from "./motion-ui";
 import { errorText, Modal } from "./shared-ui";
 import { SkeletonRows, StatusBanner } from "./ui-primitives";
+const Overview = lazy(() => import("./dashboard").then((m) => ({ default: m.Overview })));
 const Records = lazy(() => import("./records"));
 const AuditPage = lazy(() => import("./audit"));
 const WalletPage = lazy(() => import("./wallet"));

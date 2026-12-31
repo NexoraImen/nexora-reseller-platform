@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, X } from "lucide-react";
 import type { SubscriptionPageData } from "../types";
 import { copyTextSafely } from "../utils/format";
@@ -12,30 +12,64 @@ export function QrModal({
   data: SubscriptionPageData;
   onClose: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const timerRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) {
+      setCopyState("idle");
+      return undefined;
+    }
+    const previous = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") onClose();
+      if (ev.key === "Escape") {
+        onCloseRef.current();
+        return;
+      }
+      if (ev.key === "Tab" && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (timerRef.current) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      previous?.focus();
+    };
+  }, [open]);
 
   if (!open) return null;
 
   async function copyUrl() {
     const ok = await copyTextSafely(data.subscription_url);
-    if (ok) {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    }
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    setCopyState(ok ? "copied" : "error");
+    timerRef.current = window.setTimeout(() => setCopyState("idle"), 2400);
   }
 
   return (
     <div
-      className="sub-qr-backdrop"
+      className="sub-qr-backdrop overflow-y-auto py-4"
       role="dialog"
       aria-modal="true"
       aria-label="کد QR اشتراک"
@@ -44,7 +78,8 @@ export function QrModal({
       }}
     >
       <div
-        className="sub-surface w-full max-w-[380px] space-y-4 p-5"
+        ref={dialogRef}
+        className="sub-surface my-auto max-h-[90dvh] w-full max-w-[380px] space-y-4 overflow-y-auto p-5"
         style={{ background: "var(--sub-surface-solid)" }}
       >
         <div className="flex items-center justify-between gap-3">
@@ -55,8 +90,9 @@ export function QrModal({
             </p>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
-            className="sub-btn-secondary !min-h-[40px] !w-[40px] !p-0"
+            className="sub-btn-secondary !min-h-[44px] !w-[44px] !p-0"
             aria-label="بستن پنجرهٔ کد QR"
             onClick={onClose}
           >
@@ -81,19 +117,32 @@ export function QrModal({
           </div>
         </div>
 
-        <div className="sub-surface-soft px-3 py-2 text-center">
-          <code
+        <div className="sub-surface-soft px-3 py-2">
+          <input
+            type="text"
+            readOnly
             dir="ltr"
-            className="block break-all text-[11.5px]"
+            aria-label="نشانی اشتراک"
+            value={data.subscription_url}
+            onFocus={(e) => e.currentTarget.select()}
+            className="w-full border-0 bg-transparent text-center text-[11.5px] outline-none"
             style={{ fontFamily: "var(--sub-mono)", color: "var(--sub-muted)" }}
-          >
-            {data.subscription_url}
-          </code>
+          />
         </div>
 
         <button type="button" className="sub-btn-primary w-full" onClick={copyUrl}>
-          {copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-          <span>{copied ? "لینک کپی شد" : "کپی نشانی اشتراک"}</span>
+          {copyState === "copied" ? (
+            <Check size={16} aria-hidden="true" />
+          ) : (
+            <Copy size={16} aria-hidden="true" />
+          )}
+          <span>
+            {copyState === "copied"
+              ? "لینک کپی شد"
+              : copyState === "error"
+                ? "کپی خودکار نشد — نشانی بالا را انتخاب و کپی کنید"
+                : "کپی نشانی اشتراک"}
+          </span>
         </button>
       </div>
     </div>

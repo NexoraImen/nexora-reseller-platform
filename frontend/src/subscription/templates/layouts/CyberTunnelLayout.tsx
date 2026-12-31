@@ -75,7 +75,28 @@ export function CyberTunnelLayout({
             dir="ltr"
           >
             <span>ENCRYPTED TUNNEL</span>
-            <span style={{ color: "var(--sub-accent)" }}>TLS 1.3 · ACTIVE</span>
+            <span
+              style={{
+                color:
+                  data.status === "expired"
+                    ? "#fb7185"
+                    : data.status === "warning"
+                      ? "#fbbf24"
+                      : data.status === "unavailable"
+                        ? "var(--sub-muted)"
+                        : "var(--sub-accent)",
+              }}
+            >
+              {data.status === "expired"
+                ? "TLS 1.3 · EXPIRED"
+                : data.status === "warning"
+                  ? "TLS 1.3 · WARNING"
+                  : data.status === "ready"
+                    ? "TLS 1.3 · READY"
+                    : data.status === "unavailable"
+                      ? "TLS 1.3 · OFFLINE"
+                      : "TLS 1.3 · ACTIVE"}
+            </span>
           </div>
         </div>
 

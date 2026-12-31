@@ -151,6 +151,9 @@ function createSoftParticles(
 
 function disposeObject3D(root: THREE.Object3D): void {
   root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) {
+      obj.dispose();
+    }
     const disposable = obj as THREE.Mesh & THREE.Points & THREE.LineSegments;
     if (disposable.geometry) {
       disposable.geometry.dispose();

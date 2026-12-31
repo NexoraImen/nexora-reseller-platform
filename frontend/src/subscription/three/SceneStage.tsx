@@ -3,15 +3,23 @@ import type { SubscriptionStatus, SubscriptionTemplateId } from "../types";
 import { FallbackVisual } from "../components/FallbackVisual";
 import type { SceneController } from "./engine";
 
+let cachedWebGLSupport: boolean | null = null;
+
 function isWebGLSupported(): boolean {
+  if (cachedWebGLSupport !== null) return cachedWebGLSupport;
   if (typeof window === "undefined" || typeof document === "undefined") return false;
   try {
     const testCanvas = document.createElement("canvas");
     const gl =
       testCanvas.getContext("webgl2", { failIfMajorPerformanceCaveat: false }) ||
       testCanvas.getContext("webgl", { failIfMajorPerformanceCaveat: false });
-    return Boolean(gl);
+    cachedWebGLSupport = Boolean(gl);
+    if (gl && "getExtension" in gl) {
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+    return cachedWebGLSupport;
   } catch {
+    cachedWebGLSupport = false;
     return false;
   }
 }

@@ -89,6 +89,7 @@ export function Field({
   error,
   required,
   htmlFor,
+  group = false,
   children,
 }: {
   label: string;
@@ -96,6 +97,7 @@ export function Field({
   error?: string;
   required?: boolean;
   htmlFor?: string;
+  group?: boolean;
   children: ReactNode;
 }) {
   const labelClasses = `text-[12.5px] font-medium text-muted ${
@@ -109,6 +111,16 @@ export function Field({
   ) : hint ? (
     <span className="text-[11.5px] leading-5 text-muted/85">{hint}</span>
   ) : null;
+
+  if (group) {
+    return (
+      <div className="field mb-3 grid min-w-0 grid-cols-1 gap-1.5 [&>*]:min-w-0">
+        <span className={labelClasses}>{label}</span>
+        {children}
+        {feedback}
+      </div>
+    );
+  }
 
   if (htmlFor) {
     return (
@@ -184,7 +196,7 @@ export function Modal({
       inert={!isPresent}
       className={
         drawer
-          ? "app-dialog drawer w-[min(320px,calc(100vw-32px))] bg-shell"
+          ? "app-dialog drawer bg-shell"
           : `app-dialog bg-surface ${
               wide ? "w-[min(760px,calc(100vw-24px))]" : "w-[min(460px,calc(100vw-32px))]"
             }`

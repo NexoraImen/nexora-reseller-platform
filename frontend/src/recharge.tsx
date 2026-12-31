@@ -65,6 +65,7 @@ export default function RechargePanel({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (busy) return;
     const value = Number(normalizeDigits(amount).replace(/[,٬_\s]/g, ""));
     if (!Number.isSafeInteger(value) || value < 1 || value > 10_000_000_000) {
       setError("مبلغ صحیح بین ۱ تا ۱۰ میلیارد تومان وارد کنید.");
@@ -85,7 +86,7 @@ export default function RechargePanel({
 
   async function review(event: FormEvent) {
     event.preventDefault();
-    if (!reviewing) return;
+    if (busy || !reviewing) return;
     if (reviewNote.trim().length < 4) {
       setError("شرح بررسی باید حداقل ۴ نویسه باشد.");
       return;

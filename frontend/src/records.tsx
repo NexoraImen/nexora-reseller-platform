@@ -290,6 +290,7 @@ function RecordForm({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError("");
     setFields({});
@@ -301,9 +302,8 @@ function RecordForm({
       }
       body.max_customers = Number(normalizeDigits(String(body.max_customers)));
       if (body.low_balance_threshold_toman !== undefined) {
-        body.low_balance_threshold_toman = Number(
-          normalizeDigits(String(body.low_balance_threshold_toman)).replace(/\D/g, "") || "200000",
-        );
+        const cleanedThreshold = normalizeDigits(String(body.low_balance_threshold_toman)).replace(/\D/g, "");
+        body.low_balance_threshold_toman = cleanedThreshold === "" ? 0 : Number(cleanedThreshold);
       }
       body.subscription_brand = String(body.subscription_brand ?? "").trim();
       body.subscription_template = resellerTemplate;
@@ -455,6 +455,7 @@ function RecordForm({
                 />
               </Field>
               <Field
+                group
                 label="قالب صفحهٔ سه‌بعدی اشتراک مشتریان"
                 hint="هر نماینده می‌تواند ظاهر اختصاصی صفحهٔ لینک اشتراک مشتریان خود را داشته باشد."
               >
@@ -963,6 +964,7 @@ function BrandingModal({
                   </p>
                 </div>
                 <Field
+                  group
                   label="قالب سه‌بعدی صفحهٔ لینک اشتراک"
                   hint="وقتی مشتری لینک اشتراک را در مرورگر باز می‌کند، وضعیت حجم، تاریخ و دکمه‌های اتصال با این قالب نمایش داده می‌شود."
                 >
@@ -1517,7 +1519,7 @@ export default function Records({
                                 </bdi>
                                 <button
                                   type="button"
-                                  className="inline-flex size-5 min-h-0 shrink-0 items-center justify-center rounded border-0 bg-transparent p-0 text-muted transition-colors hover:bg-surface-secondary hover:text-foreground"
+                                  className="inline-flex size-8 min-h-8 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-muted transition-colors hover:bg-surface-secondary hover:text-foreground"
                                   title="کپی نام کاربری"
                                   aria-label={`کپی نام کاربری ${serviceUsername}`}
                                   onClick={(e) => {

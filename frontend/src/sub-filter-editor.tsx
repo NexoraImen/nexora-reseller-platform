@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -21,6 +21,7 @@ import {
 import {
   api,
   digits,
+  normalizeDigits,
   type CountryCatalogItem,
   type ScannedNodeItem,
   type ScannedNodesPayload,
@@ -338,6 +339,32 @@ export function SubscriptionFilterEditor({
   );
   const [includeText, setIncludeText] = useState(() => value.include_keywords.join("، "));
   const [excludeText, setExcludeText] = useState(() => value.exclude_keywords.join("، "));
+  const [maxDevicesDraft, setMaxDevicesDraft] = useState(() =>
+    String(value.guard_default_max_devices ?? 1),
+  );
+  const [maxNodesDraft, setMaxNodesDraft] = useState(() => String(value.max_nodes ?? 0));
+
+  useEffect(() => {
+    const parsed = parseKeywordsInput(includeText);
+    if (parsed.join("|") !== value.include_keywords.join("|")) {
+      setIncludeText(value.include_keywords.join("، "));
+    }
+  }, [value.include_keywords]);
+
+  useEffect(() => {
+    const parsed = parseKeywordsInput(excludeText);
+    if (parsed.join("|") !== value.exclude_keywords.join("|")) {
+      setExcludeText(value.exclude_keywords.join("، "));
+    }
+  }, [value.exclude_keywords]);
+
+  useEffect(() => {
+    setMaxDevicesDraft(String(value.guard_default_max_devices ?? 1));
+  }, [value.guard_default_max_devices]);
+
+  useEffect(() => {
+    setMaxNodesDraft(String(value.max_nodes ?? 0));
+  }, [value.max_nodes]);
 
   const lockedForUser = !isAdmin && globalFilterLocked;
   const catalog = countryCatalog && countryCatalog.length > 0 ? countryCatalog : FALLBACK_CATALOG;
@@ -839,7 +866,7 @@ export function SubscriptionFilterEditor({
         </div>
 
         {/* Mode selector */}
-        <div className="grid grid-cols-3 gap-1.5 rounded-control border border-border bg-surface p-1">
+        <div className="grid grid-cols-1 gap-1.5 rounded-control border border-border bg-surface p-1 sm:grid-cols-3">
           {[
             { id: "all" as const, label: "همهٔ لوکیشن‌ها" },
             { id: "allow" as const, label: "فقط انتخاب‌شده‌ها" },
@@ -959,7 +986,7 @@ export function SubscriptionFilterEditor({
                         </span>
                         <button
                           type="button"
-                          className="rounded p-0.5 text-muted hover:bg-surface hover:text-foreground disabled:opacity-30"
+                          className="min-h-7 rounded p-1 text-muted hover:bg-surface hover:text-foreground disabled:opacity-30"
                           disabled={idx === 0 || lockedForUser}
                           onClick={() => moveCountryOrder(code, -1)}
                           aria-label={`افزایش اولویت ${item?.name_fa || code}`}
@@ -968,7 +995,7 @@ export function SubscriptionFilterEditor({
                         </button>
                         <button
                           type="button"
-                          className="rounded p-0.5 text-muted hover:bg-surface hover:text-foreground disabled:opacity-30"
+                          className="min-h-7 rounded p-1 text-muted hover:bg-surface hover:text-foreground disabled:opacity-30"
                           disabled={idx === orderedSelectedCountries.length - 1 || lockedForUser}
                           onClick={() => moveCountryOrder(code, 1)}
                           aria-label={`کاهش اولویت ${item?.name_fa || code}`}
@@ -1107,6 +1134,7 @@ export function SubscriptionFilterEditor({
           <div className="rounded-control border border-border bg-surface-tertiary/60">
             <button
               type="button"
+              aria-expanded={showPerCountryNames}
               className="flex w-full items-center justify-between gap-2 bg-transparent px-3 py-2 text-xs font-semibold text-foreground"
               onClick={() => setShowPerCountryNames((v) => !v)}
             >
@@ -1173,91 +1201,63 @@ export function SubscriptionFilterEditor({
           {value.guard_enabled && (
             <div className="grid gap-3 border-t border-border pt-3">
               <div className="grid gap-2.5 sm:grid-cols-2">
-                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
-                  <div className="min-w-0">
-                    <strong className="block text-[11.5px] font-semibold text-foreground">
-                      قفل سخت‌افزاری HWID (اپلیکیشن Happ)
-                    </strong>
-                    <span className="text-[10.5px] text-muted">
-                      ارسال هدر رسمی اجبار HWID + ثبت مدل گوشی
-                    </span>
-                  </div>
-                  <ToggleSwitch
-                    checked={value.guard_hwid_enabled !== false}
-                    onChange={(checked) => update({ guard_hwid_enabled: checked })}
-                    disabled={lockedForUser}
-                    label="قفل HWID برای Happ"
-                  />
-                </div>
+                <ToggleSwitch
+                  checked={value.guard_hwid_enabled !== false}
+                  onChange={(checked) => update({ guard_hwid_enabled: checked })}
+                  disabled={lockedForUser}
+                  label="قفل سخت‌افزاری HWID (اپلیکیشن Happ)"
+                  description="ارسال هدر رسمی اجبار HWID + ثبت مدل گوشی"
+                />
 
-                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
-                  <div className="min-w-0">
-                    <strong className="block text-[11.5px] font-semibold text-foreground">
-                      قفل مخفی‌سازی و کپی در Happ
-                    </strong>
-                    <span className="text-[10.5px] text-muted">
-                      ارسال hide-settings: 1 برای جلوگیری از Share کانفیگ
-                    </span>
-                  </div>
-                  <ToggleSwitch
-                    checked={value.happ_hide_settings !== false}
-                    onChange={(checked) => update({ happ_hide_settings: checked })}
-                    disabled={lockedForUser}
-                    label="مخفی‌سازی تنظیمات در Happ"
-                  />
-                </div>
+                <ToggleSwitch
+                  checked={value.happ_hide_settings !== false}
+                  onChange={(checked) => update({ happ_hide_settings: checked })}
+                  disabled={lockedForUser}
+                  label="قفل مخفی‌سازی و کپی در Happ"
+                  description="ارسال hide-settings: 1 برای جلوگیری از Share کانفیگ"
+                />
 
-                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
-                  <div className="min-w-0">
-                    <strong className="block text-[11.5px] font-semibold text-foreground">
-                      ثبت و قفل IP (v2rayNG / V2Box / بقیه)
-                    </strong>
-                    <span className="text-[10.5px] text-muted">
-                      ثبت IP مشتری در اولین دریافت و مسدودی IP غیرمجاز
-                    </span>
-                  </div>
-                  <ToggleSwitch
-                    checked={value.guard_ip_lock_enabled !== false}
-                    onChange={(checked) => update({ guard_ip_lock_enabled: checked })}
-                    disabled={lockedForUser}
-                    label="ثبت و قفل IP"
-                  />
-                </div>
+                <ToggleSwitch
+                  checked={value.guard_ip_lock_enabled !== false}
+                  onChange={(checked) => update({ guard_ip_lock_enabled: checked })}
+                  disabled={lockedForUser}
+                  label="ثبت و قفل IP (v2rayNG / V2Box / بقیه)"
+                  description="ثبت IP مشتری در اولین دریافت و مسدودی IP غیرمجاز"
+                />
 
-                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
-                  <div className="min-w-0">
-                    <strong className="block text-[11.5px] font-semibold text-foreground">
-                      قطع کامل ساب هنگام ورود IP غیرمجاز
-                    </strong>
-                    <span className="text-[10.5px] text-muted">
-                      کل اشتراک قفل می‌شود تا شما از پنل آزادش کنید
-                    </span>
-                  </div>
-                  <ToggleSwitch
-                    checked={Boolean(value.guard_auto_suspend_on_violation)}
-                    onChange={(checked) => update({ guard_auto_suspend_on_violation: checked })}
-                    disabled={lockedForUser}
-                    label="قطع کامل ساب هنگام تخلف"
-                  />
-                </div>
+                <ToggleSwitch
+                  checked={Boolean(value.guard_auto_suspend_on_violation)}
+                  onChange={(checked) => update({ guard_auto_suspend_on_violation: checked })}
+                  disabled={lockedForUser}
+                  label="قطع کامل ساب هنگام ورود IP غیرمجاز"
+                  description="کل اشتراک قفل می‌شود تا شما از پنل آزادش کنید"
+                />
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <Field label="سقف پیش‌فرض دستگاه / IP مجاز">
                   <input
-                    type="number"
-                    min={1}
-                    max={20}
+                    type="text"
+                    inputMode="numeric"
                     dir="ltr"
                     disabled={lockedForUser}
-                    value={value.guard_default_max_devices ?? 1}
+                    value={maxDevicesDraft}
                     onChange={(e) => {
-                      const n = Math.max(1, Math.min(20, Number(e.target.value) || 1));
+                      const clean = normalizeDigits(e.target.value).replace(/\D/g, "").slice(0, 2);
+                      setMaxDevicesDraft(clean);
+                      if (clean) {
+                        const n = Math.max(1, Math.min(20, Number(clean)));
+                        update({ guard_default_max_devices: n });
+                      }
+                    }}
+                    onBlur={() => {
+                      const n = Math.max(1, Math.min(20, Number(maxDevicesDraft) || 1));
+                      setMaxDevicesDraft(String(n));
                       update({ guard_default_max_devices: n });
                     }}
                   />
                 </Field>
-                <Field label="دقت تطابق IP (برای V2Ray/V2Box)">
+                <Field group label="دقت تطابق IP (برای V2Ray/V2Box)">
                   <div className="grid grid-cols-2 gap-1 rounded-control border border-border bg-surface-tertiary p-1">
                     {[
                       { id: "exact" as const, label: "IP دقیق" },
@@ -1266,9 +1266,10 @@ export function SubscriptionFilterEditor({
                       <button
                         key={opt.id}
                         type="button"
+                        aria-pressed={(value.guard_ip_match_mode ?? "exact") === opt.id}
                         disabled={lockedForUser}
                         onClick={() => update({ guard_ip_match_mode: opt.id })}
-                        className={`rounded px-2 py-1 text-[11px] font-semibold ${
+                        className={`min-h-9 rounded px-2 py-1 text-[11px] font-semibold ${
                           (value.guard_ip_match_mode ?? "exact") === opt.id
                             ? "bg-accent text-white"
                             : "bg-transparent text-muted"
@@ -1279,20 +1280,13 @@ export function SubscriptionFilterEditor({
                     ))}
                   </div>
                 </Field>
-                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
-                  <div className="min-w-0">
-                    <strong className="block text-[11.5px] font-semibold text-foreground">
-                      الزام فقط Happ
-                    </strong>
-                    <span className="text-[10.5px] text-muted">رد کلاینت‌های بدون HWID</span>
-                  </div>
-                  <ToggleSwitch
-                    checked={Boolean(value.guard_happ_only)}
-                    onChange={(checked) => update({ guard_happ_only: checked })}
-                    disabled={lockedForUser}
-                    label="الزام فقط Happ"
-                  />
-                </div>
+                <ToggleSwitch
+                  checked={Boolean(value.guard_happ_only)}
+                  onChange={(checked) => update({ guard_happ_only: checked })}
+                  disabled={lockedForUser}
+                  label="الزام فقط Happ"
+                  description="رد کلاینت‌های بدون HWID"
+                />
               </div>
 
               <Field
@@ -1315,6 +1309,7 @@ export function SubscriptionFilterEditor({
         <div className="rounded-control border border-border bg-surface">
           <button
             type="button"
+            aria-expanded={showAdvanced}
             className="flex w-full items-center justify-between gap-2 bg-transparent px-3 py-2.5 text-xs font-semibold text-foreground"
             onClick={() => setShowAdvanced((v) => !v)}
           >
@@ -1358,14 +1353,22 @@ export function SubscriptionFilterEditor({
               <div className="grid gap-3 sm:grid-cols-3">
                 <Field label="حداکثر تعداد سرور (۰ = نامحدود)">
                   <input
-                    type="number"
-                    min={0}
-                    max={50}
+                    type="text"
+                    inputMode="numeric"
                     dir="ltr"
                     disabled={lockedForUser}
-                    value={value.max_nodes}
+                    value={maxNodesDraft}
                     onChange={(e) => {
-                      const n = Math.max(0, Math.min(50, Number(e.target.value) || 0));
+                      const clean = normalizeDigits(e.target.value).replace(/\D/g, "").slice(0, 2);
+                      setMaxNodesDraft(clean);
+                      if (clean !== "") {
+                        const n = Math.max(0, Math.min(50, Number(clean)));
+                        update({ max_nodes: n, enabled: n > 0 ? true : value.enabled });
+                      }
+                    }}
+                    onBlur={() => {
+                      const n = Math.max(0, Math.min(50, Number(maxNodesDraft) || 0));
+                      setMaxNodesDraft(String(n));
                       update({ max_nodes: n, enabled: n > 0 ? true : value.enabled });
                     }}
                   />

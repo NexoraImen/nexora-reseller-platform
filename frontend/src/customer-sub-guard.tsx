@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Ban,
   CheckCircle2,
@@ -53,6 +53,8 @@ export function CustomerSubGuardPanel({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const refreshControllerRef = useRef<AbortController | null>(null);
+
   const loadState = useCallback(
     async (signal?: AbortSignal) => {
       setLoading(true);
@@ -70,7 +72,10 @@ export function CustomerSubGuardPanel({
   );
 
   useEffect(() => {
+    setState(null);
     const controller = new AbortController();
+    refreshControllerRef.current?.abort();
+    refreshControllerRef.current = controller;
     void loadState(controller.signal);
     return () => controller.abort();
   }, [loadState]);
@@ -212,9 +217,14 @@ export function CustomerSubGuardPanel({
 
           <button
             type="button"
-            className="secondary min-h-8 px-2.5 py-1 text-[11.5px]"
+            className="secondary min-h-9 px-2.5 py-1 text-[11.5px]"
             disabled={loading || busy}
-            onClick={() => void loadState()}
+            onClick={() => {
+              refreshControllerRef.current?.abort();
+              const ctrl = new AbortController();
+              refreshControllerRef.current = ctrl;
+              void loadState(ctrl.signal);
+            }}
           >
             <RefreshCw size={12} className={loading ? "animate-spin" : ""} aria-hidden="true" />
             بروزرسانی
