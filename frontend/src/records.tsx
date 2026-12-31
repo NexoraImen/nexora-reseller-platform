@@ -52,6 +52,7 @@ import {
 import { AnimatedSelect } from "./animated-select";
 import { AnimatedTabs, MotionButton } from "./motion-ui";
 import { copyToClipboard, errorText, Field, Modal } from "./shared-ui";
+import { CustomerSubGuardPanel } from "./customer-sub-guard";
 import {
   DEFAULT_SUBSCRIPTION_FILTER,
   normalizeFilterState,
@@ -885,6 +886,15 @@ function BrandingModal({
           max_nodes: subFilter.max_nodes,
           remark_template: subFilter.remark_template ?? "",
           country_names: subFilter.country_names ?? {},
+          guard_enabled: Boolean(subFilter.guard_enabled),
+          guard_hwid_enabled: subFilter.guard_hwid_enabled !== false,
+          guard_ip_lock_enabled: subFilter.guard_ip_lock_enabled !== false,
+          guard_ip_match_mode: subFilter.guard_ip_match_mode ?? "exact",
+          guard_auto_suspend_on_violation: Boolean(subFilter.guard_auto_suspend_on_violation),
+          guard_default_max_devices: subFilter.guard_default_max_devices ?? 1,
+          guard_happ_only: Boolean(subFilter.guard_happ_only),
+          happ_hide_settings: subFilter.happ_hide_settings !== false,
+          happ_announce: subFilter.happ_announce ?? "",
         };
       }
       await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", payload);
@@ -1831,7 +1841,7 @@ function CustomerServiceModal({
   onOrderCompleted: () => void;
   close: () => void;
 }) {
-  const [tab, setTab] = useState<"status" | "connect" | "history">("status");
+  const [tab, setTab] = useState<"status" | "connect" | "guard" | "history">("status");
   const [detail, setDetail] = useState<CustomerConnectixDetail | null>(null);
   const [plans, setPlans] = useState<ConnectixPlan[]>([]);
   const [walletAvailable, setWalletAvailable] = useState<number | null>(null);
@@ -2170,6 +2180,7 @@ function CustomerServiceModal({
             items={[
               { id: "status", label: "وضعیت و مصرف", icon: <Activity size={14} /> },
               { id: "connect", label: "لینک اتصال و QR کد", icon: <QrCode size={14} /> },
+              { id: "guard", label: "دستگاه‌ها و قفل IP", icon: <ShieldCheck size={14} /> },
               { id: "history", label: "طرح‌ها، سفارش‌ها و رویدادها", icon: <History size={14} /> },
             ]}
           />
@@ -2188,6 +2199,12 @@ function CustomerServiceModal({
 
         {loading ? (
           <p className="m-0 py-6 text-sm text-muted">در حال دریافت اطلاعات سرویس…</p>
+        ) : tab === "guard" ? (
+          <CustomerSubGuardPanel
+            customerId={customer.id}
+            admin={admin}
+            canManage={canUpdate}
+          />
         ) : tab === "history" ? (
           <div className="grid gap-4 text-[13px]">
             {cx?.plans && cx.plans.length > 0 && (

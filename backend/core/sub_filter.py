@@ -180,6 +180,15 @@ def default_subscription_filter() -> dict[str, Any]:
         "lock_resellers": False,
         "remark_template": "",
         "country_names": {},
+        "guard_enabled": False,
+        "guard_hwid_enabled": True,
+        "guard_ip_lock_enabled": True,
+        "guard_ip_match_mode": "exact",
+        "guard_auto_suspend_on_violation": False,
+        "guard_default_max_devices": 1,
+        "guard_happ_only": False,
+        "happ_hide_settings": True,
+        "happ_announce": "",
     }
 
 
@@ -213,7 +222,12 @@ def has_custom_naming(config: dict[str, Any] | None) -> bool:
 def is_policy_configured(config: dict[str, Any] | None) -> bool:
     if not isinstance(config, dict):
         return False
-    return bool(config.get("enabled") or has_custom_naming(config))
+    return bool(
+        config.get("enabled")
+        or has_custom_naming(config)
+        or config.get("guard_enabled")
+        or config.get("happ_announce")
+    )
 
 
 def format_custom_node_remark(
@@ -312,6 +326,16 @@ def normalize_subscription_filter(raw: Any, *, allow_lock: bool = False) -> dict
         max_nodes = 0
     max_nodes = max(0, min(50, max_nodes))
 
+    ip_match_mode = str(raw.get("guard_ip_match_mode") or "exact").strip().lower()
+    if ip_match_mode not in {"exact", "subnet24"}:
+        ip_match_mode = "exact"
+
+    try:
+        guard_default_max = int(raw.get("guard_default_max_devices") or 1)
+    except (TypeError, ValueError):
+        guard_default_max = 1
+    guard_default_max = max(1, min(20, guard_default_max))
+
     base.update(
         {
             "enabled": bool(raw.get("enabled", False)),
@@ -326,6 +350,15 @@ def normalize_subscription_filter(raw: Any, *, allow_lock: bool = False) -> dict
             "lock_resellers": bool(raw.get("lock_resellers", False)) if allow_lock else False,
             "remark_template": _clean_single_line(raw.get("remark_template"), max_len=80),
             "country_names": _clean_country_names(raw.get("country_names")),
+            "guard_enabled": bool(raw.get("guard_enabled", False)),
+            "guard_hwid_enabled": bool(raw.get("guard_hwid_enabled", True)),
+            "guard_ip_lock_enabled": bool(raw.get("guard_ip_lock_enabled", True)),
+            "guard_ip_match_mode": ip_match_mode,
+            "guard_auto_suspend_on_violation": bool(raw.get("guard_auto_suspend_on_violation", False)),
+            "guard_default_max_devices": guard_default_max,
+            "guard_happ_only": bool(raw.get("guard_happ_only", False)),
+            "happ_hide_settings": bool(raw.get("happ_hide_settings", True)),
+            "happ_announce": _clean_single_line(raw.get("happ_announce"), max_len=180),
         }
     )
     return base

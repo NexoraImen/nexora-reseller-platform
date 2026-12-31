@@ -31,7 +31,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from . import connectix as cx
-from . import sub_filter
+from . import sub_filter, sub_guard
 from . import telegram as tg
 
 if TYPE_CHECKING:
@@ -775,8 +775,9 @@ def build_proxy_response_headers(
     *,
     brand: str,
     support_username: str = "",
+    filter_config: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Build sanitized subscription HTTP headers with white-label profile-title and support link."""
+    """Build sanitized subscription HTTP headers with white-label profile-title, support link & Happ guard."""
     lowered = {str(k).lower(): str(v) for k, v in upstream_headers.items()}
     clean_brand = str(brand or "").strip() or _DEFAULT_BRAND
     headers: dict[str, str] = {
@@ -791,6 +792,16 @@ def build_proxy_response_headers(
     clean_support = str(support_username or "").strip().lstrip("@")
     if clean_support:
         headers["support-url"] = f"https://t.me/{clean_support}"
+
+    if isinstance(filter_config, dict):
+        if filter_config.get("guard_enabled"):
+            if filter_config.get("guard_hwid_enabled", True):
+                headers["subscription-always-hwid-enable"] = "1"
+            if filter_config.get("happ_hide_settings", True):
+                headers["hide-settings"] = "1"
+        announce_text = str(filter_config.get("happ_announce") or "").strip()
+        if announce_text:
+            headers["announce"] = "base64:" + base64.b64encode(announce_text.encode("utf-8")).decode("ascii")
     return headers
 
 
@@ -1201,6 +1212,32 @@ def white_label_subscription(request, token: str) -> HttpResponse:
         response["Vary"] = "Accept, User-Agent"
         return response
 
+    brand = effective_brand_for_reseller(customer.reseller)
+    reseller_raw_filter = getattr(customer.reseller, "subscription_filter", None)
+    global_filter = (
+        sub_filter.normalize_subscription_filter(reseller_raw_filter, allow_lock=True)
+        if getattr(customer.reseller, "is_direct_admin", False)
+        else _lookup_global_subscription_filter()
+    )
+    effective_filter, _ = sub_filter.resolve_effective_filter(reseller_raw_filter, global_filter)
+
+    # Enforce HWID (Happ) and/or IP lock before touching upstream VPN configs
+    guard_decision = sub_guard.evaluate_subscription_access(customer, request, effective_filter)
+    if not guard_decision.allowed:
+        denied = HttpResponse(
+            guard_decision.reason_fa,
+            status=403,
+            content_type="text/plain; charset=utf-8",
+        )
+        denied["Cache-Control"] = "no-store, no-cache"
+        denied["Vary"] = "Accept, User-Agent"
+        denied["X-Sub-Guard-Reason"] = guard_decision.action
+        denied["profile-title"] = "base64:" + base64.b64encode(brand.encode("utf-8")).decode("ascii")
+        denied["announce"] = "base64:" + base64.b64encode(guard_decision.reason_fa.encode("utf-8")).decode(
+            "ascii"
+        )
+        return denied
+
     upstream_url = str(customer.upstream_subscription_url or "").strip()
     if not upstream_url:
         details = cx.show_client(str(customer.connectix_client_id))
@@ -1235,15 +1272,7 @@ def white_label_subscription(request, token: str) -> HttpResponse:
     if upstream_resp.status_code != 200 or len(upstream_resp.content) > _MAX_UPSTREAM_BYTES:
         return HttpResponse(status=502)
 
-    brand = effective_brand_for_reseller(customer.reseller)
     strip_terms = build_strip_terms(customer.connectix_username)
-    reseller_raw_filter = getattr(customer.reseller, "subscription_filter", None)
-    global_filter = (
-        sub_filter.normalize_subscription_filter(reseller_raw_filter, allow_lock=True)
-        if getattr(customer.reseller, "is_direct_admin", False)
-        else _lookup_global_subscription_filter()
-    )
-    effective_filter, _ = sub_filter.resolve_effective_filter(reseller_raw_filter, global_filter)
     rewritten_body = rewrite_subscription_body(
         upstream_resp.content,
         brand=brand,
@@ -1256,6 +1285,7 @@ def white_label_subscription(request, token: str) -> HttpResponse:
         upstream_resp.headers,
         brand=brand,
         support_username=support_username,
+        filter_config=effective_filter,
     )
     content_type = upstream_resp.headers.get("content-type") or "text/plain; charset=utf-8"
     response = HttpResponse(rewritten_body, content_type=content_type)

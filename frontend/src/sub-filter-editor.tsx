@@ -42,6 +42,15 @@ export const DEFAULT_SUBSCRIPTION_FILTER: SubscriptionFilterConfig = {
   lock_resellers: false,
   remark_template: "",
   country_names: {},
+  guard_enabled: false,
+  guard_hwid_enabled: true,
+  guard_ip_lock_enabled: true,
+  guard_ip_match_mode: "exact",
+  guard_auto_suspend_on_violation: false,
+  guard_default_max_devices: 1,
+  guard_happ_only: false,
+  happ_hide_settings: true,
+  happ_announce: "",
 };
 
 const COUNTRY_EN_FALLBACK: Record<string, string> = {
@@ -155,6 +164,17 @@ export function normalizeFilterState(
       raw.country_names && typeof raw.country_names === "object"
         ? { ...raw.country_names }
         : {},
+    guard_enabled: Boolean(raw.guard_enabled),
+    guard_hwid_enabled: raw.guard_hwid_enabled !== false,
+    guard_ip_lock_enabled: raw.guard_ip_lock_enabled !== false,
+    guard_ip_match_mode: raw.guard_ip_match_mode === "subnet24" ? "subnet24" : "exact",
+    guard_auto_suspend_on_violation: Boolean(raw.guard_auto_suspend_on_violation),
+    guard_default_max_devices: Number.isFinite(Number(raw.guard_default_max_devices))
+      ? Math.max(1, Math.min(20, Math.trunc(Number(raw.guard_default_max_devices))))
+      : 1,
+    guard_happ_only: Boolean(raw.guard_happ_only),
+    happ_hide_settings: raw.happ_hide_settings !== false,
+    happ_announce: typeof raw.happ_announce === "string" ? raw.happ_announce : "",
   };
 }
 
@@ -647,6 +667,7 @@ export function SubscriptionFilterEditor({
             disabled={
               !value.enabled &&
               !value.lock_resellers &&
+              !value.guard_enabled &&
               !(value.remark_template ?? "").trim() &&
               Object.keys(value.country_names ?? {}).length === 0
             }
@@ -780,6 +801,7 @@ export function SubscriptionFilterEditor({
           lockedForUser
             ? "pointer-events-none opacity-60"
             : !value.enabled &&
+                !value.guard_enabled &&
                 !(value.remark_template ?? "").trim() &&
                 Object.keys(value.country_names ?? {}).length === 0
               ? "opacity-80"
@@ -1125,6 +1147,168 @@ export function SubscriptionFilterEditor({
               </div>
             )}
           </div>
+        </div>
+
+        {/* Subscription Device (Happ HWID) & IP Lock Guard */}
+        <div className="grid min-w-0 gap-2.5 rounded-control border border-border bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0 flex-1">
+              <strong className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                <Lock size={14} className="text-accent-ink" aria-hidden="true" />
+                قفل تک‌کاربره (Happ HWID + ثبت و قفل IP برای V2Ray و V2Box)
+              </strong>
+              <p className="m-0 mt-0.5 text-[11.5px] leading-5 text-muted">
+                در اپلیکیشن Happ با شناسهٔ سخت‌افزاری گوشی (HWID) و در v2rayNG / V2Box / Streisand با
+                ثبت IP مشتری قفل می‌شود و در صفحهٔ هر مشتری قابل مشاهده و ریست است.
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={Boolean(value.guard_enabled)}
+              onChange={(checked) => update({ guard_enabled: checked })}
+              disabled={lockedForUser}
+              label="فعال‌سازی قفل دستگاه و IP"
+            />
+          </div>
+
+          {value.guard_enabled && (
+            <div className="grid gap-3 border-t border-border pt-3">
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                  <div className="min-w-0">
+                    <strong className="block text-[11.5px] font-semibold text-foreground">
+                      قفل سخت‌افزاری HWID (اپلیکیشن Happ)
+                    </strong>
+                    <span className="text-[10.5px] text-muted">
+                      ارسال هدر رسمی اجبار HWID + ثبت مدل گوشی
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    checked={value.guard_hwid_enabled !== false}
+                    onChange={(checked) => update({ guard_hwid_enabled: checked })}
+                    disabled={lockedForUser}
+                    label="قفل HWID برای Happ"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                  <div className="min-w-0">
+                    <strong className="block text-[11.5px] font-semibold text-foreground">
+                      قفل مخفی‌سازی و کپی در Happ
+                    </strong>
+                    <span className="text-[10.5px] text-muted">
+                      ارسال hide-settings: 1 برای جلوگیری از Share کانفیگ
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    checked={value.happ_hide_settings !== false}
+                    onChange={(checked) => update({ happ_hide_settings: checked })}
+                    disabled={lockedForUser}
+                    label="مخفی‌سازی تنظیمات در Happ"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                  <div className="min-w-0">
+                    <strong className="block text-[11.5px] font-semibold text-foreground">
+                      ثبت و قفل IP (v2rayNG / V2Box / بقیه)
+                    </strong>
+                    <span className="text-[10.5px] text-muted">
+                      ثبت IP مشتری در اولین دریافت و مسدودی IP غیرمجاز
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    checked={value.guard_ip_lock_enabled !== false}
+                    onChange={(checked) => update({ guard_ip_lock_enabled: checked })}
+                    disabled={lockedForUser}
+                    label="ثبت و قفل IP"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                  <div className="min-w-0">
+                    <strong className="block text-[11.5px] font-semibold text-foreground">
+                      قطع کامل ساب هنگام ورود IP غیرمجاز
+                    </strong>
+                    <span className="text-[10.5px] text-muted">
+                      کل اشتراک قفل می‌شود تا شما از پنل آزادش کنید
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    checked={Boolean(value.guard_auto_suspend_on_violation)}
+                    onChange={(checked) => update({ guard_auto_suspend_on_violation: checked })}
+                    disabled={lockedForUser}
+                    label="قطع کامل ساب هنگام تخلف"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="سقف پیش‌فرض دستگاه / IP مجاز">
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    dir="ltr"
+                    disabled={lockedForUser}
+                    value={value.guard_default_max_devices ?? 1}
+                    onChange={(e) => {
+                      const n = Math.max(1, Math.min(20, Number(e.target.value) || 1));
+                      update({ guard_default_max_devices: n });
+                    }}
+                  />
+                </Field>
+                <Field label="دقت تطابق IP (برای V2Ray/V2Box)">
+                  <div className="grid grid-cols-2 gap-1 rounded-control border border-border bg-surface-tertiary p-1">
+                    {[
+                      { id: "exact" as const, label: "IP دقیق" },
+                      { id: "subnet24" as const, label: "رنج /24" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={lockedForUser}
+                        onClick={() => update({ guard_ip_match_mode: opt.id })}
+                        className={`rounded px-2 py-1 text-[11px] font-semibold ${
+                          (value.guard_ip_match_mode ?? "exact") === opt.id
+                            ? "bg-accent text-white"
+                            : "bg-transparent text-muted"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </Field>
+                <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-tertiary px-3 py-2">
+                  <div className="min-w-0">
+                    <strong className="block text-[11.5px] font-semibold text-foreground">
+                      الزام فقط Happ
+                    </strong>
+                    <span className="text-[10.5px] text-muted">رد کلاینت‌های بدون HWID</span>
+                  </div>
+                  <ToggleSwitch
+                    checked={Boolean(value.guard_happ_only)}
+                    onChange={(checked) => update({ guard_happ_only: checked })}
+                    disabled={lockedForUser}
+                    label="الزام فقط Happ"
+                  />
+                </div>
+              </div>
+
+              <Field
+                label="پیام اطلاع‌رسانی بالای صفحهٔ اپ Happ (اختیاری)"
+                hint="تا ۱۸۰ نویسه — به‌صورت خودکار در بالای صفحهٔ Happ نمایش داده می‌شود."
+              >
+                <input
+                  maxLength={180}
+                  disabled={lockedForUser}
+                  value={value.happ_announce ?? ""}
+                  onChange={(e) => update({ happ_announce: e.target.value })}
+                  placeholder="مثلاً پشتیبانی ۲۴ ساعته در تلگرام @my_support"
+                />
+              </Field>
+            </div>
+          )}
         </div>
 
         {/* Advanced Collapsible (Protocols, Max Nodes, Keywords) */}

@@ -55,6 +55,10 @@ urlpatterns = [
         "api/v1/admin/customers/<uuid:pk>/connectix/rotate-sub-link",
         views.AdminCustomerRotateSubLink.as_view(),
     ),
+    path(
+        "api/v1/admin/customers/<uuid:pk>/sub-guard",
+        views.AdminCustomerSubGuardView.as_view(),
+    ),
     path("api/v1/admin/resellers/<uuid:pk>/bot", views.AdminResellerBot.as_view()),
     path("api/v1/admin/resellers/<uuid:pk>/bot/status", views.AdminBotStatus.as_view()),
     path("api/v1/admin/direct-bot", views.AdminDirectBot.as_view()),
@@ -120,6 +124,10 @@ urlpatterns = [
     path(
         "api/v1/customers/<uuid:pk>/connectix/rotate-sub-link",
         views.CustomerRotateSubLink.as_view(),
+    ),
+    path(
+        "api/v1/customers/<uuid:pk>/sub-guard",
+        views.CustomerSubGuardView.as_view(),
     ),
     path("api/v1/customers/<uuid:pk>/archive", views.Archive.as_view()),
     path("api/v1/schema", SpectacularAPIView.as_view()),

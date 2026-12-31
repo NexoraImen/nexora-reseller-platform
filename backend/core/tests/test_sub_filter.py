@@ -565,3 +565,48 @@ class SubscriptionFilterUnitTests(SimpleTestCase):
         self.assertEqual(selector["outbounds"], ["Auto", "DE-Vpn-Bestvip1", "DE-Vpn-Bestvip2", "direct"])
         self.assertEqual(selector["default"], "DE-Vpn-Bestvip1")
         self.assertEqual(urltest["outbounds"], ["DE-Vpn-Bestvip1", "DE-Vpn-Bestvip2"])
+
+    def test_sub_guard_ip_extraction_app_detection_and_happ_headers(self):
+        from core import sub_guard
+
+        factory = RequestFactory()
+        req_cf = factory.get(
+            "/sub/tok",
+            HTTP_CF_CONNECTING_IP="5.200.10.22",
+            HTTP_X_FORWARDED_FOR="10.0.0.1, 198.51.100.5",
+            HTTP_USER_AGENT="V2Box/5.14.0 (iOS)",
+        )
+        self.assertEqual(sub_guard.extract_client_ip(req_cf), "5.200.10.22")
+        self.assertEqual(sub_guard.detect_client_app("V2Box/5.14.0 (iOS)"), "V2Box")
+        self.assertEqual(sub_guard.detect_client_app("Happ/2.1.0"), "Happ")
+        self.assertEqual(sub_guard.detect_client_app("v2rayNG/1.8.23"), "v2rayNG")
+
+        req_xff = factory.get(
+            "/sub/tok",
+            HTTP_X_FORWARDED_FOR="172.18.0.2, 5.200.44.88",
+            HTTP_USER_AGENT="v2rayNG/1.8.23",
+        )
+        self.assertEqual(sub_guard.extract_client_ip(req_xff), "5.200.44.88")
+        self.assertEqual(sub_guard.normalize_ip_identifier("5.200.44.88", "exact"), "5.200.44.88")
+        self.assertEqual(sub_guard.normalize_ip_identifier("5.200.44.88", "subnet24"), "5.200.44.0/24")
+
+        guard_cfg = sub_filter.normalize_subscription_filter(
+            {
+                "guard_enabled": True,
+                "guard_hwid_enabled": True,
+                "happ_hide_settings": True,
+                "happ_announce": "پشتیبانی ۲۴ ساعته",
+            }
+        )
+        headers = sub_proxy.build_proxy_response_headers(
+            {},
+            brand="Bestvip",
+            support_username="bestvip_help",
+            filter_config=guard_cfg,
+        )
+        self.assertEqual(headers["hide-settings"], "1")
+        self.assertEqual(headers["subscription-always-hwid-enable"], "1")
+        self.assertEqual(
+            headers["announce"],
+            "base64:" + base64.b64encode("پشتیبانی ۲۴ ساعته".encode("utf-8")).decode("ascii"),
+        )

@@ -97,6 +97,59 @@ export type SubscriptionFilterConfig = {
   lock_resellers?: boolean;
   remark_template?: string;
   country_names?: Record<string, string>;
+  guard_enabled?: boolean;
+  guard_hwid_enabled?: boolean;
+  guard_ip_lock_enabled?: boolean;
+  guard_ip_match_mode?: "exact" | "subnet24";
+  guard_auto_suspend_on_violation?: boolean;
+  guard_default_max_devices?: number;
+  guard_happ_only?: boolean;
+  happ_hide_settings?: boolean;
+  happ_announce?: string;
+};
+export type CustomerSubDeviceItem = {
+  id: string;
+  lock_type: "hwid" | "ip";
+  identifier: string;
+  last_ip: string;
+  app_name: string;
+  device_os: string;
+  device_model: string;
+  hit_count: number;
+  is_blocked: boolean;
+  first_seen_at: string;
+  last_seen_at: string;
+};
+export type CustomerSubAccessLogItem = {
+  id: string;
+  client_ip: string;
+  hwid: string;
+  app_name: string;
+  device_os: string;
+  device_model: string;
+  action:
+    | "registered"
+    | "allowed"
+    | "blocked_locked"
+    | "blocked_hwid_limit"
+    | "blocked_ip_limit"
+    | "blocked_happ_only"
+    | "blocked_manual";
+  created_at: string;
+};
+export type CustomerSubGuardState = {
+  guard_enabled: boolean;
+  guard_hwid_enabled: boolean;
+  guard_ip_lock_enabled: boolean;
+  guard_ip_match_mode: "exact" | "subnet24";
+  guard_auto_suspend_on_violation: boolean;
+  guard_happ_only: boolean;
+  sub_guard_locked: boolean;
+  max_sub_devices: number | null;
+  effective_max_devices: number;
+  registered_count: number;
+  devices: CustomerSubDeviceItem[];
+  recent_logs: CustomerSubAccessLogItem[];
 };
 export type CountryCatalogItem = {
   code: string;
@@ -550,6 +603,12 @@ export const auditLabels: Record<string, string> = {
   "customer.connectix_plan_deleted": "حذف پلن اشتراک",
   "customer.connectix_deleted": "حذف اکانت سرویس بالادستی",
   "customer.sub_link_rotated": "تعویض لینک اشتراک اختصاصی",
+  "customer.sub_guard_reset_all": "ریست دستگاه‌ها و IPهای مجاز ساب",
+  "customer.sub_guard_unlock": "بازکردن قفل امنیتی ساب",
+  "customer.sub_guard_lock": "قفل دستی لینک ساب",
+  "customer.sub_guard_set_limit": "تغییر سقف دستگاه/IP مجاز مشتری",
+  "customer.sub_guard_remove_device": "حذف دستگاه/IP ثبت‌شده مشتری",
+  "customer.sub_guard_toggle_device_block": "تغییر وضعیت مسدودی دستگاه/IP",
   "upstream.plan_updated": "ویرایش طرح در سرور مرکزی",
   "upstream.plan_deleted": "حذف طرح از سرور مرکزی",
   "upstream.plans_reordered": "مرتب‌سازی طرح‌های سرور مرکزی",
