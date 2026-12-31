@@ -45,7 +45,13 @@ class Reseller(models.Model):
                 condition=models.Q(low_balance_threshold_toman__gte=0),
                 name="reseller_low_balance_nonnegative",
             ),
+            models.UniqueConstraint(
+                fields=["is_direct_admin"],
+                condition=models.Q(is_direct_admin=True),
+                name="reseller_single_direct_admin",
+            ),
         ]
+        indexes = [models.Index(fields=["is_direct_admin"])]
 
 
 class User(AbstractUser):
@@ -96,8 +102,21 @@ class Customer(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["reseller", "id"], name="customer_tenant_identity")]
-        indexes = [models.Index(fields=["reseller", "status", "-created_at"])]
+        constraints = [
+            models.UniqueConstraint(fields=["reseller", "id"], name="customer_tenant_identity"),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(max_sub_devices__isnull=True)
+                    | models.Q(max_sub_devices__gte=1, max_sub_devices__lte=20)
+                ),
+                name="customer_max_sub_devices_bound",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["reseller", "status", "-created_at"]),
+            models.Index(fields=["reseller", "telegram_id"]),
+            models.Index(fields=["-created_at"]),
+        ]
 
 
 class AuditLog(models.Model):
@@ -110,7 +129,11 @@ class AuditLog(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        indexes = [models.Index(fields=["reseller", "-created_at"])]
+        indexes = [
+            models.Index(fields=["reseller", "-created_at"]),
+            models.Index(fields=["-created_at"]),
+            models.Index(fields=["customer", "-created_at"]),
+        ]
 
 
 class LoginAttempt(models.Model):
@@ -182,7 +205,10 @@ class WalletJournal(models.Model):
                 name="wallet_journal_tenant_identity",
             ),
         ]
-        indexes = [models.Index(fields=["reseller", "-created_at"])]
+        indexes = [
+            models.Index(fields=["reseller", "-created_at"]),
+            models.Index(fields=["-created_at"]),
+        ]
 
 
 class WalletEntry(models.Model):
@@ -273,6 +299,9 @@ class PurchaseOrder(models.Model):
         indexes = [
             models.Index(fields=["reseller", "-created_at"]),
             models.Index(fields=["status", "-created_at"]),
+            models.Index(fields=["reseller", "status", "-created_at"]),
+            models.Index(fields=["customer", "-created_at"]),
+            models.Index(fields=["connectix_client_id"]),
         ]
 
 
@@ -373,6 +402,7 @@ class TelegramBot(models.Model):
     owner_telegram_id = models.BigIntegerField(null=True, blank=True)
     pairing_code_hash = models.CharField(max_length=64, blank=True)
     pairing_code_expires_at = models.DateTimeField(null=True, blank=True)
+    pairing_failed_attempts = models.PositiveSmallIntegerField(default=0)
     welcome_message = models.TextField(
         blank=True,
         default="به ربات فروش خوش آمدید! برای مشاهدهٔ طرح‌ها /plans و برای پشتیبانی /support را ارسال کنید.",
@@ -387,6 +417,11 @@ class TelegramBot(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["reseller", "id"], name="telegram_bot_tenant_identity"),
+            models.UniqueConstraint(
+                fields=["bot_id"],
+                condition=models.Q(bot_id__isnull=False),
+                name="telegram_bot_unique_bot_id",
+            ),
         ]
 
 
@@ -474,7 +509,10 @@ class WalletRechargeRequest(models.Model):
                 name="recharge_review_consistent",
             ),
         ]
-        indexes = [models.Index(fields=["reseller", "status", "-created_at"])]
+        indexes = [
+            models.Index(fields=["reseller", "status", "-created_at"]),
+            models.Index(fields=["status", "-created_at"]),
+        ]
 
 
 class CustomerSubDevice(models.Model):
@@ -506,6 +544,7 @@ class CustomerSubDevice(models.Model):
         ]
         indexes = [
             models.Index(fields=["reseller", "customer", "-last_seen_at"]),
+            models.Index(fields=["customer", "-last_seen_at"]),
         ]
 
 
@@ -533,4 +572,5 @@ class CustomerSubAccessLog(models.Model):
     class Meta:
         indexes = [
             models.Index(fields=["reseller", "customer", "-created_at"]),
+            models.Index(fields=["customer", "-created_at"]),
         ]

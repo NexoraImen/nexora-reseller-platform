@@ -1,5 +1,35 @@
+import logging
 import os
+import re
 from pathlib import Path
+
+_TG_LOG_TOKEN_RE = re.compile(r"bot\d+(:|%3A)[A-Za-z0-9_-]+", re.IGNORECASE)
+
+
+class TelegramTokenRedactionFilter(logging.Filter):
+    """Scrub Telegram bot tokens from log messages and args without importing app modules."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            if isinstance(record.msg, str):
+                record.msg = _TG_LOG_TOKEN_RE.sub("bot[redacted]", record.msg)
+            if record.args:
+                if isinstance(record.args, dict):
+                    record.args = {
+                        k: _TG_LOG_TOKEN_RE.sub("bot[redacted]", v) if isinstance(v, str) else v
+                        for k, v in record.args.items()
+                    }
+                elif isinstance(record.args, tuple):
+                    record.args = tuple(
+                        _TG_LOG_TOKEN_RE.sub("bot[redacted]", a) if isinstance(a, str) else a
+                        for a in record.args
+                    )
+            if isinstance(record.exc_text, str):
+                record.exc_text = _TG_LOG_TOKEN_RE.sub("bot[redacted]", record.exc_text)
+        except Exception:
+            pass
+        return True
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
@@ -100,9 +130,47 @@ SPECTACULAR_SETTINGS = {
     "TITLE": "Nexora Local API",
     "VERSION": "0.1.0",
     "SERVE_INCLUDE_SCHEMA": False,
-    "SERVE_PERMISSIONS": ["rest_framework.permissions.IsAuthenticated"],
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.IsAdminUser"],
     "ENUM_NAME_OVERRIDES": {
         "SubscriptionTemplateEnum": "core.models.Reseller.SubscriptionTemplate",
+    },
+}
+
+# Trusted reverse-proxy CIDRs for client IP resolution (right-to-left X-Forwarded-For).
+# Default covers loopback and Docker/RFC1918 reverse-proxy bridges (e.g. Caddy).
+NEXORA_TRUSTED_PROXIES = [
+    cidr.strip()
+    for cidr in os.environ.get(
+        "NEXORA_TRUSTED_PROXIES",
+        "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
+    ).split(",")
+    if cidr.strip()
+]
+# Only trust CF-Connecting-IP when explicitly deployed behind Cloudflare proxy.
+NEXORA_TRUST_CF_HEADER = os.environ.get("NEXORA_TRUST_CF_HEADER", "0") == "1"
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {
+        "redact_telegram_tokens": {
+            "()": TelegramTokenRedactionFilter,
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "filters": ["redact_telegram_tokens"],
+        },
+    },
+    "root": {
+        "handlers": ["console"],
+        "level": "WARNING",
+    },
+    "loggers": {
+        "httpx": {"level": "WARNING", "propagate": True},
+        "httpcore": {"level": "WARNING", "propagate": True},
+        "core": {"level": "INFO", "propagate": True},
     },
 }
 

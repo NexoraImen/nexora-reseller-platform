@@ -35,6 +35,7 @@ from .models import (
     WalletJournal,
     WalletRechargeRequest,
 )
+from .serializers import StrictSerializer
 
 GITHUB_REPO = "NexoraImen/nexora-reseller-platform"
 _RELEASE_CACHE_TTL = 300.0
@@ -116,9 +117,8 @@ def check_latest_github_release(*, force: bool = False) -> dict[str, Any]:
 
 
 def _audit_admin_op(actor, action: str, fields: list[str] | tuple[str, ...] = ()) -> None:
-    tenant = Reseller.objects.using("control").order_by("created_at").first()
-    if tenant is not None:
-        services.audit(actor, tenant, action, fields=fields, using="control")
+    tenant = services.get_or_create_admin_direct_reseller(actor)
+    services.audit(actor, tenant, action, fields=fields, using="control")
 
 
 class AdminSystemStatus(APIView):
@@ -182,12 +182,18 @@ class AdminSystemBackupExport(APIView):
     @extend_schema(responses=OpenApiTypes.OBJECT)
     def get(self, request):
         services.require_admin(request.user)
+        journals_total = WalletJournal.objects.using("control").count()
+        orders_total = PurchaseOrder.objects.using("control").count()
+        recharges_total = WalletRechargeRequest.objects.using("control").count()
+        audits_total = AuditLog.objects.using("control").count()
+
         snapshot_data = {
             "resellers": [
                 {
                     "id": str(r.id),
                     "name": r.name,
                     "status": r.status,
+                    "is_direct_admin": bool(r.is_direct_admin),
                     "max_customers": r.max_customers,
                     "low_balance_threshold_toman": r.low_balance_threshold_toman,
                     "permissions": list(r.permissions),
@@ -204,7 +210,7 @@ class AdminSystemBackupExport(APIView):
                     "phone": c.phone,
                     "telegram_id": c.telegram_id,
                     "status": c.status,
-                    "connectix_client_id": c.connectix_client_id,
+                    "connectix_client_id": str(c.connectix_client_id) if c.connectix_client_id else None,
                     "connectix_username": c.connectix_username,
                     "created_at": c.created_at.isoformat(),
                 }
@@ -259,13 +265,13 @@ class AdminSystemBackupExport(APIView):
                     "reseller_id": str(o.reseller_id),
                     "customer_id": str(o.customer_id) if o.customer_id else None,
                     "operation": o.operation,
-                    "plan_id": o.plan_id,
+                    "plan_id": str(o.plan_id),
                     "plan_title": o.plan_title,
                     "amount_toman": o.amount_toman,
                     "wholesale_price_toman": o.wholesale_price_toman,
                     "retail_price_toman": o.retail_price_toman,
                     "status": o.status,
-                    "connectix_client_id": o.connectix_client_id,
+                    "connectix_client_id": str(o.connectix_client_id) if o.connectix_client_id else None,
                     "created_at": o.created_at.isoformat(),
                 }
                 for o in PurchaseOrder.objects.using("control").order_by("-created_at")[:2000]
@@ -301,6 +307,18 @@ class AdminSystemBackupExport(APIView):
                     "version": read_installed_version(),
                     "exported_at": timezone.now().isoformat(),
                     "sha256": digest,
+                    "truncated": {
+                        "wallet_journals": journals_total > 2000,
+                        "purchase_orders": orders_total > 2000,
+                        "recharge_requests": recharges_total > 1000,
+                        "audit_logs_recent": audits_total > 500,
+                    },
+                    "totals": {
+                        "wallet_journals": journals_total,
+                        "purchase_orders": orders_total,
+                        "recharge_requests": recharges_total,
+                        "audit_logs": audits_total,
+                    },
                     "excludes": [
                         "password_hashes",
                         "django_secret_key",
@@ -313,7 +331,7 @@ class AdminSystemBackupExport(APIView):
         )
 
 
-class UpstreamPlanVisibilityInput(serializers.Serializer):
+class UpstreamPlanVisibilityInput(StrictSerializer):
     target = serializers.ChoiceField(choices=["panel", "robot", "archive"])
     value = serializers.BooleanField()
 
@@ -335,7 +353,7 @@ class AdminUpstreamPlanVisibility(APIView):
         return Response({"data": {"ok": True, "message": result.get("message") or "ذخیره شد."}})
 
 
-class UpstreamPlanUpdateInput(serializers.Serializer):
+class UpstreamPlanUpdateInput(StrictSerializer):
     net_profit = serializers.IntegerField(min_value=1, max_value=10_000_000_000)
     sell_price = serializers.IntegerField(min_value=1, max_value=10_000_000_000)
     seller_persian_title = serializers.CharField(
@@ -378,12 +396,12 @@ class AdminUpstreamPlanDelete(APIView):
         return Response({"data": {"ok": True, "message": result.get("message") or "طرح با موفقیت حذف شد."}})
 
 
-class PlanReorderItemInput(serializers.Serializer):
+class PlanReorderItemInput(StrictSerializer):
     id = serializers.CharField(max_length=64)
     index = serializers.IntegerField(min_value=0, max_value=10000)
 
 
-class PlanReorderInput(serializers.Serializer):
+class PlanReorderInput(StrictSerializer):
     plans = PlanReorderItemInput(many=True, min_length=1, max_length=200)
 
 
@@ -402,15 +420,15 @@ class AdminUpstreamPlanReorder(APIView):
         )
 
 
-class CouponCreateInput(serializers.Serializer):
+class CouponCreateInput(StrictSerializer):
     coupon_code = serializers.CharField(min_length=2, max_length=64)
     is_applied_to_all_plans = serializers.BooleanField(default=True)
     seller_plans_ids = serializers.ListField(
-        child=serializers.CharField(max_length=64), required=False, default=list
+        child=serializers.CharField(max_length=64), required=False, default=list, max_length=200
     )
-    amount = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    amount = serializers.IntegerField(min_value=0, max_value=10_000_000_000, required=False, allow_null=True)
     per_cent = serializers.IntegerField(min_value=0, max_value=100, required=False, allow_null=True)
-    using_count = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    using_count = serializers.IntegerField(min_value=1, max_value=1_000_000, required=False, allow_null=True)
     start_date = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
     end_date = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
 
@@ -420,19 +438,21 @@ class CouponCreateInput(serializers.Serializer):
         return attrs
 
 
-class CouponUpdateInput(serializers.Serializer):
+class CouponUpdateInput(StrictSerializer):
     coupon_code = serializers.CharField(min_length=2, max_length=64, required=False)
     is_applied_to_all_plans = serializers.BooleanField(required=False)
-    seller_plans_ids = serializers.ListField(child=serializers.CharField(max_length=64), required=False)
-    amount = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    seller_plans_ids = serializers.ListField(
+        child=serializers.CharField(max_length=64), required=False, max_length=200
+    )
+    amount = serializers.IntegerField(min_value=0, max_value=10_000_000_000, required=False, allow_null=True)
     per_cent = serializers.IntegerField(min_value=0, max_value=100, required=False, allow_null=True)
-    using_count = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    using_count = serializers.IntegerField(min_value=1, max_value=1_000_000, required=False, allow_null=True)
     start_date = serializers.CharField(max_length=32, required=False, allow_blank=True, allow_null=True)
     end_date = serializers.CharField(max_length=32, required=False, allow_blank=True, allow_null=True)
     is_active = serializers.BooleanField(required=False)
 
 
-class CouponStatusInput(serializers.Serializer):
+class CouponStatusInput(StrictSerializer):
     is_active = serializers.BooleanField()
 
 

@@ -12,10 +12,13 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import F
+from django.utils import timezone
 
 from .models import Customer, CustomerSubAccessLog, CustomerSubDevice
 
@@ -39,7 +42,9 @@ _APP_PATTERNS: tuple[tuple[str, str], ...] = (
 )
 
 _MAX_ACCESS_LOGS_PER_CUSTOMER = 40
+_BLOCKED_LOG_DEDUP_WINDOW = timedelta(seconds=60)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_BRACKETED_IPV6_RE = re.compile(r"^\[([^\]]+)\](?::\d+)?$")
 
 
 def _clean_text(value: Any, max_len: int) -> str:
@@ -47,46 +52,83 @@ def _clean_text(value: Any, max_len: int) -> str:
 
 
 def _parse_ip(raw: str) -> str:
-    candidate = str(raw or "").strip().strip("[]")
+    candidate = str(raw or "").strip()
     if not candidate:
         return ""
-    if candidate.count(":") == 1 and "." in candidate:
+    m = _BRACKETED_IPV6_RE.match(candidate)
+    if m:
+        candidate = m.group(1)
+    elif candidate.count(":") == 1 and "." in candidate:
         candidate = candidate.split(":", 1)[0]
     try:
-        return str(ipaddress.ip_address(candidate))
+        ip_obj = ipaddress.ip_address(candidate)
     except ValueError:
         return ""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        return str(ip_obj.ipv4_mapped)
+    return str(ip_obj)
+
+
+def _trusted_proxy_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    raw = getattr(
+        settings,
+        "NEXORA_TRUSTED_PROXIES",
+        ("127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"),
+    )
+    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in raw:
+        try:
+            nets.append(ipaddress.ip_network(str(item).strip(), strict=False))
+        except ValueError:
+            continue
+    return tuple(nets)
+
+
+def _is_trusted_proxy(ip_str: str) -> bool:
+    if not ip_str:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return any(ip_obj in net for net in _trusted_proxy_networks())
 
 
 def extract_client_ip(request) -> str:
-    """Extract the real client IP cleanly behind Caddy / Cloudflare / reverse proxies."""
+    """Extract the real client IP safely behind trusted reverse proxies.
+
+    Spoofing protection:
+    - Forwarding headers are ONLY trusted when REMOTE_ADDR is in NEXORA_TRUSTED_PROXIES.
+    - X-Forwarded-For is walked RIGHT-TO-LEFT so client-prepended spoofed IPs are ignored.
+    - CF-Connecting-IP is ONLY trusted when NEXORA_TRUST_CF_HEADER=True and REMOTE_ADDR is trusted.
+    """
     headers = getattr(request, "headers", {}) or {}
     meta = getattr(request, "META", {}) or {}
 
-    cf_ip = _parse_ip(headers.get("CF-Connecting-IP") or meta.get("HTTP_CF_CONNECTING_IP") or "")
-    if cf_ip:
-        return cf_ip
+    remote_ip = _parse_ip(meta.get("REMOTE_ADDR") or "")
+    if not _is_trusted_proxy(remote_ip):
+        return remote_ip
+
+    if getattr(settings, "NEXORA_TRUST_CF_HEADER", False):
+        cf_ip = _parse_ip(headers.get("CF-Connecting-IP") or meta.get("HTTP_CF_CONNECTING_IP") or "")
+        if cf_ip:
+            return cf_ip
 
     xff = str(headers.get("X-Forwarded-For") or meta.get("HTTP_X_FORWARDED_FOR") or "")
     if xff:
-        first_valid = ""
-        for part in xff.split(","):
-            parsed = _parse_ip(part)
-            if not parsed:
-                continue
-            if not first_valid:
-                first_valid = parsed
-            ip_obj = ipaddress.ip_address(parsed)
-            if not (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local):
-                return parsed
-        if first_valid:
-            return first_valid
+        parts = [_parse_ip(part) for part in xff.split(",")]
+        valid = [p for p in parts if p]
+        for candidate in reversed(valid):
+            if not _is_trusted_proxy(candidate):
+                return candidate
+        if valid:
+            return valid[0]
 
     x_real = _parse_ip(headers.get("X-Real-IP") or meta.get("HTTP_X_REAL_IP") or "")
-    if x_real:
+    if x_real and not _is_trusted_proxy(x_real):
         return x_real
 
-    return _parse_ip(meta.get("REMOTE_ADDR") or "")
+    return remote_ip
 
 
 def normalize_ip_identifier(ip_str: str, match_mode: str = "exact") -> str:
@@ -140,6 +182,22 @@ class GuardDecision:
 
 
 def _log_access(customer: Customer, telemetry: dict[str, str], action: str) -> None:
+    if action == CustomerSubAccessLog.Action.BLOCKED_LOCKED:
+        # Throttle repeated blocked-locked log writes to prevent DB write amplification
+        recent_dup = (
+            CustomerSubAccessLog.objects.using("control")
+            .filter(
+                reseller_id=customer.reseller_id,
+                customer_id=customer.id,
+                client_ip=telemetry["ip"],
+                action=action,
+                created_at__gte=timezone.now() - _BLOCKED_LOG_DEDUP_WINDOW,
+            )
+            .exists()
+        )
+        if recent_dup:
+            return
+
     CustomerSubAccessLog.objects.using("control").create(
         reseller_id=customer.reseller_id,
         customer_id=customer.id,
@@ -152,7 +210,7 @@ def _log_access(customer: Customer, telemetry: dict[str, str], action: str) -> N
     )
     stale_ids = list(
         CustomerSubAccessLog.objects.using("control")
-        .filter(customer_id=customer.id)
+        .filter(reseller_id=customer.reseller_id, customer_id=customer.id)
         .order_by("-created_at")
         .values_list("id", flat=True)[_MAX_ACCESS_LOGS_PER_CUSTOMER:]
     )
@@ -220,12 +278,14 @@ def evaluate_subscription_access(
 
         hwid = telemetry["hwid"]
         client_ip = telemetry["ip"]
+        now = timezone.now()
 
         # Branch 1: Client sent hardware ID (Happ / Hiddify) and HWID lock is enabled
         if hwid and hwid_enabled:
             existing = (
                 CustomerSubDevice.objects.using("control")
                 .filter(
+                    reseller_id=locked_customer.reseller_id,
                     customer_id=locked_customer.id,
                     lock_type=CustomerSubDevice.LockType.HWID,
                     identifier=hwid,
@@ -249,6 +309,7 @@ def evaluate_subscription_access(
                     device_model=telemetry["device_model"] or existing.device_model,
                     user_agent=telemetry["user_agent"] or existing.user_agent,
                     hit_count=F("hit_count") + 1,
+                    last_seen_at=now,
                 )
                 _log_access(locked_customer, telemetry, CustomerSubAccessLog.Action.ALLOWED)
                 return GuardDecision(
@@ -261,7 +322,11 @@ def evaluate_subscription_access(
 
             current_count = (
                 CustomerSubDevice.objects.using("control")
-                .filter(customer_id=locked_customer.id, is_blocked=False)
+                .filter(
+                    reseller_id=locked_customer.reseller_id,
+                    customer_id=locked_customer.id,
+                    is_blocked=False,
+                )
                 .count()
             )
             if current_count < max_devices:
@@ -308,11 +373,21 @@ def evaluate_subscription_access(
                 telemetry=telemetry,
             )
 
-        if ip_lock_enabled and client_ip:
+        if ip_lock_enabled:
+            if not client_ip:
+                _log_access(locked_customer, telemetry, CustomerSubAccessLog.Action.BLOCKED_IP_LIMIT)
+                return GuardDecision(
+                    allowed=False,
+                    action=CustomerSubAccessLog.Action.BLOCKED_IP_LIMIT,
+                    reason_fa="نشانی IP معتبر برای تأیید دسترسی اشتراک قابل تشخیص نیست.",
+                    max_devices=max_devices,
+                    telemetry=telemetry,
+                )
             ip_id = normalize_ip_identifier(client_ip, ip_match_mode)
             existing_ip = (
                 CustomerSubDevice.objects.using("control")
                 .filter(
+                    reseller_id=locked_customer.reseller_id,
                     customer_id=locked_customer.id,
                     lock_type=CustomerSubDevice.LockType.IP,
                     identifier=ip_id,
@@ -334,6 +409,7 @@ def evaluate_subscription_access(
                     app_name=telemetry["app_name"] or existing_ip.app_name,
                     user_agent=telemetry["user_agent"] or existing_ip.user_agent,
                     hit_count=F("hit_count") + 1,
+                    last_seen_at=now,
                 )
                 _log_access(locked_customer, telemetry, CustomerSubAccessLog.Action.ALLOWED)
                 return GuardDecision(
@@ -346,7 +422,11 @@ def evaluate_subscription_access(
 
             current_count = (
                 CustomerSubDevice.objects.using("control")
-                .filter(customer_id=locked_customer.id, is_blocked=False)
+                .filter(
+                    reseller_id=locked_customer.reseller_id,
+                    customer_id=locked_customer.id,
+                    is_blocked=False,
+                )
                 .count()
             )
             if current_count < max_devices:
@@ -392,15 +472,20 @@ def evaluate_subscription_access(
         )
 
 
-def serialize_customer_guard_state(customer: Customer, effective_policy: dict[str, Any]) -> dict[str, Any]:
+def serialize_customer_guard_state(
+    customer: Customer,
+    effective_policy: dict[str, Any],
+    *,
+    using: str = "control",
+) -> dict[str, Any]:
     devices = list(
-        CustomerSubDevice.objects.using("control")
-        .filter(customer_id=customer.id)
+        CustomerSubDevice.objects.using(using)
+        .filter(reseller_id=customer.reseller_id, customer_id=customer.id)
         .order_by("-last_seen_at")[:50]
     )
     logs = list(
-        CustomerSubAccessLog.objects.using("control")
-        .filter(customer_id=customer.id)
+        CustomerSubAccessLog.objects.using(using)
+        .filter(reseller_id=customer.reseller_id, customer_id=customer.id)
         .order_by("-created_at")[:25]
     )
     return {

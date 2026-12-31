@@ -464,6 +464,26 @@ class BotConfigInput(StrictSerializer):
     owner_telegram_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     ui_config = serializers.JSONField(required=False)
 
+    def validate_bot_token(self, value: str) -> str:
+        from . import telegram as tg
+
+        clean = str(value or "").strip()
+        if clean and not tg.is_valid_bot_token(clean):
+            raise serializers.ValidationError("فرمت توکن ربات تلگرام نامعتبر است.")
+        return clean
+
+    def validate_support_username(self, value: str) -> str:
+        import re
+
+        clean = str(value or "").strip().lstrip("@")
+        if not clean:
+            return ""
+        if not re.fullmatch(r"[A-Za-z0-9_]{3,64}", clean):
+            raise serializers.ValidationError(
+                "شناسهٔ پشتیبانی باید ۳ تا ۶۴ نویسه شامل حروف انگلیسی، عدد یا _ باشد."
+            )
+        return clean
+
 
 class BotStatusInput(StrictSerializer):
     status = serializers.ChoiceField(choices=["active", "disabled"])

@@ -48,8 +48,13 @@ _INFO_BANNER_RE = re.compile(
 )
 
 _HEALTH_CACHE_TTL_SECONDS = 300.0
+_HEALTH_CACHE_MAX_ENTRIES = 512
 _HEALTH_LOCK = threading.Lock()
 _HEALTH_CACHE: dict[tuple[str, int], tuple[float, bool, int | None]] = {}
+_NAT64_NETS = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
 
 
 def clear_health_cache() -> None:
@@ -560,11 +565,14 @@ def extract_xray_item_meta(item: Any) -> dict[str, Any] | None:
 
 
 def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        if _is_disallowed_ip(ip_obj.ipv4_mapped):
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None and _is_disallowed_ip(ip_obj.ipv4_mapped):
+            return True
+        if any(ip_obj in net for net in _NAT64_NETS):
             return True
     return bool(
-        ip_obj.is_private
+        not ip_obj.is_global
+        or ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_multicast
@@ -651,6 +659,15 @@ def probe_nodes_health(
                     healthy, latency_ms = False, None
                 results[key] = {"healthy": healthy, "latency_ms": latency_ms}
                 with _HEALTH_LOCK:
+                    if len(_HEALTH_CACHE) >= _HEALTH_CACHE_MAX_ENTRIES:
+                        # Evict expired entries first, then oldest entry
+                        cutoff = checked_at - _HEALTH_CACHE_TTL_SECONDS
+                        expired = [k for k, v in _HEALTH_CACHE.items() if v[0] < cutoff]
+                        for k in expired:
+                            _HEALTH_CACHE.pop(k, None)
+                        while len(_HEALTH_CACHE) >= _HEALTH_CACHE_MAX_ENTRIES:
+                            oldest = min(_HEALTH_CACHE, key=lambda k: _HEALTH_CACHE[k][0])
+                            _HEALTH_CACHE.pop(oldest, None)
                     _HEALTH_CACHE[key] = (checked_at, healthy, latency_ms)
 
     return results
@@ -888,8 +905,35 @@ def apply_filter_to_singbox_config(
         rebuilt_outbounds.append(ob_copy)
 
     rebuilt_outbounds.extend(ordered_kept_proxies)
+    # Clean dangling detour references pointing to dropped proxy tags
+    fallback_tag = str(ordered_kept_proxies[0].get("tag")) if ordered_kept_proxies else None
+    for ob in rebuilt_outbounds:
+        if isinstance(ob.get("detour"), str) and ob["detour"] in dropped_tags:
+            ob.pop("detour", None)
     result = dict(data)
     result["outbounds"] = rebuilt_outbounds
+    if isinstance(result.get("route"), dict):
+        route_copy = dict(result["route"])
+        if isinstance(route_copy.get("final"), str) and route_copy["final"] in dropped_tags:
+            if fallback_tag:
+                route_copy["final"] = fallback_tag
+            else:
+                route_copy.pop("final", None)
+        if isinstance(route_copy.get("rules"), list):
+            new_rules = []
+            for rule in route_copy["rules"]:
+                if (
+                    isinstance(rule, dict)
+                    and isinstance(rule.get("outbound"), str)
+                    and rule["outbound"] in dropped_tags
+                ):
+                    if fallback_tag:
+                        rule = {**rule, "outbound": fallback_tag}
+                    else:
+                        continue
+                new_rules.append(rule)
+            route_copy["rules"] = new_rules
+        result["route"] = route_copy
     return result, failsafe_used
 
 

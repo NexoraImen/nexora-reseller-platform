@@ -6,7 +6,7 @@ from unittest.mock import patch
 from urllib.parse import unquote
 
 import httpx
-from django.test import RequestFactory, SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from core import sub_filter, sub_proxy
 
@@ -576,7 +576,10 @@ class SubscriptionFilterUnitTests(SimpleTestCase):
             HTTP_X_FORWARDED_FOR="10.0.0.1, 198.51.100.5",
             HTTP_USER_AGENT="V2Box/5.14.0 (iOS)",
         )
-        self.assertEqual(sub_guard.extract_client_ip(req_cf), "5.200.10.22")
+        # Default (NEXORA_TRUST_CF_HEADER=False): spoofed CF header is ignored, rightmost non-proxy XFF wins
+        self.assertEqual(sub_guard.extract_client_ip(req_cf), "198.51.100.5")
+        with override_settings(NEXORA_TRUST_CF_HEADER=True):
+            self.assertEqual(sub_guard.extract_client_ip(req_cf), "5.200.10.22")
         self.assertEqual(sub_guard.detect_client_app("V2Box/5.14.0 (iOS)"), "V2Box")
         self.assertEqual(sub_guard.detect_client_app("Happ/2.1.0"), "Happ")
         self.assertEqual(sub_guard.detect_client_app("v2rayNG/1.8.23"), "v2rayNG")

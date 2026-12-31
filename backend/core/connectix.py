@@ -22,6 +22,7 @@ _cache_lock = threading.Lock()
 _cache: dict[str, tuple[float, Any]] = {}
 _live_clients_cache: dict[str, tuple[float, dict[str, dict[str, Any]], int, int]] = {}
 _CACHE_TTL = 60  # seconds
+_CACHE_MAX_ENTRIES = 512
 _CLIENT_CACHE_TTL = 15  # fresher telemetry for individual client views
 _LIVE_CLIENTS_CACHE_TTL = 20  # short-TTL live service index cache for customer lists
 
@@ -44,8 +45,16 @@ def _get_cached(key: str, *, ttl: int = _CACHE_TTL) -> Any | None:
 
 def _set_cached(key: str, value: Any) -> None:
     scoped = _scope_key(key)
+    now = time.monotonic()
     with _cache_lock:
-        _cache[scoped] = (time.monotonic(), value)
+        if len(_cache) >= _CACHE_MAX_ENTRIES and scoped not in _cache:
+            expired = [k for k, v in _cache.items() if now - v[0] >= _CACHE_TTL]
+            for k in expired:
+                _cache.pop(k, None)
+            while len(_cache) >= _CACHE_MAX_ENTRIES:
+                oldest = min(_cache, key=lambda k: _cache[k][0])
+                _cache.pop(oldest, None)
+        _cache[scoped] = (now, value)
 
 
 def invalidate_live_clients_cache() -> None:

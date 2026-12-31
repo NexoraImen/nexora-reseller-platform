@@ -264,7 +264,12 @@ def test_toggle_and_extend_enforce_tenant_isolation_and_permissions(env_data):
     c0 = client_for(u0)
     c1 = client_for(u1)
 
+    owned_plan_id = str(uuid.uuid4())
     with (
+        patch(
+            "core.views.cx.show_client",
+            return_value={"id": cx_id, "active_plan": {"id": owned_plan_id}, "plans": []},
+        ),
         patch(
             "core.views.cx.set_client_active",
             return_value={
@@ -293,7 +298,7 @@ def test_toggle_and_extend_enforce_tenant_isolation_and_permissions(env_data):
         assert (
             c0.post(
                 f"/api/v1/customers/{cust.id}/connectix/extend",
-                {"client_plan_id": str(uuid.uuid4()), "extend_days": 5},
+                {"client_plan_id": owned_plan_id, "extend_days": 5},
                 format="json",
             ).status_code
             == 200

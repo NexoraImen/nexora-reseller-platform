@@ -61,6 +61,8 @@ urlpatterns = [
     ),
     path("api/v1/admin/resellers/<uuid:pk>/bot", views.AdminResellerBot.as_view()),
     path("api/v1/admin/resellers/<uuid:pk>/bot/status", views.AdminBotStatus.as_view()),
+    path("api/v1/admin/resellers/<uuid:pk>/bot/test", views.AdminResellerBotTest.as_view()),
+    path("api/v1/admin/resellers/<uuid:pk>/bot/pairing-code", views.AdminResellerBotPairingCode.as_view()),
     path("api/v1/admin/direct-bot", views.AdminDirectBot.as_view()),
     path("api/v1/admin/direct-bot/pairing-code", views.AdminDirectBotPairingCode.as_view()),
     path("api/v1/admin/direct-bot/test", views.AdminDirectBotTest.as_view()),

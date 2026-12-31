@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -45,19 +46,24 @@ def get_or_create_admin_direct_reseller(admin_user=None) -> Reseller:
     """Return the singleton direct-admin Reseller portfolio used for Admin's own customers & direct sales."""
     if admin_user is not None:
         require_admin(admin_user)
-    with transaction.atomic(using="control"):
-        tenant = Reseller.objects.using("control").filter(is_direct_admin=True).order_by("created_at").first()
-        if tenant is None:
-            tenant = Reseller.objects.using("control").create(
-                name="فروش مستقیم مدیر",
-                status=Reseller.Status.ACTIVE,
-                permissions=list(PERMISSIONS),
-                max_customers=100000,
-                low_balance_threshold_toman=0,
-                is_direct_admin=True,
+    try:
+        with transaction.atomic(using="control"):
+            tenant = (
+                Reseller.objects.using("control").filter(is_direct_admin=True).order_by("created_at").first()
             )
-            ensure_wallet_accounts(tenant, using="control")
-        return tenant
+            if tenant is None:
+                tenant = Reseller.objects.using("control").create(
+                    name="فروش مستقیم مدیر",
+                    status=Reseller.Status.ACTIVE,
+                    permissions=list(PERMISSIONS),
+                    max_customers=100000,
+                    low_balance_threshold_toman=0,
+                    is_direct_admin=True,
+                )
+                ensure_wallet_accounts(tenant, using="control")
+            return tenant
+    except IntegrityError:
+        return Reseller.objects.using("control").filter(is_direct_admin=True).order_by("created_at").first()
 
 
 def create_admin_customer(actor, data):
@@ -101,7 +107,7 @@ def create_admin_customer(actor, data):
 
 
 def require_permission(user, permission, *, lock=False):
-    if not user.is_authenticated or not user.reseller_id:
+    if not user.is_authenticated or not getattr(user, "is_active", True) or not user.reseller_id:
         raise PermissionDenied()
     query = Reseller.objects
     if lock:
@@ -138,7 +144,10 @@ def consume_login_attempt(username, ip):
 
 
 def authenticate_user(request, username, password):
-    consume_login_attempt(username, request.META.get("REMOTE_ADDR", "unknown"))
+    from . import sub_guard
+
+    client_ip = sub_guard.extract_client_ip(request) or request.META.get("REMOTE_ADDR", "unknown")
+    consume_login_attempt(username, client_ip)
     user = authenticate(request, username=username.lower(), password=password)
     if not user:
         raise AuthenticationFailed()
@@ -340,6 +349,7 @@ def post_wallet_adjustment(actor, reseller_id, *, direction, amount, reason, ref
                     WalletAccount.AccountType.FUNDING_CONTROL,
                 ],
             )
+            .order_by("id")
         }
         available = locked[WalletAccount.AccountType.AVAILABLE]
         funding = locked[WalletAccount.AccountType.FUNDING_CONTROL]
@@ -510,6 +520,7 @@ def _post_hold_settlement_journal(
             currency=currency,
             account_type__in=[WalletAccount.AccountType.HELD, target_type],
         )
+        .order_by("id")
     }
     held = locked[WalletAccount.AccountType.HELD]
     target = locked[target_type]
@@ -571,7 +582,10 @@ def provision_connectix_subscription(
         if operation == PurchaseOrder.Operation.CREATE_CLIENT
         else "subscriptions.renew"
     )
-    require_permission(user, required_perm)
+    if not user.is_authenticated or not getattr(user, "is_active", True) or not user.reseller_id:
+        raise PermissionDenied()
+    with tenant_context(user.reseller_id):
+        require_permission(user, required_perm)
 
     extra_users = int(extra_users_count or 0)
     clean_key = idempotency_key.strip()
@@ -683,6 +697,50 @@ def provision_connectix_subscription(
             and "customers.create" not in tenant.permissions
         ):
             raise PermissionDenied()
+        # Re-read pricing & enablement rules inside the atomic transaction to prevent TOCTOU races
+        rule = PlanRule.objects.using("control").filter(plan_id=plan_id).first()
+        if rule and not rule.enabled:
+            raise ValidationError({"plan_id": "این طرح توسط مدیر سامانه غیرفعال شده است."})
+        policy = (
+            ResellerPlanPolicy.objects.using("control").filter(reseller_id=tenant.id, plan_id=plan_id).first()
+        )
+        if rule and rule.restricted_to_assigned and (not policy or not policy.enabled):
+            raise ValidationError({"plan_id": "این طرح برای نمایندگی شما مجاز نشده است."})
+        if policy and not policy.enabled:
+            raise ValidationError({"plan_id": "این طرح توسط مدیر سامانه برای نمایندگی شما غیرفعال شده است."})
+        wholesale_toman = (
+            int(policy.reseller_price_toman)
+            if policy
+            else (
+                int(rule.default_wholesale_price_toman)
+                if (rule and rule.default_wholesale_price_toman is not None)
+                else upstream_base
+            )
+        )
+        retail_toman = int(policy.retail_price_toman) if policy else wholesale_toman
+        extra_wholesale_unit = int(rule.extra_user_wholesale_price_toman or 0) if rule else 0
+        extra_retail_unit = (
+            int(policy.extra_user_retail_price_toman)
+            if (policy and policy.extra_user_retail_price_toman > 0)
+            else extra_wholesale_unit
+        )
+        wholesale_surcharge = extra_users * extra_wholesale_unit
+        retail_surcharge = extra_users * extra_retail_unit
+        if extra_users > 0:
+            wholesale_toman += wholesale_surcharge
+            retail_toman += retail_surcharge
+        profit_toman = retail_toman - wholesale_toman
+        amount_toman = wholesale_toman
+        plan_title = (
+            (
+                policy.custom_title
+                or (
+                    rule.custom_title if rule and rule.custom_title else str(selected_plan.get("title") or "")
+                )
+            )
+            if policy
+            else (rule.custom_title if rule and rule.custom_title else str(selected_plan.get("title") or ""))
+        )[:160]
         existing = (
             PurchaseOrder.objects.using("control")
             .select_for_update()
@@ -755,17 +813,23 @@ def provision_connectix_subscription(
                     currency="IRT",
                     account_type__in=[WalletAccount.AccountType.AVAILABLE, WalletAccount.AccountType.HELD],
                 )
+                .order_by("id")
             }
             available = locked[WalletAccount.AccountType.AVAILABLE]
             held = locked[WalletAccount.AccountType.HELD]
             if available.balance < amount_toman:
                 raise Conflict("موجودی قابل استفادهٔ کیف پول کافی نیست.")
+            reserve_ref = (
+                f"reserve:{clean_key}"
+                if len(clean_key) <= 100
+                else f"reserve:sha256:{hashlib.sha256(clean_key.encode('utf-8')).hexdigest()[:40]}"
+            )
             reserve_journal = WalletJournal.objects.using("control").create(
                 reseller=tenant,
                 actor=user,
                 event_type=WalletJournal.EventType.PURCHASE_RESERVE,
                 currency="IRT",
-                reference=f"reserve:{clean_key}"[:120],
+                reference=reserve_ref,
                 reason=f"رزرو برای {plan_title}"[:255],
             )
             WalletEntry.objects.using("control").bulk_create(
@@ -838,12 +902,13 @@ def provision_connectix_subscription(
             plan_id=str(plan_id),
         )
 
-    # Step 4: Settle locally in short transaction
+    # Step 4: Settle locally in short transaction (lock Reseller -> PurchaseOrder -> WalletAccount)
+    base_plan_devices = max(1, min(20, int(selected_plan.get("count_of_devices") or 1)))
     with transaction.atomic(using="control"):
+        tenant = Reseller.objects.using("control").select_for_update().get(pk=order.reseller_id)
         order = PurchaseOrder.objects.using("control").select_for_update().get(pk=order.id)
         if order.status != PurchaseOrder.Status.DISPATCHING:
             return order, None, False
-        tenant = Reseller.objects.using("control").get(pk=order.reseller_id)
         outcome = result["outcome"]
         order.upstream_status_code = result["status_code"]
 
@@ -858,14 +923,23 @@ def provision_connectix_subscription(
                     reference=f"capture:{order.id}",
                     reason=f"تسویه خرید {order.plan_title}",
                 )
+            target_max_devices = (
+                min(20, base_plan_devices + int(order.extra_users_count))
+                if int(order.extra_users_count or 0) > 0
+                else None
+            )
             if operation == PurchaseOrder.Operation.CREATE_CLIENT:
                 upstream_client_id = result["data"]["client_id"]
                 order.connectix_client_id = upstream_client_id
                 if order.customer_id:
                     cust = Customer.objects.using("control").select_for_update().get(pk=order.customer_id)
                     cust.connectix_client_id = upstream_client_id
+                    update_fields = ["connectix_client_id", "version", "updated_at"]
+                    if target_max_devices is not None:
+                        cust.max_sub_devices = target_max_devices
+                        update_fields.append("max_sub_devices")
                     cust.version += 1
-                    cust.save(using="control", update_fields=["connectix_client_id", "version", "updated_at"])
+                    cust.save(using="control", update_fields=update_fields)
                 else:
                     cust = Customer.objects.using("control").create(
                         reseller=tenant,
@@ -874,8 +948,13 @@ def provision_connectix_subscription(
                         email=email.strip(),
                         telegram_id=telegram_id.strip()[:64],
                         connectix_client_id=upstream_client_id,
+                        max_sub_devices=target_max_devices,
                     )
                     order.customer = cust
+            elif order.customer_id and target_max_devices is not None:
+                cust = Customer.objects.using("control").select_for_update().get(pk=order.customer_id)
+                cust.max_sub_devices = target_max_devices
+                cust.save(using="control", update_fields=["max_sub_devices", "updated_at"])
             order.settlement_journal = settle_journal
             order.status = PurchaseOrder.Status.SUCCEEDED
             order.resolved_at = timezone.now()
@@ -1011,6 +1090,7 @@ def provision_admin_direct_subscription(
     upstream_price = max(0, cx._as_int(meta.get("price"))) or upstream_sell_price
     extra_unit = int(rule.extra_user_wholesale_price_toman or 0) if rule else 0
     extra_surcharge = extra_users * extra_unit
+    base_plan_devices = max(1, cx._as_int(selected_plan.get("count_of_devices")) or 1)
     retail_toman = upstream_sell_price + extra_surcharge
     profit_toman = retail_toman - upstream_price
     plan_title = str(selected_plan.get("seller_persian_title") or selected_plan.get("title") or "")[:160]
@@ -1040,6 +1120,20 @@ def provision_admin_direct_subscription(
                 raise Conflict("مشتری بایگانی شده است.")
             if operation == PurchaseOrder.Operation.CREATE_CLIENT and customer.connectix_client_id:
                 raise Conflict("این مشتری قبلاً به یک اکانت سرویس متصل است.")
+            if operation == PurchaseOrder.Operation.CREATE_CLIENT and (
+                PurchaseOrder.objects.using("control")
+                .filter(
+                    customer=customer,
+                    operation=PurchaseOrder.Operation.CREATE_CLIENT,
+                    status__in=[
+                        PurchaseOrder.Status.RESERVED,
+                        PurchaseOrder.Status.DISPATCHING,
+                        PurchaseOrder.Status.UNKNOWN,
+                    ],
+                )
+                .exists()
+            ):
+                raise Conflict("یک سفارش ساخت اشتراک در حال انجام برای این مشتری وجود دارد.")
             if operation == PurchaseOrder.Operation.ADD_PLAN and not customer.connectix_client_id:
                 raise ValidationError({"customer_id": "این مشتری هنوز اکانت سرویس متصل ندارد."})
         elif operation == PurchaseOrder.Operation.ADD_PLAN:
@@ -1102,14 +1196,23 @@ def provision_admin_direct_subscription(
         order.upstream_status_code = result["status_code"]
 
         if outcome == "succeeded":
+            target_max_devices = (
+                min(20, base_plan_devices + int(order.extra_users_count))
+                if int(order.extra_users_count or 0) > 0
+                else None
+            )
             if operation == PurchaseOrder.Operation.CREATE_CLIENT:
                 upstream_client_id = result["data"]["client_id"]
                 order.connectix_client_id = upstream_client_id
                 if order.customer_id:
                     cust = Customer.objects.using("control").select_for_update().get(pk=order.customer_id)
                     cust.connectix_client_id = upstream_client_id
+                    update_fields = ["connectix_client_id", "version", "updated_at"]
+                    if target_max_devices is not None:
+                        cust.max_sub_devices = target_max_devices
+                        update_fields.append("max_sub_devices")
                     cust.version += 1
-                    cust.save(using="control", update_fields=["connectix_client_id", "version", "updated_at"])
+                    cust.save(using="control", update_fields=update_fields)
                 else:
                     cust = Customer.objects.using("control").create(
                         reseller=tenant,
@@ -1118,8 +1221,13 @@ def provision_admin_direct_subscription(
                         email=email.strip(),
                         telegram_id=telegram_id.strip()[:64],
                         connectix_client_id=upstream_client_id,
+                        max_sub_devices=target_max_devices,
                     )
                     order.customer = cust
+            elif order.customer_id and target_max_devices is not None:
+                cust = Customer.objects.using("control").select_for_update().get(pk=order.customer_id)
+                cust.max_sub_devices = target_max_devices
+                cust.save(using="control", update_fields=["max_sub_devices", "updated_at"])
             order.status = PurchaseOrder.Status.SUCCEEDED
             order.resolved_at = timezone.now()
             order.save(using="control")
@@ -1168,19 +1276,51 @@ def resolve_unknown_order(actor, order_id, *, outcome, connectix_client_id=None,
     require_admin(actor)
     if outcome not in {"succeeded", "failed"}:
         raise ValidationError({"outcome": "نتیجه باید succeeded یا failed باشد."})
+
+    # Pre-fetch order meta and check resolvability BEFORE checking reason or calling upstream
+    probe = PurchaseOrder.objects.using("control").get(pk=order_id)
+    now_probe = timezone.now()
+    probe_stale_dispatch = (
+        probe.status == PurchaseOrder.Status.DISPATCHING
+        and probe.dispatched_at is not None
+        and (now_probe - probe.dispatched_at) > timedelta(minutes=2)
+    )
+    probe_stale_reserved = probe.status == PurchaseOrder.Status.RESERVED and (
+        now_probe - probe.created_at
+    ) > timedelta(minutes=5)
+    if probe.status != PurchaseOrder.Status.UNKNOWN and not probe_stale_dispatch and not probe_stale_reserved:
+        raise Conflict("فقط سفارش‌های در وضعیت «نیازمند بررسی دستی» قابل تعیین تکلیف هستند.")
+    if len(reason.strip()) < 4:
+        raise ValidationError({"reason": "نتیجهٔ بررسی مستقل در سرور مرکزی را ثبت کنید."})
+
+    is_success = outcome == "succeeded"
+    details = None
+    if is_success and probe.operation == PurchaseOrder.Operation.CREATE_CLIENT:
+        if not connectix_client_id:
+            raise ValidationError(
+                {"connectix_client_id": "شناسهٔ تأییدشدهٔ اکانت برای بازیابی مشتری الزامی است."}
+            )
+        details = cx.show_client(str(connectix_client_id))
+        if not details or str(details.get("id")) != str(connectix_client_id):
+            raise ValidationError(
+                {"connectix_client_id": "وجود اکانت در سرور مرکزی تأیید نشد؛ سفارش نامشخص باقی ماند."}
+            )
+
     with transaction.atomic(using="control"):
+        tenant = Reseller.objects.using("control").select_for_update().get(pk=probe.reseller_id)
         order = PurchaseOrder.objects.using("control").select_for_update().get(pk=order_id)
-        if order.status != PurchaseOrder.Status.UNKNOWN:
+        now = timezone.now()
+        is_stale_dispatch = (
+            order.status == PurchaseOrder.Status.DISPATCHING
+            and order.dispatched_at is not None
+            and (now - order.dispatched_at) > timedelta(minutes=2)
+        )
+        is_stale_reserved = order.status == PurchaseOrder.Status.RESERVED and (
+            now - order.created_at
+        ) > timedelta(minutes=5)
+        if order.status != PurchaseOrder.Status.UNKNOWN and not is_stale_dispatch and not is_stale_reserved:
             raise Conflict("فقط سفارش‌های در وضعیت «نیازمند بررسی دستی» قابل تعیین تکلیف هستند.")
-        if len(reason.strip()) < 4:
-            raise ValidationError({"reason": "نتیجهٔ بررسی مستقل در سرور مرکزی را ثبت کنید."})
-        tenant = Reseller.objects.using("control").get(pk=order.reseller_id)
-        is_success = outcome == "succeeded"
         if is_success and order.operation == PurchaseOrder.Operation.CREATE_CLIENT:
-            if not connectix_client_id:
-                raise ValidationError(
-                    {"connectix_client_id": "شناسهٔ تأییدشدهٔ اکانت برای بازیابی مشتری الزامی است."}
-                )
             if (
                 Customer.objects.using("control")
                 .filter(connectix_client_id=connectix_client_id)
@@ -1188,12 +1328,7 @@ def resolve_unknown_order(actor, order_id, *, outcome, connectix_client_id=None,
                 .exists()
             ):
                 raise Conflict("این اکانت قبلاً به مشتری دیگری متصل شده است.")
-            details = cx.show_client(str(connectix_client_id))
-            if not details or str(details.get("id")) != str(connectix_client_id):
-                raise ValidationError(
-                    {"connectix_client_id": "وجود اکانت در سرور مرکزی تأیید نشد؛ سفارش نامشخص باقی ماند."}
-                )
-            if not order.customer_id:
+            if not order.customer_id and details is not None:
                 order.customer = Customer.objects.using("control").create(
                     reseller=tenant,
                     name=(details.get("name") or details.get("username") or "مشتری بازیابی‌شده")[:120],
@@ -1943,12 +2078,15 @@ def normalize_bot_ui_config(raw: dict | None, *, strict: bool = False) -> dict:
                 raw_id = "".join(
                     ch
                     for ch in str(item.get("id") or f"custom_{idx + 1}").strip()
-                    if ch.isalnum() or ch in "_-"
+                    if ch.isascii() and (ch.isalnum() or ch in "_-")
                 )[:24]
                 if not raw_id:
                     raw_id = f"custom_{idx + 1}"
+                base_id = raw_id[:18] or f"custom_{idx + 1}"
+                suffix = 2
                 while raw_id in seen_custom_ids:
-                    raw_id = f"{raw_id[:20]}_{idx + 1}"
+                    raw_id = f"{base_id}_{suffix}"
+                    suffix += 1
                 seen_custom_ids.add(raw_id)
 
                 label = str(item.get("label") or "").strip()
@@ -1968,10 +2106,10 @@ def normalize_bot_ui_config(raw: dict | None, *, strict: bool = False) -> dict:
                             {"ui_config": "مقدار دکمهٔ سفارشی باید بین ۱ تا ۵۰۰ نویسه باشد."}
                         )
                     continue
-                if btype == "url" and not value.startswith(_ALLOWED_URL_PREFIXES):
+                if btype == "url" and not _is_valid_telegram_button_url(value):
                     if strict:
                         raise ValidationError(
-                            {"ui_config": "نشانی دکمهٔ لینکی باید با https://، http:// یا tg:// شروع شود."}
+                            {"ui_config": "نشانی دکمهٔ لینکی باید یک نشانی معتبر https:// یا tg:// باشد."}
                         )
                     continue
                 custom_out.append({"id": raw_id, "label": label, "type": btype, "value": value})
@@ -1985,9 +2123,9 @@ def normalize_bot_ui_config(raw: dict | None, *, strict: bool = False) -> dict:
     channel_url = str(raw.get("channel_url") or "").strip()
     if strict and len(channel_url) > 250:
         raise ValidationError({"ui_config": "نشانی کانال حداکثر ۲۵۰ نویسه می‌تواند باشد."})
-    if channel_url and not channel_url.startswith(_ALLOWED_URL_PREFIXES):
+    if channel_url and not _is_valid_telegram_button_url(channel_url):
         if strict:
-            raise ValidationError({"ui_config": "نشانی کانال باید با https://، http:// یا tg:// شروع شود."})
+            raise ValidationError({"ui_config": "نشانی کانال باید یک نشانی معتبر https:// یا tg:// باشد."})
         channel_url = ""
     channel_url = channel_url[:250]
 
@@ -2035,10 +2173,36 @@ def sanitize_bot(bot: TelegramBot | None, updates_count: int = 0) -> dict:
     }
 
 
+def _is_valid_telegram_button_url(raw: str) -> bool:
+    from urllib.parse import urlparse
+
+    val = str(raw or "").strip()
+    if not val or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in val):
+        return False
+    try:
+        parsed = urlparse(val)
+    except ValueError:
+        return False
+    if parsed.scheme == "tg":
+        return bool(parsed.netloc or parsed.path)
+    if parsed.scheme == "https":
+        host = (parsed.hostname or "").strip().lower()
+        return bool(host and "." in host and host != "localhost")
+    return False
+
+
+def _public_webhook_url(bot_id) -> str:
+    domain = str(getattr(settings, "NEXORA_DOMAIN", "") or "").strip().lower()
+    if not domain or domain in {"localhost", "127.0.0.1", "testserver"} or "." not in domain:
+        return ""
+    return f"https://{domain}/api/v1/telegram/webhook/{bot_id}"
+
+
 def _configure_bot_for_tenant(
     actor,
     tenant_id,
     *,
+    is_admin: bool = False,
     bot_token="",
     welcome_message=None,
     support_username=None,
@@ -2046,7 +2210,16 @@ def _configure_bot_for_tenant(
     ui_config=...,
 ):
     clean_token = str(bot_token or "").strip()
+    if clean_token and not tg.is_valid_bot_token(clean_token):
+        raise ValidationError({"bot_token": "فرمت توکن ربات تلگرام نامعتبر است."})
     normalized_ui = normalize_bot_ui_config(ui_config, strict=True) if ui_config is not ... else None
+
+    # Prevent non-admin resellers from bypassing an Admin DISABLED kill-switch
+    if not is_admin:
+        existing_bot = TelegramBot.objects.using("control").filter(reseller_id=tenant_id).first()
+        if existing_bot and existing_bot.status == TelegramBot.Status.DISABLED and clean_token:
+            raise PermissionDenied("این ربات توسط مدیر سامانه غیرفعال شده است.")
+
     bot_info = None
     plain_secret = None
     secret_hash = None
@@ -2054,11 +2227,23 @@ def _configure_bot_for_tenant(
         ok, bot_info, err = tg.get_me(clean_token)
         if not ok or not isinstance(bot_info, dict):
             raise ValidationError({"bot_token": f"توکن توسط تلگرام تأیید نشد: {err or 'نامعتبر'}"})
+        new_bot_id = bot_info.get("id")
+        if new_bot_id is not None:
+            conflict_bot = (
+                TelegramBot.objects.using("control")
+                .filter(bot_id=new_bot_id)
+                .exclude(reseller_id=tenant_id)
+                .exists()
+            )
+            if conflict_bot:
+                raise Conflict("این ربات تلگرام قبلاً برای نمایندگی دیگری ثبت شده است.")
         plain_secret, secret_hash = tg.generate_webhook_secret()
 
     with transaction.atomic(using="control"):
         tenant = Reseller.objects.using("control").select_for_update().get(pk=tenant_id)
         bot, _ = TelegramBot.objects.using("control").get_or_create(reseller=tenant)
+        if not is_admin and bot.status == TelegramBot.Status.DISABLED and clean_token:
+            raise PermissionDenied("این ربات توسط مدیر سامانه غیرفعال شده است.")
         changed = []
         if clean_token:
             bot.encrypted_token = tg.encrypt_token(clean_token)
@@ -2075,7 +2260,14 @@ def _configure_bot_for_tenant(
             bot.welcome_message = welcome_message.strip()[:1000]
             changed.append("welcome_message")
         if support_username is not None:
-            bot.support_username = support_username.strip().lstrip("@")[:64]
+            clean_sup = support_username.strip().lstrip("@")[:64]
+            if clean_sup and not re.fullmatch(r"[A-Za-z0-9_]{3,64}", clean_sup):
+                raise ValidationError(
+                    {
+                        "support_username": "شناسهٔ پشتیبانی باید ۳ تا ۶۴ نویسه شامل حروف انگلیسی، عدد یا _ باشد."
+                    }
+                )
+            bot.support_username = clean_sup
             changed.append("support_username")
         if owner_telegram_id is not ...:
             bot.owner_telegram_id = owner_telegram_id
@@ -2086,7 +2278,28 @@ def _configure_bot_for_tenant(
         bot.save(using="control")
         audit(actor, tenant, "bot.configured", fields=changed or ["settings"], using="control")
         updates_count = TelegramUpdateLog.objects.using("control").filter(bot=bot).count()
-        return bot, plain_secret, updates_count
+
+    # Best-effort automatic webhook & command registration when a public HTTPS domain is configured
+    if clean_token and plain_secret:
+        webhook_url = _public_webhook_url(bot.id)
+        if webhook_url:
+            wh_ok, _, wh_err = tg.set_webhook(clean_token, webhook_url, secret_token=plain_secret)
+            if not wh_ok and wh_err:
+                TelegramBot.objects.using("control").filter(pk=bot.id).update(
+                    last_error=f"ثبت خودکار وب‌هوک ناموفق بود: {wh_err}"[:255]
+                )
+                bot.last_error = f"ثبت خودکار وب‌هوک ناموفق بود: {wh_err}"[:255]
+            else:
+                tg.set_my_commands(
+                    clean_token,
+                    [
+                        {"command": "start", "description": "منوی اصلی"},
+                        {"command": "plans", "description": "مشاهدهٔ طرح‌ها"},
+                        {"command": "status", "description": "وضعیت اشتراک"},
+                        {"command": "support", "description": "پشتیبانی"},
+                    ],
+                )
+    return bot, plain_secret, updates_count
 
 
 def configure_reseller_bot(
@@ -2102,6 +2315,7 @@ def configure_reseller_bot(
     return _configure_bot_for_tenant(
         user,
         user.reseller_id,
+        is_admin=False,
         bot_token=bot_token,
         welcome_message=welcome_message,
         support_username=support_username,
@@ -2124,6 +2338,7 @@ def admin_configure_bot(
     return _configure_bot_for_tenant(
         actor,
         reseller_id,
+        is_admin=True,
         bot_token=bot_token,
         welcome_message=welcome_message,
         support_username=support_username,
@@ -2132,40 +2347,63 @@ def admin_configure_bot(
     )
 
 
-def _generate_bot_pairing_code_for_tenant(tenant_id):
+def _generate_bot_pairing_code_for_tenant(tenant_id, *, is_admin: bool = False):
     with transaction.atomic(using="control"):
         tenant = Reseller.objects.using("control").select_for_update().get(pk=tenant_id)
         bot, _ = TelegramBot.objects.using("control").get_or_create(reseller=tenant)
+        if not is_admin and bot.status == TelegramBot.Status.DISABLED:
+            raise PermissionDenied("ربات توسط مدیر سامانه غیرفعال شده است.")
         if not bot.encrypted_token:
             raise Conflict("ابتدا توکن ربات تلگرام را ثبت کنید.")
         code, code_hash = tg.generate_pairing_code()
         expires = timezone.now() + timedelta(minutes=15)
         bot.pairing_code_hash = code_hash
         bot.pairing_code_expires_at = expires
+        bot.pairing_failed_attempts = 0
         bot.save(
-            using="control", update_fields=["pairing_code_hash", "pairing_code_expires_at", "updated_at"]
+            using="control",
+            update_fields=[
+                "pairing_code_hash",
+                "pairing_code_expires_at",
+                "pairing_failed_attempts",
+                "updated_at",
+            ],
         )
         return code, expires
 
 
 def generate_bot_pairing_code(user):
     require_permission(user, "bot.manage")
-    return _generate_bot_pairing_code_for_tenant(user.reseller_id)
+    return _generate_bot_pairing_code_for_tenant(user.reseller_id, is_admin=False)
 
 
 def admin_generate_bot_pairing_code(actor, reseller_id):
     require_admin(actor)
-    return _generate_bot_pairing_code_for_tenant(reseller_id)
+    return _generate_bot_pairing_code_for_tenant(reseller_id, is_admin=True)
 
 
-def _test_bot_for_tenant(tenant_id):
+def _test_bot_for_tenant(tenant_id, *, is_admin: bool = False):
     bot = TelegramBot.objects.using("control").filter(reseller_id=tenant_id).first()
     if not bot or not bot.encrypted_token:
         raise ValidationError({"bot": "ابتدا توکن ربات را ثبت کنید."})
+    if not is_admin and bot.status == TelegramBot.Status.DISABLED:
+        raise PermissionDenied("ربات توسط مدیر سامانه غیرفعال شده است.")
     raw_token = tg.decrypt_token(bot.encrypted_token)
     if not raw_token:
         raise ValidationError({"bot": "رمزگشایی توکن ناموفق بود؛ توکن را مجدداً ثبت کنید."})
     ok, info, err = tg.get_me(raw_token)
+    webhook_info = None
+    if ok and isinstance(info, dict):
+        wh_ok, wh_raw, _ = tg.get_webhook_info(raw_token)
+        if wh_ok and isinstance(wh_raw, dict):
+            expected_url = _public_webhook_url(bot.id)
+            actual_url = str(wh_raw.get("url") or "")
+            webhook_info = {
+                "url_set": bool(actual_url),
+                "url_matches": bool(expected_url and actual_url == expected_url) if expected_url else None,
+                "pending_update_count": int(wh_raw.get("pending_update_count") or 0),
+                "last_error_message": str(wh_raw.get("last_error_message") or "")[:240],
+            }
     with transaction.atomic(using="control"):
         bot = TelegramBot.objects.using("control").select_for_update().get(pk=bot.id)
         bot.last_checked_at = timezone.now()
@@ -2176,37 +2414,59 @@ def _test_bot_for_tenant(tenant_id):
                 bot.status = TelegramBot.Status.ACTIVE
             bot.last_error = ""
         else:
-            bot.status = TelegramBot.Status.ERROR
+            if bot.status != TelegramBot.Status.DISABLED:
+                bot.status = TelegramBot.Status.ERROR
             bot.last_error = (err or "خطای اتصال به تلگرام")[:255]
         bot.save(using="control")
     updates_count = TelegramUpdateLog.objects.using("control").filter(bot=bot).count()
+    bot._last_webhook_info = webhook_info
     return bot, ok, err, updates_count
 
 
 def test_reseller_bot(user):
     require_permission(user, "bot.manage")
-    return _test_bot_for_tenant(user.reseller_id)
+    return _test_bot_for_tenant(user.reseller_id, is_admin=False)
 
 
 def admin_test_bot(actor, reseller_id):
     require_admin(actor)
-    return _test_bot_for_tenant(reseller_id)
+    return _test_bot_for_tenant(reseller_id, is_admin=True)
 
 
 def admin_set_bot_status(actor, reseller_id, status_value):
     require_admin(actor)
     if status_value not in {TelegramBot.Status.ACTIVE, TelegramBot.Status.DISABLED}:
         raise ValidationError({"status": "وضعیت نامعتبر است."})
+    raw_token_to_unhook = ""
+    raw_token_to_hook = ""
+    new_plain_secret = ""
     with transaction.atomic(using="control"):
         tenant = Reseller.objects.using("control").get(pk=reseller_id)
         bot = TelegramBot.objects.using("control").select_for_update().get(reseller=tenant)
         if status_value == TelegramBot.Status.ACTIVE and not bot.encrypted_token:
             raise Conflict("ابتدا توکن ربات باید توسط نماینده ثبت شود.")
         bot.status = status_value
-        bot.save(using="control", update_fields=["status", "updated_at"])
+        update_fields = ["status", "updated_at"]
+        if status_value == TelegramBot.Status.ACTIVE and bot.encrypted_token:
+            new_plain_secret, new_secret_hash = tg.generate_webhook_secret()
+            bot.webhook_secret_hash = new_secret_hash
+            bot.last_error = ""
+            update_fields.extend(["webhook_secret_hash", "last_error"])
+            raw_token_to_hook = tg.decrypt_token(bot.encrypted_token)
+        elif status_value == TelegramBot.Status.DISABLED and bot.encrypted_token:
+            raw_token_to_unhook = tg.decrypt_token(bot.encrypted_token)
+        bot.save(using="control", update_fields=update_fields)
         audit(actor, tenant, "bot.status_updated", fields=["status"], using="control")
         updates_count = TelegramUpdateLog.objects.using("control").filter(bot=bot).count()
-        return bot, updates_count
+    webhook_url = _public_webhook_url(bot.id)
+    if raw_token_to_unhook and webhook_url:
+        tg.delete_webhook(raw_token_to_unhook, drop_pending_updates=False)
+    elif raw_token_to_hook and webhook_url and new_plain_secret:
+        wh_ok, _, wh_err = tg.set_webhook(raw_token_to_hook, webhook_url, secret_token=new_plain_secret)
+        if not wh_ok:
+            bot.last_error = f"خطای ثبت وب‌هوک هنگام فعال‌سازی مجدد: {wh_err}"[:255]
+            bot.save(using="control", update_fields=["last_error", "updated_at"])
+    return bot, updates_count
 
 
 def process_telegram_webhook(bot_id, secret_header, payload):
@@ -2387,7 +2647,8 @@ def get_reports_summary(user, *, days: int = 30):
             )
     else:
         tenant = Reseller.objects.get(pk=user.reseller_id)
-        wallet = get_reseller_wallet_summary(user.reseller_id, using="default")
+        can_read_wallet = "wallet.read" in (tenant.permissions or [])
+        wallet = get_reseller_wallet_summary(user.reseller_id, using="default") if can_read_wallet else None
         bot = TelegramBot.objects.filter(reseller_id=user.reseller_id).first()
         if bot and bot.last_error:
             operational_errors.append(
@@ -2401,10 +2662,14 @@ def get_reports_summary(user, *, days: int = 30):
                     "created_at": bot.updated_at.isoformat(),
                 }
             )
-        payload["low_balance_alert"] = {
-            "is_low": wallet["available"] < int(tenant.low_balance_threshold_toman),
-            "available_toman": wallet["available"],
-            "threshold_toman": int(tenant.low_balance_threshold_toman),
-        }
+        payload["low_balance_alert"] = (
+            {
+                "is_low": wallet["available"] < int(tenant.low_balance_threshold_toman),
+                "available_toman": wallet["available"],
+                "threshold_toman": int(tenant.low_balance_threshold_toman),
+            }
+            if wallet is not None
+            else None
+        )
 
     return payload

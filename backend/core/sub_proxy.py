@@ -262,18 +262,33 @@ def ensure_customer_subscription_token(
     upstream_url: str = "",
     rotate: bool = False,
 ) -> str:
-    """Ensure customer has a unique white-label subscription token and cached upstream URL."""
-    changed: list[str] = []
+    """Ensure customer has a unique white-label subscription token and cached upstream URL atomically."""
+    from django.db import transaction
+
+    from .models import Customer as CustomerModel
+
     clean_upstream = str(upstream_url or "").strip()
-    if rotate or not customer.subscription_token:
-        customer.subscription_token = secrets.token_urlsafe(24)
-        changed.append("subscription_token")
-    if clean_upstream and customer.upstream_subscription_url != clean_upstream:
-        customer.upstream_subscription_url = clean_upstream
-        changed.append("upstream_subscription_url")
-    if changed:
-        customer.save(using="control", update_fields=changed)
-    return str(customer.subscription_token)
+    if (
+        not rotate
+        and customer.subscription_token
+        and (not clean_upstream or customer.upstream_subscription_url == clean_upstream)
+    ):
+        return str(customer.subscription_token)
+
+    with transaction.atomic(using="control"):
+        locked = CustomerModel.objects.using("control").select_for_update().get(pk=customer.pk)
+        changed: list[str] = []
+        if rotate or not locked.subscription_token:
+            locked.subscription_token = secrets.token_urlsafe(24)
+            changed.append("subscription_token")
+        if clean_upstream and locked.upstream_subscription_url != clean_upstream:
+            locked.upstream_subscription_url = clean_upstream
+            changed.append("upstream_subscription_url")
+        if changed:
+            locked.save(using="control", update_fields=changed)
+        customer.subscription_token = locked.subscription_token
+        customer.upstream_subscription_url = locked.upstream_subscription_url
+        return str(locked.subscription_token)
 
 
 def resolve_public_subscription_link(customer: Customer | None, upstream_url: str) -> str:
@@ -289,12 +304,21 @@ def resolve_public_subscription_link(customer: Customer | None, upstream_url: st
     return clean_upstream
 
 
+_NAT64_NETS = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+
+
 def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        if _is_disallowed_ip(ip_obj.ipv4_mapped):
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None and _is_disallowed_ip(ip_obj.ipv4_mapped):
+            return True
+        if any(ip_obj in net for net in _NAT64_NETS):
             return True
     return bool(
-        ip_obj.is_private
+        not ip_obj.is_global
+        or ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_multicast
@@ -368,7 +392,11 @@ def clean_remark(text: str, *, brand: str, strip_terms: list[str]) -> str:
     folded_brand = clean_brand.casefold()
     if folded_cleaned == folded_brand:
         return clean_brand
-    if folded_cleaned.startswith(folded_brand) and cleaned[len(clean_brand)] in " |-_:•·/":
+    if (
+        folded_cleaned.startswith(folded_brand)
+        and len(cleaned) > len(clean_brand)
+        and cleaned[len(clean_brand)] in " |-_:•·/"
+    ):
         return cleaned
     return f"{clean_brand} | {cleaned}"
 
@@ -400,7 +428,7 @@ def rewrite_uri_line(
     lower = stripped.lower()
 
     if lower.startswith("vmess://"):
-        raw_b64 = stripped[8:].strip()
+        raw_b64 = stripped[8:].split("#", 1)[0].strip()
         decoded = _decode_base64_tolerant(raw_b64)
         if decoded is None:
             return line
@@ -789,7 +817,7 @@ def build_proxy_response_headers(
         if val:
             headers[passthrough] = val
 
-    clean_support = str(support_username or "").strip().lstrip("@")
+    clean_support = _sanitize_support_username(support_username)
     if clean_support:
         headers["support-url"] = f"https://t.me/{clean_support}"
 
@@ -810,6 +838,7 @@ def _fetch_upstream_subscription(
     request_headers: dict[str, str],
     *,
     transport: httpx.BaseTransport | None = None,
+    max_bytes: int = _MAX_UPSTREAM_BYTES,
 ) -> httpx.Response:
     def _validate_request_url(req: httpx.Request) -> None:
         if not is_safe_upstream_url(str(req.url)):
@@ -822,7 +851,19 @@ def _fetch_upstream_subscription(
         transport=transport,
         event_hooks={"request": [_validate_request_url]},
     ) as client:
-        return client.get(url, headers=request_headers)
+        with client.stream("GET", url, headers=request_headers) as resp:
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    return httpx.Response(status_code=502, headers=resp.headers, content=b"")
+                chunks.append(chunk)
+            return httpx.Response(
+                status_code=resp.status_code,
+                headers=resp.headers,
+                content=b"".join(chunks),
+            )
 
 
 def _lookup_global_subscription_filter() -> dict[str, Any]:
@@ -1287,9 +1328,15 @@ def white_label_subscription(request, token: str) -> HttpResponse:
         support_username=support_username,
         filter_config=effective_filter,
     )
-    content_type = upstream_resp.headers.get("content-type") or "text/plain; charset=utf-8"
-    response = HttpResponse(rewritten_body, content_type=content_type)
+    # Never forward arbitrary upstream Content-Type (e.g. text/html / image/svg+xml) on panel origin
+    stripped_out = rewritten_body.lstrip()
+    is_json_body = stripped_out.startswith((b"{", b"["))
+    safe_content_type = "application/json; charset=utf-8" if is_json_body else "text/plain; charset=utf-8"
+    response = HttpResponse(rewritten_body, content_type=safe_content_type)
     for key, value in out_headers.items():
         response[key] = value
+    response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     response["Vary"] = "Accept, User-Agent"
     return response
