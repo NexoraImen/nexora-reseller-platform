@@ -248,3 +248,6 @@ TELEGRAM_API_BASE_URL = (
 )
 TELEGRAM_PROXY_URL = os.environ.get("TELEGRAM_PROXY_URL", "").strip()
 TELEGRAM_TIMEOUT_SECONDS = _parse_positive_float_env("TELEGRAM_TIMEOUT_SECONDS", 6.0)
+# Optional fixed public IPv4 address passed to Telegram setWebhook(ip_address=...) so
+# Telegram sends webhooks directly to the origin VPS even when DNS points to an Iran relay.
+TELEGRAM_WEBHOOK_IP = os.environ.get("TELEGRAM_WEBHOOK_IP", "").strip()

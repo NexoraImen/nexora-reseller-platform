@@ -45,6 +45,7 @@ def test_compose_forwards_security_and_timeout_env_and_grace_period():
         "TELEGRAM_API_BASE_URL",
         "TELEGRAM_PROXY_URL",
         "TELEGRAM_TIMEOUT_SECONDS",
+        "TELEGRAM_WEBHOOK_IP",
         "NEXORA_TRUSTED_PROXIES",
         "NEXORA_TRUST_CF_HEADER",
         "NEXORA_CF_IP_RANGES",

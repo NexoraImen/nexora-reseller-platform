@@ -2589,20 +2589,41 @@ def _test_bot_for_tenant(tenant_id, *, is_admin: bool = False):
         raise ValidationError({"bot": "رمزگشایی توکن ناموفق بود؛ توکن را مجدداً ثبت کنید."})
     ok, info, err = tg.get_me(raw_token)
     webhook_info = None
+    rehook_secret_hash = ""
     if ok and isinstance(info, dict):
+        expected_url = _public_webhook_url(bot.id)
+        expected_ip = tg.get_webhook_ip()
         wh_ok, wh_raw, _ = tg.get_webhook_info(raw_token)
         if wh_ok and isinstance(wh_raw, dict):
-            expected_url = _public_webhook_url(bot.id)
             actual_url = str(wh_raw.get("url") or "")
+            actual_ip = str(wh_raw.get("ip_address") or "")
+            # Self-heal webhook if domain or configured TELEGRAM_WEBHOOK_IP drifted
+            if (
+                expected_url
+                and bot.status != TelegramBot.Status.DISABLED
+                and (actual_url != expected_url or (expected_ip and actual_ip != expected_ip))
+            ):
+                cand_plain, cand_hash = tg.generate_webhook_secret()
+                set_ok, _, _ = tg.set_webhook(raw_token, expected_url, secret_token=cand_plain)
+                if set_ok:
+                    rehook_secret_hash = cand_hash
+                    wh_ok2, wh_raw2, _ = tg.get_webhook_info(raw_token)
+                    if wh_ok2 and isinstance(wh_raw2, dict):
+                        wh_raw = wh_raw2
+                        actual_url = str(wh_raw.get("url") or "")
+                        actual_ip = str(wh_raw.get("ip_address") or "")
             webhook_info = {
                 "url_set": bool(actual_url),
                 "url_matches": bool(expected_url and actual_url == expected_url) if expected_url else None,
+                "ip_address": actual_ip,
                 "pending_update_count": int(wh_raw.get("pending_update_count") or 0),
                 "last_error_message": str(wh_raw.get("last_error_message") or "")[:240],
             }
     with transaction.atomic(using="control"):
         bot = TelegramBot.objects.using("control").select_for_update().get(pk=bot.id)
         bot.last_checked_at = timezone.now()
+        if rehook_secret_hash:
+            bot.webhook_secret_hash = rehook_secret_hash
         if ok and isinstance(info, dict):
             bot.bot_username = str(info.get("username") or bot.bot_username)[:64]
             bot.bot_first_name = str(info.get("first_name") or bot.bot_first_name)[:120]
@@ -2617,6 +2638,52 @@ def _test_bot_for_tenant(tenant_id, *, is_admin: bool = False):
     updates_count = TelegramUpdateLog.objects.using("control").filter(bot=bot).count()
     bot._last_webhook_info = webhook_info
     return bot, ok, err, updates_count
+
+
+def sync_all_telegram_webhooks() -> list[dict]:
+    """Re-register Telegram webhooks for all active bots using current NEXORA_DOMAIN and TELEGRAM_WEBHOOK_IP."""
+    results: list[dict] = []
+    bots = list(
+        TelegramBot.objects.using("control")
+        .exclude(status=TelegramBot.Status.DISABLED)
+        .exclude(encrypted_token="")
+    )
+    for b in bots:
+        webhook_url = _public_webhook_url(b.id)
+        if not webhook_url:
+            results.append(
+                {"bot_id": str(b.id), "username": b.bot_username, "ok": False, "error": "no_domain"}
+            )
+            continue
+        raw_token = tg.decrypt_token(b.encrypted_token)
+        if not raw_token:
+            results.append(
+                {"bot_id": str(b.id), "username": b.bot_username, "ok": False, "error": "decrypt_failed"}
+            )
+            continue
+        plain_secret, secret_hash = tg.generate_webhook_secret()
+        ok, _, err = tg.set_webhook(raw_token, webhook_url, secret_token=plain_secret)
+        if ok:
+            with transaction.atomic(using="control"):
+                locked = TelegramBot.objects.using("control").select_for_update().get(pk=b.id)
+                locked.webhook_secret_hash = secret_hash
+                locked.last_error = ""
+                if locked.status == TelegramBot.Status.ERROR:
+                    locked.status = TelegramBot.Status.ACTIVE
+                locked.save(
+                    using="control",
+                    update_fields=["webhook_secret_hash", "last_error", "status", "updated_at"],
+                )
+        results.append(
+            {
+                "bot_id": str(b.id),
+                "username": b.bot_username,
+                "ok": bool(ok),
+                "ip_address": tg.get_webhook_ip(),
+                "error": "" if ok else err,
+            }
+        )
+    return results
 
 
 def test_reseller_bot(user):

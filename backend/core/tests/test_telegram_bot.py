@@ -3,6 +3,7 @@ security hardening, concurrency, and v0.8+ remediation fixes."""
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from datetime import timedelta
@@ -770,3 +771,29 @@ def test_round2_defects_d1_d2_d3_d4_d5_regressions(bot_env, settings):
         assert order.status == PurchaseOrder.Status.SUCCEEDED
         assert order.customer is not None
         assert order.customer.max_sub_devices == 4  # base 1 + 3 extra
+
+
+def test_telegram_webhook_ip_override_passes_ip_address_and_syncs_bots(settings):
+    """Official setWebhook ip_address allows DNS on an Iran relay while Telegram posts directly to origin VPS."""
+    captured: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(req.content.decode("utf-8")))
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    settings.TELEGRAM_WEBHOOK_IP = "65.109.177.83"
+    ok, _, err = tg.set_webhook(
+        "987654321:FAKE-WEBHOOK-IP-TOKEN",
+        "https://panel.example.com/api/v1/telegram/webhook/11111111-1111-1111-1111-111111111111",
+        secret_token="sec123",
+        transport=httpx.MockTransport(handler),
+    )
+    assert ok and not err
+    assert captured[-1]["ip_address"] == "65.109.177.83"
+    assert captured[-1]["secret_token"] == "sec123"
+
+    # Private / invalid IPv4 values are ignored safely
+    settings.TELEGRAM_WEBHOOK_IP = "127.0.0.1"
+    assert tg.get_webhook_ip() == ""
+    settings.TELEGRAM_WEBHOOK_IP = "not-an-ip"
+    assert tg.get_webhook_ip() == ""

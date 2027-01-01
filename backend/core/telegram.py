@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -277,11 +278,28 @@ def get_me(
     )
 
 
+def get_webhook_ip() -> str:
+    """Return optional validated public IPv4 override for Telegram setWebhook(ip_address=...)."""
+    raw = str(
+        getattr(settings, "TELEGRAM_WEBHOOK_IP", "") or os.environ.get("TELEGRAM_WEBHOOK_IP", "") or ""
+    ).strip()
+    if not raw:
+        return ""
+    try:
+        ip = ipaddress.IPv4Address(raw)
+    except ValueError:
+        return ""
+    if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_reserved or ip.is_multicast:
+        return ""
+    return str(ip)
+
+
 def set_webhook(
     bot_token: str,
     url: str,
     *,
     secret_token: str = "",
+    ip_address: str | None = None,
     allowed_updates: list[str] | None = None,
     drop_pending_updates: bool = False,
     transport: httpx.BaseTransport | None = None,
@@ -295,6 +313,9 @@ def set_webhook(
     }
     if secret_token:
         payload["secret_token"] = secret_token
+    resolved_ip = get_webhook_ip() if ip_address is None else str(ip_address or "").strip()
+    if resolved_ip:
+        payload["ip_address"] = resolved_ip
     return _post_bot(
         bot_token,
         "setWebhook",
