@@ -578,8 +578,15 @@ class SubscriptionFilterUnitTests(SimpleTestCase):
         )
         # Default (NEXORA_TRUST_CF_HEADER=False): spoofed CF header is ignored, rightmost non-proxy XFF wins
         self.assertEqual(sub_guard.extract_client_ip(req_cf), "198.51.100.5")
+        req_real_cf = factory.get(
+            "/sub/tok",
+            HTTP_CF_CONNECTING_IP="5.200.10.22",
+            HTTP_X_FORWARDED_FOR="10.0.0.1, 173.245.48.10",
+            HTTP_USER_AGENT="V2Box/5.14.0 (iOS)",
+        )
         with override_settings(NEXORA_TRUST_CF_HEADER=True):
-            self.assertEqual(sub_guard.extract_client_ip(req_cf), "5.200.10.22")
+            self.assertEqual(sub_guard.extract_client_ip(req_cf), "198.51.100.5")
+            self.assertEqual(sub_guard.extract_client_ip(req_real_cf), "5.200.10.22")
         self.assertEqual(sub_guard.detect_client_app("V2Box/5.14.0 (iOS)"), "V2Box")
         self.assertEqual(sub_guard.detect_client_app("Happ/2.1.0"), "Happ")
         self.assertEqual(sub_guard.detect_client_app("v2rayNG/1.8.23"), "v2rayNG")

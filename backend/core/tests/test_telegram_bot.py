@@ -571,8 +571,16 @@ def test_backend_remediation_backup_uuid_sub_guard_and_stale_dispatching(bot_env
         HTTP_X_FORWARDED_FOR="2.2.2.2, 5.200.44.88",  # must take RIGHTMOST non-proxy IP!
     )
     assert sub_guard.extract_client_ip(spoof_req) == "5.200.44.88"
+    cf_req = factory.get(
+        "/sub/tok",
+        REMOTE_ADDR="127.0.0.1",
+        HTTP_CF_CONNECTING_IP="1.1.1.1",
+        HTTP_X_FORWARDED_FOR="2.2.2.2, 173.245.48.10",  # real Cloudflare peer
+    )
     with override_settings(NEXORA_TRUST_CF_HEADER=True):
-        assert sub_guard.extract_client_ip(spoof_req) == "1.1.1.1"
+        # Non-Cloudflare peer still cannot spoof CF-Connecting-IP; real Cloudflare peer is honored
+        assert sub_guard.extract_client_ip(spoof_req) == "5.200.44.88"
+        assert sub_guard.extract_client_ip(cf_req) == "1.1.1.1"
 
     assert sub_guard.normalize_ip_identifier("::ffff:203.0.113.45", "subnet24") == "203.0.113.0/24"
     assert sub_guard.normalize_ip_identifier("[2001:db8::1]:443", "exact") == "2001:db8::1"
@@ -600,7 +608,10 @@ def test_backend_remediation_backup_uuid_sub_guard_and_stale_dispatching(bot_env
         headers={"content-type": "text/html; charset=utf-8"},
         content=b"<script>alert(1)</script>",
     )
-    with patch("core.sub_proxy._fetch_upstream_subscription", return_value=html_upstream):
+    with (
+        patch("core.sub_proxy.is_safe_upstream_url", return_value=True),
+        patch("core.sub_proxy._fetch_upstream_subscription", return_value=html_upstream),
+    ):
         raw_res = APIClient().get("/sub/tok-backup-1234567890?raw=1", HTTP_USER_AGENT="v2rayNG/1.8.23")
         assert raw_res.status_code == 200
         assert raw_res["Content-Type"].startswith("text/plain")

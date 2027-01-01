@@ -100,6 +100,10 @@ test("white-label 3D subscription templates pass responsive, RTL, QR, deep-link,
 
     for (const vp of VIEWPORTS) {
       await page.setViewportSize(vp);
+      await page.waitForFunction(() => {
+        const state = document.querySelector("[data-scene-ready]")?.getAttribute("data-scene-ready");
+        return state === "webgl" || state === "fallback";
+      });
       const check = await page.evaluate(async () => {
         await document.fonts.ready;
         const text = document.body.innerText.toLowerCase();

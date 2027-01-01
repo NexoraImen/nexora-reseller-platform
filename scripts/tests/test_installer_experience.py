@@ -467,7 +467,8 @@ def test_restore_with_confirmation_takes_safety_backup_and_restores(project, moc
     commands = mocked_commands[1].read_text(encoding="utf-8")
     assert "pg_dump" in commands
     assert "stop app" in commands
-    assert "--clean --if-exists --no-owner --role=nexora_owner" in commands
+    assert "DROP SCHEMA IF EXISTS public CASCADE" in commands
+    assert "--single-transaction --exit-on-error --no-owner --role=nexora_owner" in commands
     assert "run --rm migrate" in commands
     assert "up -d app" in commands
 
