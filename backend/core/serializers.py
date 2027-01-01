@@ -148,14 +148,36 @@ class SubscriptionFilterInput(StrictSerializer):
     guard_happ_only = serializers.BooleanField(required=False, default=False)
     happ_hide_settings = serializers.BooleanField(required=False, default=True)
     happ_announce = serializers.CharField(required=False, allow_blank=True, max_length=180, default="")
+    public_sub_base_url = serializers.CharField(required=False, allow_blank=True, max_length=180, default="")
+
+
+class CustomerSubGuardConfigInput(StrictSerializer):
+    guard_enabled = serializers.BooleanField()
+    guard_hwid_enabled = serializers.BooleanField(required=False, default=True)
+    guard_ip_lock_enabled = serializers.BooleanField(required=False, default=True)
+    guard_ip_match_mode = serializers.ChoiceField(
+        choices=["exact", "subnet24"], required=False, default="exact"
+    )
+    guard_auto_suspend_on_violation = serializers.BooleanField(required=False, default=False)
+    guard_happ_only = serializers.BooleanField(required=False, default=False)
 
 
 class CustomerSubGuardUpdateInput(StrictSerializer):
     action = serializers.ChoiceField(
-        choices=["reset_all", "unlock", "lock", "set_limit", "remove_device", "toggle_device_block"]
+        choices=[
+            "reset_all",
+            "unlock",
+            "lock",
+            "set_limit",
+            "update_config",
+            "inherit_default",
+            "remove_device",
+            "toggle_device_block",
+        ]
     )
     max_sub_devices = serializers.IntegerField(min_value=1, max_value=20, required=False, allow_null=True)
     device_id = serializers.UUIDField(required=False, allow_null=True)
+    sub_guard_config = CustomerSubGuardConfigInput(required=False)
 
 
 class SubscriptionBrandingInput(StrictSerializer):
@@ -300,6 +322,8 @@ class ProvisionOrderInput(StrictSerializer):
     enable_plan_after_first_login = serializers.BooleanField(required=False)
     is_child_protection_enabled = serializers.BooleanField(required=False)
     extra_users_count = serializers.IntegerField(min_value=0, max_value=10, required=False, default=0)
+    max_sub_devices = serializers.IntegerField(min_value=1, max_value=20, required=False, allow_null=True)
+    sub_guard_config = CustomerSubGuardConfigInput(required=False)
 
     def validate(self, attrs):
         if attrs["operation"] == "create_client":

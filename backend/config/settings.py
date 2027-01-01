@@ -1,34 +1,80 @@
 import logging
+import math
 import os
 import re
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 _TG_LOG_TOKEN_RE = re.compile(r"bot\d+(:|%3A)[A-Za-z0-9_-]+", re.IGNORECASE)
 
 
+def _scrub_log_secrets(text: str) -> str:
+    out = _TG_LOG_TOKEN_RE.sub("bot[redacted]", str(text or ""))
+    cx_token = os.environ.get("CONNECTIX_API_TOKEN", "").strip()
+    if cx_token and len(cx_token) >= 8:
+        out = out.replace(cx_token, "[redacted]")
+    return out
+
+
+class SecretRedactionFormatter(logging.Formatter):
+    """Scrub Telegram bot tokens and Connectix API tokens from formatted messages and tracebacks."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return _scrub_log_secrets(super().format(record))
+
+
 class TelegramTokenRedactionFilter(logging.Filter):
-    """Scrub Telegram bot tokens from log messages and args without importing app modules."""
+    """Scrub Telegram bot tokens and Connectix API tokens from log messages and args."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             if isinstance(record.msg, str):
-                record.msg = _TG_LOG_TOKEN_RE.sub("bot[redacted]", record.msg)
+                record.msg = _scrub_log_secrets(record.msg)
             if record.args:
                 if isinstance(record.args, dict):
                     record.args = {
-                        k: _TG_LOG_TOKEN_RE.sub("bot[redacted]", v) if isinstance(v, str) else v
+                        k: _scrub_log_secrets(str(v))
+                        if not isinstance(v, (int, float, bool, type(None)))
+                        else v
                         for k, v in record.args.items()
                     }
                 elif isinstance(record.args, tuple):
                     record.args = tuple(
-                        _TG_LOG_TOKEN_RE.sub("bot[redacted]", a) if isinstance(a, str) else a
+                        _scrub_log_secrets(str(a)) if not isinstance(a, (int, float, bool, type(None))) else a
                         for a in record.args
                     )
             if isinstance(record.exc_text, str):
-                record.exc_text = _TG_LOG_TOKEN_RE.sub("bot[redacted]", record.exc_text)
+                record.exc_text = _scrub_log_secrets(record.exc_text)
         except Exception:
             pass
         return True
+
+
+def _parse_nonneg_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise ImproperlyConfigured(f"{name} must be an integer.") from exc
+    if val < 0:
+        raise ImproperlyConfigured(f"{name} cannot be negative.")
+    return val
+
+
+def _parse_positive_float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        raise ImproperlyConfigured(f"{name} must be a positive number.") from exc
+    if not math.isfinite(val) or val <= 0:
+        raise ImproperlyConfigured(f"{name} must be a finite positive number.")
+    return val
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -114,7 +160,7 @@ CSRF_TRUSTED_ORIGINS = os.environ.get(
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "same-origin"
 SECURE_SSL_REDIRECT = not DEBUG
-SECURE_HSTS_SECONDS = int(os.environ.get("NEXORA_HSTS_SECONDS", "0"))
+SECURE_HSTS_SECONDS = _parse_nonneg_int_env("NEXORA_HSTS_SECONDS", 0)
 X_FRAME_OPTIONS = "DENY"
 CSRF_FAILURE_VIEW = "core.api.csrf_failure"
 REST_FRAMEWORK = {
@@ -148,10 +194,20 @@ NEXORA_TRUSTED_PROXIES = [
 ]
 # Only trust CF-Connecting-IP when explicitly deployed behind Cloudflare proxy.
 NEXORA_TRUST_CF_HEADER = os.environ.get("NEXORA_TRUST_CF_HEADER", "0") == "1"
+if os.environ.get("NEXORA_CF_IP_RANGES", "").strip():
+    NEXORA_CF_IP_RANGES = [
+        cidr.strip() for cidr in os.environ["NEXORA_CF_IP_RANGES"].split(",") if cidr.strip()
+    ]
 
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
+    "formatters": {
+        "redacted": {
+            "()": SecretRedactionFormatter,
+            "format": "%(levelname)s %(name)s %(message)s",
+        },
+    },
     "filters": {
         "redact_telegram_tokens": {
             "()": TelegramTokenRedactionFilter,
@@ -160,6 +216,7 @@ LOGGING = {
     "handlers": {
         "console": {
             "class": "logging.StreamHandler",
+            "formatter": "redacted",
             "filters": ["redact_telegram_tokens"],
         },
     },
@@ -182,4 +239,12 @@ CONNECTIX_API_BASE_URL = os.environ.get(
     "https://seller-api.connectix.vip/externel/v1",
 )
 CONNECTIX_API_TOKEN = os.environ.get("CONNECTIX_API_TOKEN", "")
-CONNECTIX_TIMEOUT_SECONDS = float(os.environ.get("CONNECTIX_TIMEOUT_SECONDS", "10"))
+CONNECTIX_TIMEOUT_SECONDS = _parse_positive_float_env("CONNECTIX_TIMEOUT_SECONDS", 10.0)
+
+# Optional Telegram Bot API base URL (e.g. Cloudflare Worker relay for filtered VPS networks)
+# and optional outbound proxy URL (never logged or returned to clients).
+TELEGRAM_API_BASE_URL = (
+    os.environ.get("TELEGRAM_API_BASE_URL", "https://api.telegram.org").strip().rstrip("/")
+)
+TELEGRAM_PROXY_URL = os.environ.get("TELEGRAM_PROXY_URL", "").strip()
+TELEGRAM_TIMEOUT_SECONDS = _parse_positive_float_env("TELEGRAM_TIMEOUT_SECONDS", 6.0)

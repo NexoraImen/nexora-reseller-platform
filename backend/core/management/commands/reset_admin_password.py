@@ -4,8 +4,9 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.utils.crypto import salted_hmac
 
-from core.models import User
+from core.models import LoginAttempt, User
 
 
 class Command(BaseCommand):
@@ -39,4 +40,6 @@ class Command(BaseCommand):
             locked.session_version = int(locked.session_version or 1) + 1
             locked.is_active = True
             locked.save(using="control", update_fields=["password", "session_version", "is_active"])
+        throttle_key = salted_hmac("login-username", clean_username, algorithm="sha256").hexdigest()
+        LoginAttempt.objects.using("default").filter(key=throttle_key).delete()
         self.stdout.write("Administrator password updated and active sessions invalidated.")

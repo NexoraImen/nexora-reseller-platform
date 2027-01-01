@@ -1,9 +1,13 @@
+import json
+import threading
+import time as _time
 from datetime import datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib.auth import login, logout
+from django.core.exceptions import RequestDataTooBig
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q, Sum
 from django.db.models.functions import TruncDate
@@ -25,6 +29,7 @@ from rest_framework.views import APIView
 from . import connectix as cx
 from . import services, sub_filter, sub_guard, sub_proxy
 from . import telegram as tg
+from .api import Conflict
 from .models import (
     AuditLog,
     Customer,
@@ -593,7 +598,7 @@ class AdminConnectixClients(APIView):
         raw_page = request.query_params.get("page", "1")
         raw_per_page = request.query_params.get("per_page", "20")
         for key, raw, upper in [("page", raw_page, 10000), ("per_page", raw_per_page, 100)]:
-            if not raw.isascii() or not raw.isdecimal() or int(raw) < 1 or int(raw) > upper:
+            if not raw.isascii() or not raw.isdecimal() or len(raw) > 9 or int(raw) < 1 or int(raw) > upper:
                 raise ValidationError({key: "عدد معتبر وارد کنید."})
         search = request.query_params.get("q", "").strip()
         if len(search) > 120:
@@ -636,7 +641,15 @@ class AdminConnectixClients(APIView):
                     },
                 }
             )
-        client_ids = [row["id"] for row in result["data"] if row.get("id")]
+        client_ids = []
+        for row in result["data"]:
+            raw_cid = str(row.get("id") or "").strip()
+            if not raw_cid:
+                continue
+            try:
+                client_ids.append(str(UUID(raw_cid)))
+            except (ValueError, AttributeError):
+                continue
         linked = {
             str(customer.connectix_client_id): {
                 "customer_id": str(customer.id),
@@ -688,6 +701,8 @@ class CustomerConnectixToggle(APIView):
     def post(self, request, pk):
         tenant = services.require_permission(request.user, "subscriptions.manage")
         customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if customer.status == Customer.Status.ARCHIVED:
+            raise Conflict("مشتری بایگانی شده است.")
         if not customer.connectix_client_id:
             raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
         data = validated(CustomerConnectixToggleInput, request)
@@ -727,6 +742,8 @@ class CustomerConnectixExtend(APIView):
     def post(self, request, pk):
         tenant = services.require_permission(request.user, "subscriptions.renew")
         customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if customer.status == Customer.Status.ARCHIVED:
+            raise Conflict("مشتری بایگانی شده است.")
         if not customer.connectix_client_id:
             raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
         data = validated(CustomerConnectixExtendInput, request)
@@ -761,6 +778,8 @@ class CustomerConnectixDeletePlan(APIView):
     def post(self, request, pk):
         tenant = services.require_permission(request.user, "subscriptions.manage")
         customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if customer.status == Customer.Status.ARCHIVED:
+            raise Conflict("مشتری بایگانی شده است.")
         if not customer.connectix_client_id:
             raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
         data = validated(CustomerConnectixDeletePlanInput, request)
@@ -786,11 +805,13 @@ class CustomerConnectixDeletePlan(APIView):
         )
 
 
-def _clear_deleted_connectix_customer_atomic(actor, tenant, customer_id, reseller_id):
+def _clear_deleted_connectix_customer_atomic(actor, tenant, customer_id, reseller_id, expected_client_id):
     with transaction.atomic(using="control"):
         locked = (
             Customer.objects.using("control").select_for_update().get(pk=customer_id, reseller_id=reseller_id)
         )
+        if str(locked.connectix_client_id or "") != str(expected_client_id):
+            raise Conflict("اتصال سرویس این مشتری در حین عملیات تغییر کرده است.")
         locked.connectix_client_id = None
         locked.connectix_username = ""
         locked.upstream_subscription_url = ""
@@ -827,12 +848,17 @@ class CustomerConnectixDelete(APIView):
     def post(self, request, pk):
         tenant = services.require_permission(request.user, "subscriptions.manage")
         customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if customer.status == Customer.Status.ARCHIVED:
+            raise Conflict("مشتری بایگانی شده است.")
         if not customer.connectix_client_id:
             raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
-        result = cx.delete_client(str(customer.connectix_client_id))
+        deleted_client_id = str(customer.connectix_client_id)
+        result = cx.delete_client(deleted_client_id)
         if result["outcome"] != "succeeded":
             raise ValidationError({"service": result.get("message") or "حذف اکانت سرویس انجام نشد."})
-        _clear_deleted_connectix_customer_atomic(request.user, tenant, customer.id, request.user.reseller_id)
+        _clear_deleted_connectix_customer_atomic(
+            request.user, tenant, customer.id, request.user.reseller_id, deleted_client_id
+        )
         return Response(
             {
                 "data": {
@@ -1255,11 +1281,12 @@ class AdminCustomerConnectixDelete(APIView):
         customer = Customer.objects.using("control").select_related("reseller").get(pk=pk)
         if not customer.connectix_client_id:
             raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
-        result = cx.delete_client(str(customer.connectix_client_id))
+        deleted_client_id = str(customer.connectix_client_id)
+        result = cx.delete_client(deleted_client_id)
         if result["outcome"] != "succeeded":
             raise ValidationError({"service": result.get("message") or "حذف اکانت سرویس انجام نشد."})
         _clear_deleted_connectix_customer_atomic(
-            request.user, customer.reseller, customer.id, customer.reseller_id
+            request.user, customer.reseller, customer.id, customer.reseller_id, deleted_client_id
         )
         return Response(
             {
@@ -1519,10 +1546,29 @@ def telegram_webhook(request, bot_id):
         content_length = int(request.META.get("CONTENT_LENGTH") or 0)
     except (TypeError, ValueError):
         content_length = 0
-    if content_length > 65536 or len(request.body) > 65536:
+    if content_length > 65536:
         return Response({"ok": False}, status=413)
+    try:
+        raw_body = request.body
+    except RequestDataTooBig:
+        return Response({"ok": False}, status=413)
+    if len(raw_body) > 65536:
+        return Response({"ok": False}, status=413)
+    # Authenticate webhook secret BEFORE parsing JSON so unauthenticated broken bodies get uniform 403
     secret_header = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-    payload = request.data if isinstance(request.data, dict) else {}
+    bot_hash = (
+        TelegramBot.objects.using("control")
+        .filter(pk=bot_id)
+        .values_list("webhook_secret_hash", flat=True)
+        .first()
+    )
+    if not bot_hash or not tg.verify_webhook_secret(secret_header, bot_hash):
+        return Response({"ok": False}, status=403)
+    try:
+        parsed = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (ValueError, UnicodeDecodeError):
+        return Response({"ok": False}, status=400)
+    payload = parsed if isinstance(parsed, dict) else {}
     code, body = services.process_telegram_webhook(bot_id, secret_header, payload)
     return Response(body, status=code)
 
@@ -1537,13 +1583,17 @@ def _branding_payload(tenant: Reseller) -> dict[str, object]:
     )
     global_filter = tenant_filter if is_admin_tenant else sub_proxy._lookup_global_subscription_filter()
     effective_filter, effective_source = sub_filter.resolve_effective_filter(tenant_filter, global_filter)
+    effective_sub_base = sub_proxy.get_white_label_base_url(tenant)
+    effective_domain = (
+        effective_sub_base.replace("https://", "", 1) if effective_sub_base else (sub_domain or panel_domain)
+    )
     return {
         "subscription_brand": tenant.subscription_brand,
         "effective_brand": sub_proxy.effective_brand_for_reseller(tenant),
         "subscription_template": template,
         "available_templates": list(sub_proxy.SUBSCRIPTION_TEMPLATES),
-        "subscription_domain": sub_domain or panel_domain,
-        "white_label_enabled": bool(sub_domain or panel_domain),
+        "subscription_domain": effective_domain,
+        "white_label_enabled": bool(effective_sub_base),
         "subscription_filter": tenant_filter,
         "global_subscription_filter": global_filter,
         "effective_subscription_filter": effective_filter,
@@ -1578,44 +1628,45 @@ class SubscriptionBranding(APIView):
 
     @extend_schema(request=SubscriptionBrandingInput, responses=OpenApiTypes.OBJECT)
     def put(self, request):
-        tenant = _resolve_branding_tenant(request.user, permission="subscriptions.manage")
+        tenant_ref = _resolve_branding_tenant(request.user, permission="subscriptions.manage")
         data = validated(SubscriptionBrandingInput, request)
-        update_fields: list[str] = []
-        if "subscription_brand" in data:
-            tenant.subscription_brand = str(data.get("subscription_brand") or "").strip()[:64]
-            update_fields.append("subscription_brand")
-        if "subscription_template" in data and data["subscription_template"]:
-            tenant.subscription_template = sub_proxy.resolve_subscription_template(
-                data["subscription_template"]
+        if not any(k in data for k in ("subscription_brand", "subscription_template", "subscription_filter")):
+            raise ValidationError({"branding": "حداقل یک فیلد برای به‌روزرسانی ارسال کنید."})
+        with transaction.atomic(using="control"):
+            tenant = Reseller.objects.using("control").select_for_update().get(pk=tenant_ref.id)
+            update_fields: list[str] = []
+            if "subscription_brand" in data:
+                tenant.subscription_brand = str(data.get("subscription_brand") or "").strip()[:64]
+                update_fields.append("subscription_brand")
+            if "subscription_template" in data and data["subscription_template"]:
+                tenant.subscription_template = sub_proxy.resolve_subscription_template(
+                    data["subscription_template"]
+                )
+                update_fields.append("subscription_template")
+            if "subscription_filter" in data:
+                if not request.user.is_superuser:
+                    global_filter = sub_proxy._lookup_global_subscription_filter()
+                    if sub_filter.is_policy_configured(global_filter) and global_filter["lock_resellers"]:
+                        raise ValidationError(
+                            {
+                                "subscription_filter": (
+                                    "تنظیمات فیلتر سابسکریپشن توسط مدیر سامانه قفل شده است "
+                                    "و امکان تغییر آن توسط نماینده وجود ندارد."
+                                )
+                            }
+                        )
+                tenant.subscription_filter = sub_filter.normalize_subscription_filter(
+                    data["subscription_filter"], allow_lock=bool(request.user.is_superuser)
+                )
+                update_fields.append("subscription_filter")
+            tenant.save(using="control", update_fields=update_fields)
+            services.audit(
+                request.user,
+                tenant,
+                "reseller.branding_updated",
+                fields=update_fields,
+                using="control",
             )
-            update_fields.append("subscription_template")
-        if "subscription_filter" in data:
-            if not request.user.is_superuser:
-                global_filter = sub_proxy._lookup_global_subscription_filter()
-                if sub_filter.is_policy_configured(global_filter) and global_filter["lock_resellers"]:
-                    raise ValidationError(
-                        {
-                            "subscription_filter": (
-                                "تنظیمات فیلتر سابسکریپشن توسط مدیر سامانه قفل شده است "
-                                "و امکان تغییر آن توسط نماینده وجود ندارد."
-                            )
-                        }
-                    )
-            tenant.subscription_filter = sub_filter.normalize_subscription_filter(
-                data["subscription_filter"], allow_lock=bool(request.user.is_superuser)
-            )
-            update_fields.append("subscription_filter")
-        if not update_fields:
-            tenant.subscription_brand = str(data.get("subscription_brand") or "").strip()[:64]
-            update_fields.append("subscription_brand")
-        tenant.save(using="control", update_fields=update_fields)
-        services.audit(
-            request.user,
-            tenant,
-            "reseller.branding_updated",
-            fields=update_fields,
-            using="control",
-        )
         return Response({"data": _branding_payload(tenant)})
 
 
@@ -1633,6 +1684,11 @@ def _empty_scan_payload(reason: str, message: str) -> dict[str, object]:
     }
 
 
+_SCAN_REFRESH_LOCK = threading.Lock()
+_SCAN_REFRESH_LAST: dict[str, float] = {}
+_SCAN_REFRESH_COOLDOWN_SECONDS = 30.0
+
+
 class SubscriptionNodeScan(APIView):
     """Read-only inspector returning sanitized country/protocol/node availability from a sample active customer."""
 
@@ -1640,6 +1696,17 @@ class SubscriptionNodeScan(APIView):
     def post(self, request):
         tenant = _resolve_branding_tenant(request.user, permission="subscriptions.read")
         data = validated(SubscriptionNodeScanInput, request)
+        if data.get("force_refresh") and not request.user.is_superuser:
+            now_mono = _time.monotonic()
+            tkey = str(tenant.id)
+            with _SCAN_REFRESH_LOCK:
+                last_at = _SCAN_REFRESH_LAST.get(tkey, 0.0)
+                if now_mono - last_at < _SCAN_REFRESH_COOLDOWN_SECONDS:
+                    data = {**data, "force_refresh": False}
+                else:
+                    if len(_SCAN_REFRESH_LAST) > 256:
+                        _SCAN_REFRESH_LAST.clear()
+                    _SCAN_REFRESH_LAST[tkey] = now_mono
 
         qs = (
             Customer.objects.using("control")
@@ -1775,7 +1842,7 @@ def _rotate_customer_subscription_link(customer: Customer) -> tuple[str, str]:
         details = cx.show_client(str(customer.connectix_client_id))
         upstream_url = str((details or {}).get("subscription_link") or "").strip()
     token = sub_proxy.ensure_customer_subscription_token(customer, upstream_url=upstream_url, rotate=True)
-    base = sub_proxy.get_white_label_base_url()
+    base = sub_proxy.get_white_label_base_url(getattr(customer, "reseller", None))
     sub_link = f"{base}/sub/{token}" if base else upstream_url
     qr_svg = tg.build_qr_svg_data_uri(sub_link) if sub_link else ""
     return sub_link, qr_svg
@@ -1786,6 +1853,8 @@ class CustomerRotateSubLink(APIView):
     def post(self, request, pk):
         tenant = services.require_permission(request.user, "subscriptions.manage")
         customer = Customer.objects.get(pk=pk, reseller_id=request.user.reseller_id)
+        if customer.status == Customer.Status.ARCHIVED:
+            raise Conflict("مشتری بایگانی شده است.")
         if not customer.connectix_client_id:
             raise ValidationError({"service": "این مشتری به اکانت سرویس متصل نیست."})
         sub_link, qr_svg = _rotate_customer_subscription_link(customer)
@@ -1834,9 +1903,17 @@ def _apply_customer_sub_guard_action(
 ) -> dict[str, object]:
     action = data["action"]
     changed_fields: list[str] = []
-    if not is_admin and action == "set_limit":
+    if not is_admin and action in {"set_limit", "update_config", "inherit_default"}:
         global_filter = sub_proxy._lookup_global_subscription_filter()
         if sub_filter.is_policy_configured(global_filter) and global_filter.get("lock_resellers"):
+            if action in {"update_config", "inherit_default"}:
+                raise ValidationError(
+                    {
+                        "sub_guard_config": (
+                            "سیاست ضد اشتراک‌گذاری توسط مدیر سامانه قفل شده است و امکان تغییر آن توسط نماینده نیست."
+                        )
+                    }
+                )
             global_max = int(global_filter.get("guard_default_max_devices") or 1)
             requested = data.get("max_sub_devices")
             if requested is None or int(requested) > global_max:
@@ -1855,6 +1932,8 @@ def _apply_customer_sub_guard_action(
             .select_for_update()
             .get(pk=customer.id)
         )
+        if not is_admin and locked.status == Customer.Status.ARCHIVED:
+            raise Conflict("مشتری بایگانی شده است.")
         if action == "reset_all":
             CustomerSubDevice.objects.using("control").filter(
                 reseller_id=locked.reseller_id, customer_id=locked.id
@@ -1875,6 +1954,26 @@ def _apply_customer_sub_guard_action(
             locked.max_sub_devices = data.get("max_sub_devices")
             locked.save(using="control", update_fields=["max_sub_devices"])
             changed_fields = ["max_sub_devices"]
+        elif action == "update_config":
+            raw_cfg = data.get("sub_guard_config")
+            if not isinstance(raw_cfg, dict):
+                raise ValidationError({"sub_guard_config": "تنظیمات محافظت اشتراک الزامی است."})
+            norm_cfg = sub_guard.normalize_customer_guard_config(raw_cfg, allow_admin_override=False)
+            if is_admin and norm_cfg:
+                norm_cfg["admin_override"] = True
+            locked.sub_guard_config = norm_cfg
+            update_fields = ["sub_guard_config", "updated_at"]
+            changed_fields = ["sub_guard_config"]
+            if "max_sub_devices" in data:
+                locked.max_sub_devices = data.get("max_sub_devices")
+                update_fields.append("max_sub_devices")
+                changed_fields.append("max_sub_devices")
+            locked.save(using="control", update_fields=update_fields)
+        elif action == "inherit_default":
+            locked.sub_guard_config = {}
+            locked.max_sub_devices = None
+            locked.save(using="control", update_fields=["sub_guard_config", "max_sub_devices", "updated_at"])
+            changed_fields = ["sub_guard_config", "max_sub_devices"]
         elif action == "remove_device":
             dev_id = data.get("device_id")
             if not dev_id:

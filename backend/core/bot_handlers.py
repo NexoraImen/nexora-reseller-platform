@@ -377,8 +377,8 @@ def _operator_plans_catalog(services, reseller: Reseller) -> list[dict]:
         rule = rules.get(pid)
         if rule and not rule.enabled:
             continue
-        sell_price = int(p.get("sell_price") or 0)
-        net_profit = int(p.get("net_profit") or 0)
+        sell_price = cx._as_int(p.get("sell_price"))
+        net_profit = cx._as_int(p.get("net_profit"))
         upstream_cost = max(0, sell_price - net_profit)
         wholesale = (
             int(rule.default_wholesale_price_toman)
@@ -598,6 +598,7 @@ def handle_webhook_update(bot_id, secret_header, payload):
             code = parts[1].strip() if len(parts) > 1 else ""
             paired = False
             locked_out = False
+            missing_actor = False
             prev_owner = None
             with transaction.atomic(using="control"):
                 locked_bot = TelegramBot.objects.using("control").select_for_update().get(pk=bot.id)
@@ -607,24 +608,6 @@ def handle_webhook_update(bot_id, secret_header, payload):
                     and locked_bot.pairing_code_expires_at > timezone.now()
                 )
                 if has_active_code and tg.verify_pairing_code(code, locked_bot.pairing_code_hash):
-                    prev_owner = locked_bot.owner_telegram_id
-                    locked_bot.owner_telegram_id = from_id
-                    locked_bot.pairing_code_hash = ""
-                    locked_bot.pairing_code_expires_at = None
-                    locked_bot.pairing_failed_attempts = 0
-                    locked_bot.save(
-                        using="control",
-                        update_fields=[
-                            "owner_telegram_id",
-                            "pairing_code_hash",
-                            "pairing_code_expires_at",
-                            "pairing_failed_attempts",
-                            "updated_at",
-                        ],
-                    )
-                    TelegramConversationState.objects.using("control").filter(bot=locked_bot).delete()
-                    bot.owner_telegram_id = from_id
-                    paired = True
                     audit_actor = (
                         User.objects.using("control")
                         .filter(is_superuser=True, is_active=True)
@@ -636,7 +619,27 @@ def handle_webhook_update(bot_id, secret_header, payload):
                         .order_by("date_joined")
                         .first()
                     )
-                    if audit_actor:
+                    if audit_actor is None:
+                        missing_actor = True
+                    else:
+                        prev_owner = locked_bot.owner_telegram_id
+                        locked_bot.owner_telegram_id = from_id
+                        locked_bot.pairing_code_hash = ""
+                        locked_bot.pairing_code_expires_at = None
+                        locked_bot.pairing_failed_attempts = 0
+                        locked_bot.save(
+                            using="control",
+                            update_fields=[
+                                "owner_telegram_id",
+                                "pairing_code_hash",
+                                "pairing_code_expires_at",
+                                "pairing_failed_attempts",
+                                "updated_at",
+                            ],
+                        )
+                        TelegramConversationState.objects.using("control").filter(bot=locked_bot).delete()
+                        bot.owner_telegram_id = from_id
+                        paired = True
                         services.audit(
                             audit_actor,
                             locked_bot.reseller,
@@ -654,6 +657,15 @@ def handle_webhook_update(bot_id, secret_header, payload):
                         update_fields.extend(["pairing_code_hash", "pairing_code_expires_at"])
                         locked_out = True
                     locked_bot.save(using="control", update_fields=update_fields)
+
+            if missing_actor:
+                _send_and_track(
+                    raw_token,
+                    bot,
+                    chat_id,
+                    "حساب کاربری فعالی برای این نمایندگی وجود ندارد؛ اتصال ممکن نیست.",
+                )
+                return 200, {"ok": True}
 
             if paired:
                 if prev_owner and prev_owner != from_id:
@@ -985,7 +997,7 @@ def _handle_operator_interaction(
         required_perms = ["subscriptions.read"]
     elif action == "toggle":
         required_perms = ["subscriptions.manage"]
-    elif action in {"renew", "rp", "rc", "renew_plan"}:
+    elif action in {"renew", "rnp", "rp", "rc", "renew_plan"}:
         required_perms = ["subscriptions.renew"]
     elif action in {"buy", "buy_plan"}:
         required_perms = ["subscriptions.create", "customers.create"]
@@ -1077,7 +1089,7 @@ def _handle_operator_interaction(
         if is_direct_admin:
             bal = cx.get_balance() if cx.is_configured() else None
             if isinstance(bal, dict):
-                raw_bal = bal.get("balance")
+                raw_bal = bal.get("wallet_balance") if "wallet_balance" in bal else bal.get("balance")
                 blocked = bool(bal.get("is_blocked_by_unpaid_invoice"))
                 bal_txt = f"{int(raw_bal):,} تومان" if isinstance(raw_bal, (int, float)) else "نامشخص"
                 txt = (
@@ -1797,6 +1809,19 @@ def _handle_operator_interaction(
             return
         if state.step == "search_query":
             _clear_state(bot, chat_id)
+            if not is_direct_admin:
+                try:
+                    with tenant_context(reseller.id):
+                        services.require_permission(actor, "customers.read")
+                except APIException:
+                    _send_and_track(
+                        raw_token,
+                        bot,
+                        chat_id,
+                        "مجوز مشاهدهٔ مشتریان برای نمایندگی فعال نیست.",
+                        markup=_reseller_main_keyboard(bot),
+                    )
+                    return
             _send_search_results(bot, raw_token, chat_id, reseller, text)
             return
         if state.step == "buy_name":

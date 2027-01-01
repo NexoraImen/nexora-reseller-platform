@@ -7,8 +7,10 @@ return ``None`` on failure so the dashboard and detail views degrade gracefully.
 
 import hashlib
 import logging
+import math
 import threading
 import time
+import uuid
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -102,20 +104,24 @@ def _client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
 
 
 def _as_float(value: Any, default: float = 0.0) -> float:
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return default
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    return parsed if math.isfinite(parsed) else default
 
 
 def _as_int(value: Any, default: int = 0) -> int:
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return default
     try:
-        return int(float(value))
-    except (TypeError, ValueError):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            return default
+        return int(parsed)
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -156,8 +162,8 @@ def _normalize_client_plan(plan: Any) -> dict | None:
         "id": str(plan.get("id") or ""),
         "plan_id": str(plan.get("plan_id") or ""),
         "title": str(plan.get("title") or ""),
-        "is_active": bool(plan.get("is_active", False)),
-        "is_in_queue": bool(plan.get("is_in_queue", False)),
+        "is_active": _as_bool(plan.get("is_active"), default=False),
+        "is_in_queue": _as_bool(plan.get("is_in_queue"), default=False),
         "used_traffic": _as_float(plan.get("used_traffic")),
         "traffic_amount": (traffic if traffic in (None, "Unlimited") else _as_float(traffic)),
         "activated_at": plan.get("activated_at"),
@@ -173,9 +179,9 @@ def _normalize_client(raw: Any, *, include_details: bool = False) -> dict | None
         "id": str(raw.get("id") or ""),
         "username": str(raw.get("username") or ""),
         "name": str(raw.get("name") or ""),
-        "is_active": bool(raw.get("is_active", False)),
-        "is_activated": bool(raw.get("is_activated", False)),
-        "is_expired": bool(raw.get("is_expired", False)),
+        "is_active": _as_bool(raw.get("is_active"), default=False),
+        "is_activated": _as_bool(raw.get("is_activated"), default=False),
+        "is_expired": _as_bool(raw.get("is_expired"), default=False),
         "count_of_devices": _as_int(raw.get("count_of_devices")),
         "created_at": raw.get("created_at"),
         "expire_date": raw.get("expire_date"),
@@ -183,7 +189,7 @@ def _normalize_client(raw: Any, *, include_details: bool = False) -> dict | None
     }
     if include_details:
         item["subscription_link"] = str(raw.get("subscription_link") or "")
-        item["is_child_protection_enabled"] = bool(raw.get("is_child_protection_enabled", False))
+        item["is_child_protection_enabled"] = _as_bool(raw.get("is_child_protection_enabled"), default=False)
         item["email"] = str(raw.get("email") or "")
         item["phone"] = str(raw.get("phone") or "")
         item["telegram_id"] = str(raw.get("telegram_id") or "")
@@ -191,7 +197,8 @@ def _normalize_client(raw: Any, *, include_details: bool = False) -> dict | None
         # Connectix External API v1.2.0 does not expose live online/last-connection fields
         item["online_status"] = None
         item["last_connection_at"] = None
-        plans = raw.get("plans") or []
+        raw_plans = raw.get("plans")
+        plans = raw_plans if isinstance(raw_plans, list) else []
         item["plans"] = [p for p in (_normalize_client_plan(entry) for entry in plans) if p is not None]
     return item
 
@@ -230,8 +237,9 @@ def get_enabled_plans(*, transport: httpx.BaseTransport | None = None) -> list[d
     if not isinstance(plans, list):
         logger.warning("Connectix clients/get-enabled-plans missing plans list")
         return None
-    _set_cached("enabled_plans", plans)
-    return plans
+    clean_plans = [p for p in plans if isinstance(p, dict)]
+    _set_cached("enabled_plans", clean_plans)
+    return clean_plans
 
 
 def list_all_plans(*, transport: httpx.BaseTransport | None = None) -> list[dict] | None:
@@ -245,8 +253,9 @@ def list_all_plans(*, transport: httpx.BaseTransport | None = None) -> list[dict
     plans = payload.get("plans")
     if not isinstance(plans, list):
         return None
-    _set_cached("all_plans", plans)
-    return plans
+    clean_plans = [p for p in plans if isinstance(p, dict)]
+    _set_cached("all_plans", clean_plans)
+    return clean_plans
 
 
 def get_plan_options(*, transport: httpx.BaseTransport | None = None) -> dict | None:
@@ -521,9 +530,9 @@ def _build_live_service_summary(client: dict[str, Any]) -> dict[str, Any]:
         remaining_traffic = rem_f
         remaining_percent = max(0, min(100, round((rem_f / total_f) * 100))) if total_f > 0 else 0
 
-    is_active = bool(client.get("is_active", False))
-    is_activated = bool(client.get("is_activated", False))
-    is_expired = bool(client.get("is_expired", False))
+    is_active = _as_bool(client.get("is_active"), default=False)
+    is_activated = _as_bool(client.get("is_activated"), default=False)
+    is_expired = _as_bool(client.get("is_expired"), default=False)
     finite_exhausted = isinstance(remaining_traffic, (int, float)) and remaining_traffic <= 0
 
     if not is_active:
@@ -641,9 +650,13 @@ def list_clients(
     clients_obj = payload.get("clients")
     if not isinstance(clients_obj, dict):
         return None
+    raw_rows = clients_obj.get("data")
     rows = [
         item
-        for item in (_normalize_client(c, include_details=False) for c in (clients_obj.get("data") or []))
+        for item in (
+            _normalize_client(c, include_details=False)
+            for c in (raw_rows if isinstance(raw_rows, list) else [])
+        )
         if item is not None
     ]
     return {
@@ -675,12 +688,20 @@ def show_client(client_id: str, *, transport: httpx.BaseTransport | None = None)
     return _normalize_client(payload.get("client"), include_details=True)
 
 
+def _redact_upstream_text(text: str) -> str:
+    out = str(text or "")
+    token = getattr(settings, "CONNECTIX_API_TOKEN", "").strip()
+    if token and len(token) >= 8:
+        out = out.replace(token, "[redacted]")
+    return out
+
+
 def _extract_error_message(resp: httpx.Response) -> str:
     try:
         data = resp.json()
         if isinstance(data, dict):
             if isinstance(data.get("message"), str) and data["message"].strip():
-                return data["message"].strip()[:240]
+                return _redact_upstream_text(data["message"].strip())[:240]
     except Exception:
         pass
     return f"HTTP {resp.status_code}"
@@ -695,7 +716,9 @@ def _classify_write_response(resp: httpx.Response) -> tuple[str, dict | None, st
             return "ambiguous", None, "Invalid JSON in upstream 2xx response"
         if not isinstance(payload, dict):
             return "ambiguous", None, "Non-object JSON in upstream 2xx response"
-        return "succeeded", payload, str(payload.get("message") or "")
+        return "succeeded", payload, _redact_upstream_text(str(payload.get("message") or ""))
+    if resp.status_code == 429:
+        return "rejected", None, "تعداد درخواست‌ها به سرور مرکزی بیش از حد مجاز است؛ کمی بعد تلاش کنید."
     if resp.status_code in {400, 401, 403, 404, 422}:
         return "rejected", None, _extract_error_message(resp)
     return "ambiguous", None, _extract_error_message(resp)
@@ -744,13 +767,17 @@ def create_client(
             resp = client.post("clients/store", files=form_fields)
             outcome, payload, msg = _classify_write_response(resp)
             if outcome == "succeeded":
-                if not payload or not payload.get("client_id"):
+                raw_client_id = str((payload or {}).get("client_id") or "").strip()
+                try:
+                    valid_client_id = str(uuid.UUID(raw_client_id))
+                except (ValueError, AttributeError):
                     return {
                         "outcome": "ambiguous",
                         "status_code": resp.status_code,
                         "data": None,
-                        "message": "Missing client_id in store response",
+                        "message": "Missing or invalid client_id in store response",
                     }
+                payload = {**(payload or {}), "client_id": valid_client_id}
                 invalidate_cache()
                 invalidate_live_clients_cache()
             return {"outcome": outcome, "status_code": resp.status_code, "data": payload, "message": msg}
@@ -969,11 +996,14 @@ def set_upstream_plan_visibility(
 
 
 def _as_optional_int(value: Any) -> int | None:
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
-        return int(float(value))
-    except (TypeError, ValueError):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            return None
+        return int(parsed)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

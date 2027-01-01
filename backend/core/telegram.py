@@ -31,7 +31,7 @@ _BOT_TOKEN_RE = re.compile(r"^\d{5,15}:[A-Za-z0-9_-]{10,100}$")
 _BOT_URL_TOKEN_RE = re.compile(r"bot\d+(:|%3A)[A-Za-z0-9_-]+", re.IGNORECASE)
 _MAX_MESSAGE_CHARS = 4096
 _MAX_CAPTION_CHARS = 1024
-_MAX_RETRY_AFTER_SECONDS = 5.0
+_MAX_RETRY_AFTER_SECONDS = 2.0
 
 
 def redact_bot_secrets(text: str, bot_token: str = "") -> str:
@@ -78,15 +78,21 @@ def _derive_fernet(secret_material: str) -> Fernet:
 
 
 def _fernet() -> MultiFernet:
-    """Support optional NEXORA_BOT_ENCRYPTION_KEYS rotation plus SECRET_KEY compatibility."""
+    """Support optional NEXORA_BOT_ENCRYPTION_KEYS rotation, SECRET_KEY, and SECRET_KEY_FALLBACKS."""
     fernets: list[Fernet] = []
+    seen: set[str] = set()
     extra = os.environ.get("NEXORA_BOT_ENCRYPTION_KEYS", "").strip()
     if extra:
         for item in extra.split(","):
             piece = item.strip()
-            if piece:
+            if piece and piece not in seen:
+                seen.add(piece)
                 fernets.append(_derive_fernet(piece))
-    fernets.append(_derive_fernet(settings.SECRET_KEY))
+    for secret in [settings.SECRET_KEY, *(getattr(settings, "SECRET_KEY_FALLBACKS", None) or [])]:
+        piece = str(secret or "").strip()
+        if piece and piece not in seen:
+            seen.add(piece)
+            fernets.append(_derive_fernet(piece))
     return MultiFernet(fernets)
 
 
@@ -102,8 +108,19 @@ def decrypt_token(encrypted_token: str) -> str:
         return ""
     try:
         return _fernet().decrypt(encrypted_token.encode("ascii")).decode("utf-8")
-    except InvalidToken:
+    except (InvalidToken, UnicodeEncodeError, UnicodeDecodeError, ValueError):
         logger.warning("Failed to decrypt Telegram bot token")
+        return ""
+
+
+def rotate_token(encrypted_token: str) -> str:
+    """Re-encrypt an existing Fernet token under the current primary key."""
+    if not encrypted_token:
+        return ""
+    try:
+        return _fernet().rotate(encrypted_token.encode("ascii")).decode("ascii")
+    except (InvalidToken, UnicodeEncodeError, ValueError):
+        logger.warning("Failed to rotate Telegram bot token")
         return ""
 
 
@@ -130,6 +147,36 @@ def verify_webhook_secret(presented: str, stored_hash: str) -> bool:
     return hmac.compare_digest(hash_webhook_secret(presented.strip()), stored_hash)
 
 
+def _safe_retry_after(payload: Any) -> float | None:
+    if not isinstance(payload, dict):
+        return None
+    params = payload.get("parameters")
+    if not isinstance(params, dict):
+        return None
+    raw = params.get("retry_after")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if 0 < val <= _MAX_RETRY_AFTER_SECONDS:
+        return val
+    return None
+
+
+def _telegram_api_base() -> str:
+    configured = str(getattr(settings, "TELEGRAM_API_BASE_URL", "") or "").strip().rstrip("/")
+    if configured.startswith(("https://", "http://")):
+        return configured
+    return TELEGRAM_API_BASE
+
+
+def _telegram_proxy() -> str | None:
+    proxy = str(getattr(settings, "TELEGRAM_PROXY_URL", "") or "").strip()
+    return proxy or None
+
+
 def _post_bot(
     bot_token: str,
     method: str,
@@ -137,13 +184,33 @@ def _post_bot(
     *,
     transport: httpx.BaseTransport | None = None,
     retry_transient: bool = True,
-    timeout: float = 8.0,
+    retry_on_429: bool = True,
+    timeout: float | None = None,
 ) -> tuple[bool, Any, str]:
-    attempts = 2 if retry_transient else 1
+    eff_timeout = (
+        float(timeout)
+        if timeout is not None
+        else float(getattr(settings, "TELEGRAM_TIMEOUT_SECONDS", 6.0) or 6.0)
+    )
+    eff_timeout = max(1.0, min(20.0, eff_timeout))
+    httpx_timeout = httpx.Timeout(
+        connect=min(4.0, eff_timeout), read=eff_timeout, write=eff_timeout, pool=4.0
+    )
+    attempts = 2 if (retry_transient or retry_on_429) else 1
     last_err = "خطای ارتباط با سرور تلگرام"
+    base_url = _telegram_api_base()
+    proxy_url = None if transport is not None else _telegram_proxy()
+    client_kwargs: dict[str, Any] = {
+        "base_url": base_url,
+        "timeout": httpx_timeout,
+        "transport": transport,
+        "trust_env": False,
+    }
+    if proxy_url:
+        client_kwargs["proxy"] = proxy_url
     for attempt in range(attempts):
         try:
-            with httpx.Client(base_url=TELEGRAM_API_BASE, timeout=timeout, transport=transport) as client:
+            with httpx.Client(**client_kwargs) as client:
                 resp = client.post(f"/bot{bot_token}/{method}", json=payload or {})
                 try:
                     data = resp.json()
@@ -152,14 +219,14 @@ def _post_bot(
                 if resp.status_code == 200 and isinstance(data, dict) and data.get("ok") is True:
                     return True, data.get("result"), ""
 
-                # Respect Telegram 429 retry_after (bounded) or transient 5xx once
+                # Respect Telegram 429 retry_after (bounded) or transient 5xx (idempotent calls only)
                 if attempt + 1 < attempts:
-                    if resp.status_code == 429 and isinstance(data, dict):
-                        retry_after = float((data.get("parameters") or {}).get("retry_after") or 1.0)
-                        if 0 < retry_after <= _MAX_RETRY_AFTER_SECONDS:
+                    if resp.status_code == 429 and retry_on_429:
+                        retry_after = _safe_retry_after(data)
+                        if retry_after is not None:
                             time.sleep(retry_after)
                             continue
-                    elif 500 <= resp.status_code < 600:
+                    elif retry_transient and 500 <= resp.status_code < 600:
                         time.sleep(0.35)
                         continue
 
@@ -169,22 +236,45 @@ def _post_bot(
                 return False, None, redact_bot_secrets(str(desc), bot_token)[:240]
         except httpx.TimeoutException:
             logger.warning("Telegram Bot API call %s timed out (attempt %d)", method, attempt + 1)
-            last_err = "پاسخ از سرور تلگرام دریافت نشد (زمان انتظار به پایان رسید)"
-            if attempt + 1 < attempts:
+            last_err = (
+                "پاسخ از سرور تلگرام دریافت نشد (زمان انتظار به پایان رسید؛ "
+                "در صورت محدودیت شبکهٔ سرور، TELEGRAM_API_BASE_URL یا TELEGRAM_PROXY_URL را در .env تنظیم کنید)"
+            )
+            if retry_transient and attempt + 1 < attempts:
                 time.sleep(0.25)
                 continue
+            break
+        except httpx.ConnectError:
+            logger.warning("Telegram Bot API call %s connect error (attempt %d)", method, attempt + 1)
+            last_err = (
+                "اتصال سرور به api.telegram.org برقرار نشد؛ "
+                "در صورت قرار داشتن سرور در شبکهٔ محدود، TELEGRAM_API_BASE_URL یا TELEGRAM_PROXY_URL را در .env تنظیم کنید"
+            )
+            if retry_transient and attempt + 1 < attempts:
+                time.sleep(0.25)
+                continue
+            break
         except Exception:
             # HTTP exceptions can contain /bot<TOKEN>/ URLs. Never return or log them.
             logger.warning("Telegram Bot API call %s failed (attempt %d)", method, attempt + 1)
             last_err = "خطای ارتباط با سرور تلگرام"
-            if attempt + 1 < attempts:
+            if retry_transient and attempt + 1 < attempts:
                 time.sleep(0.25)
                 continue
+            break
     return False, None, last_err
 
 
-def get_me(bot_token: str, *, transport: httpx.BaseTransport | None = None) -> tuple[bool, dict | None, str]:
-    return _post_bot(bot_token, "getMe", transport=transport)
+def get_me(
+    bot_token: str,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    retry_transient: bool = True,
+    timeout: float | None = None,
+) -> tuple[bool, dict | None, str]:
+    return _post_bot(
+        bot_token, "getMe", transport=transport, retry_transient=retry_transient, timeout=timeout
+    )
 
 
 def set_webhook(
@@ -195,6 +285,8 @@ def set_webhook(
     allowed_updates: list[str] | None = None,
     drop_pending_updates: bool = False,
     transport: httpx.BaseTransport | None = None,
+    retry_transient: bool = True,
+    timeout: float | None = None,
 ) -> tuple[bool, Any, str]:
     payload: dict[str, Any] = {
         "url": url,
@@ -203,7 +295,14 @@ def set_webhook(
     }
     if secret_token:
         payload["secret_token"] = secret_token
-    return _post_bot(bot_token, "setWebhook", payload, transport=transport)
+    return _post_bot(
+        bot_token,
+        "setWebhook",
+        payload,
+        transport=transport,
+        retry_transient=retry_transient,
+        timeout=timeout,
+    )
 
 
 def delete_webhook(
@@ -344,7 +443,15 @@ def send_message(
             payload["parse_mode"] = parse_mode
         if reply_markup is not None and idx == len(chunks) - 1:
             payload["reply_markup"] = reply_markup
-        ok, res, err = _post_bot(bot_token, "sendMessage", payload, transport=transport)
+        ok, res, err = _post_bot(
+            bot_token,
+            "sendMessage",
+            payload,
+            transport=transport,
+            retry_transient=False,
+            retry_on_429=True,
+            timeout=5.0,
+        )
         if not ok:
             return False, None, err
         last_result = res
@@ -390,9 +497,26 @@ def send_photo(
         data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
     attempts = 2
     last_err = "خطای ارتباط با سرور تلگرام"
+    eff_timeout = max(4.0, min(20.0, float(getattr(settings, "TELEGRAM_TIMEOUT_SECONDS", 6.0) or 6.0)))
+    httpx_timeout = httpx.Timeout(
+        connect=min(4.0, eff_timeout),
+        read=max(8.0, eff_timeout),
+        write=max(8.0, eff_timeout),
+        pool=4.0,
+    )
+    base_url = _telegram_api_base()
+    proxy_url = None if transport is not None else _telegram_proxy()
+    client_kwargs: dict[str, Any] = {
+        "base_url": base_url,
+        "timeout": httpx_timeout,
+        "transport": transport,
+        "trust_env": False,
+    }
+    if proxy_url:
+        client_kwargs["proxy"] = proxy_url
     for attempt in range(attempts):
         try:
-            with httpx.Client(base_url=TELEGRAM_API_BASE, timeout=10.0, transport=transport) as client:
+            with httpx.Client(**client_kwargs) as client:
                 resp = client.post(
                     f"/bot{bot_token}/sendPhoto",
                     data=data,
@@ -404,14 +528,10 @@ def send_photo(
                     payload = None
                 if resp.status_code == 200 and isinstance(payload, dict) and payload.get("ok") is True:
                     return True, payload.get("result"), ""
-                if attempt + 1 < attempts:
-                    if resp.status_code == 429 and isinstance(payload, dict):
-                        retry_after = float((payload.get("parameters") or {}).get("retry_after") or 1.0)
-                        if 0 < retry_after <= _MAX_RETRY_AFTER_SECONDS:
-                            time.sleep(retry_after)
-                            continue
-                    elif 500 <= resp.status_code < 600:
-                        time.sleep(0.35)
+                if attempt + 1 < attempts and resp.status_code == 429:
+                    retry_after = _safe_retry_after(payload)
+                    if retry_after is not None:
+                        time.sleep(retry_after)
                         continue
                 desc = (
                     payload.get("description") if isinstance(payload, dict) else None
@@ -419,8 +539,5 @@ def send_photo(
                 return False, None, redact_bot_secrets(str(desc), bot_token)[:240]
         except Exception:
             logger.warning("Telegram Bot API call sendPhoto failed (attempt %d)", attempt + 1)
-            last_err = "خطای ارتباط با سرور تلگرام"
-            if attempt + 1 < attempts:
-                time.sleep(0.25)
-                continue
+            return False, None, "خطای ارتباط با سرور تلگرام"
     return False, None, last_err
