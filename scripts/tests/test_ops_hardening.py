@@ -66,3 +66,13 @@ def test_dockerfile_gunicorn_forwarded_allow_ips_compatible_with_gunicorn_23():
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "--forwarded-allow-ips=*" in text
     assert "--forwarded-allow-ips=127.0.0.1,10.0.0.0/8" not in text
+
+
+def test_dockerfile_and_updater_preserve_nonroot_readable_permissions():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    chmod_idx = dockerfile.index("RUN chmod -R a+rX /app")
+    user_idx = dockerfile.index("USER 10001:10001")
+    assert chmod_idx < user_idx
+    assert "RUN chmod -R a+rX /srv" in dockerfile
+    cli = (ROOT / "scripts" / "nexora").read_text(encoding="utf-8")
+    assert "(umask 022 && tar --no-same-owner --no-same-permissions -xzf" in cli

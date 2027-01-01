@@ -840,7 +840,7 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
     checksum_name="$(awk 'NR == 1 {print $2}' "$tmp_dir/$archive_name.sha256")"
     [[ "$checksum_hash" =~ ^[[:xdigit:]]{64}$ && "$checksum_name" == "$archive_name" && "$(wc -l < "$tmp_dir/$archive_name.sha256")" -eq 1 ]] || fail "Malformed SHA-256 file in release $tag."
     (cd "$tmp_dir" && sha256sum --check --status "$archive_name.sha256") || fail "SHA-256 verification failed; update aborted."
-    tar --no-same-owner --no-same-permissions -xzf "$tmp_dir/$archive_name" -C "$release_dir" --strip-components=1
+    (umask 022 && tar --no-same-owner --no-same-permissions -xzf "$tmp_dir/$archive_name" -C "$release_dir" --strip-components=1)
     [[ -f "$release_dir/compose.yaml" && -f "$release_dir/scripts/installer-identity" && "$(<"$release_dir/scripts/installer-identity")" == "nexora-reseller-platform-v2" ]] || fail "Release $tag failed compatibility identity verification."
 
     LAST_BACKUP_PATH=""
@@ -853,7 +853,7 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
       find "$project_root" -mindepth 1 -maxdepth 1 ! -name '.env' ! -name 'certs' -exec rm -rf -- {} +
       cp -a "$prev_snapshot/." "$project_root/"
       install -d -m 0700 "$project_root/certs"
-      chmod +x "$project_root/deploy/postgres/01-create-roles.sh" || true
+      chmod 0755 "$project_root/deploy/postgres/01-create-roles.sh" || true
       if [[ -w /usr/local/bin && -f "$project_root/scripts/nexora" ]]; then
         install -m 0755 "$project_root/scripts/nexora" /usr/local/bin/nexora-reseller || true
       fi
@@ -862,7 +862,7 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
     find "$project_root" -mindepth 1 -maxdepth 1 ! -name '.env' ! -name 'certs' -exec rm -rf -- {} +
     cp -a "$release_dir/." "$project_root/"
     install -d -m 0700 "$project_root/certs"
-    chmod +x "$project_root/deploy/postgres/01-create-roles.sh" || true
+    chmod 0755 "$project_root/deploy/postgres/01-create-roles.sh" || true
     printf '  Rebuilding containers and applying migrations for %s...\n' "$tag"
     if ! compose build migrate app web; then
       printf '  %s!%s Container build failed; rolling back code files to v%s...\n' "$C_YELLOW" "$C_RESET" "$current_version" >&2
