@@ -4,8 +4,8 @@ asgiref==3.13.0
 attrs==26.1.0
 cffi==2.1.1
 certifi==2026.10.23
-cryptography==46.0.7
-Django==5.2.19
+cryptography==51.0.1
+Django==5.2.20
 djangorestframework==3.18.3
 drf-spectacular==0.30.0
 gunicorn==23.0.0

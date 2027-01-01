@@ -160,7 +160,7 @@
 | TypeScript & Vite Build | `npx tsc --noEmit && npm run build` | **PASS** (۰ خطا؛ باندل پنل و ساب ساخته شد) |
 | امنیت وابستگی‌های فرانت‌اند | `npm audit --omit=dev --audit-level=high` | **PASS** (۰ آسیب‌پذیری) |
 | تست‌های مرورگر Playwright E2E | `python scripts/local.py exec -- python scripts/browser_tests.py` | **12 passed, 0 failed** |
-| امنیت وابستگی‌های پایتون | `python -m pip_audit --local` | **BLOCKED (خارجی/آفلاین):** CVE در ۳ پکیج قفل‌شده (`django==5.2.19`, `cryptography==46.0.7`, `filelock==4.2.12`) به‌دلیل عدم دسترسی سندباکس به PyPI |
+| امنیت وابستگی‌های پایتون | `python -m pip_audit --local` | **PASS (تکمیل‌شده پیش از انتشار `v0.9.0`):** `No known vulnerabilities found` پس از ارتقای `Django==5.2.20`، `cryptography==51.0.1` و `filelock==4.7.0` |
 
 ---
 
@@ -182,8 +182,8 @@
 
 ## ۱۵. محدودیت‌های بیرونی شناخته‌شده و اقدام‌های الزامی پیش از انتشار تولید
 
-1. **به‌روزرسانی آنلاین Lockfileهای Python (الزامی پیش از اجرای CI و استقرار تولید):**
-   در محیط دارای دسترسی اینترنت به PyPI، پکیج‌های `Django` (`>=5.2.20`)، `cryptography` (`>=50.0.0`) و `filelock` (`>=4.3.0`) را در `backend/requirements-prod.lock` و `backend/requirements-dev.lock` بازتولید کرده و `python -m pip_audit --local` را با خروجی صفر آسیب‌پذیری تأیید کنید.
+1. **به‌روزرسانی Lockfileهای Python (انجام‌شده پیش از ادغام `v0.9.0`):**
+   پکیج‌های `Django==5.2.20`، `cryptography==51.0.1` و `filelock==4.7.0` در `backend/requirements-prod.lock` و `backend/requirements-dev.lock` ارتقا داده شدند و `python -m pip_audit --local` با خروجی `No known vulnerabilities found` تأیید شد.
 2. **تست دود زنده روی Staging (Telegram & Connectix):**
    پس از استقرار روی سرور دارای دسترسی شبکه، یک چرخهٔ زندهٔ `setWebhook` + ارسال دستور + دریافت QR روی ربات تلگرام و یک چرخهٔ واقعی با API Connectix اجرا شود.
 3. **امنیت توکن ربات تلگرام:**
