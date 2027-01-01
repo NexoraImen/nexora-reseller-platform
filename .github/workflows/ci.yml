@@ -55,7 +55,7 @@ jobs:
         run: python -m pip install -r backend/requirements-dev.lock
       - name: Check release bootstrap and installer shell syntax
         run: |
-          bash -n install.sh scripts/install-server.sh scripts/configure-api-token.sh scripts/nexora
+          bash -n install.sh scripts/install-server.sh scripts/configure-api-token.sh scripts/nexora scripts/iran-relay.sh
           sh -n deploy/caddy-entrypoint.sh deploy/postgres/01-create-roles.sh
           bash -c 'set -o pipefail; cat install.sh | bash -s -- --help'
           if bash -c 'set -o pipefail; cat install.sh | bash -s -- --unsupported' 2>/dev/null; then

@@ -75,6 +75,7 @@ urlpatterns = [
     path("api/v1/admin/orders/<uuid:pk>/resolve", views.AdminOrderResolve.as_view()),
     path("api/v1/admin/audit-logs", views.Audit.as_view()),
     path("api/v1/admin/system/status", system_ops.AdminSystemStatus.as_view()),
+    path("api/v1/admin/system/sync-webhooks", system_ops.AdminSyncTelegramWebhooks.as_view()),
     path("api/v1/admin/system/backup-export", system_ops.AdminSystemBackupExport.as_view()),
     path(
         "api/v1/admin/connectix/plans/reorder",

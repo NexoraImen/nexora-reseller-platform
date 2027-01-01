@@ -797,3 +797,47 @@ def test_telegram_webhook_ip_override_passes_ip_address_and_syncs_bots(settings)
     assert tg.get_webhook_ip() == ""
     settings.TELEGRAM_WEBHOOK_IP = "not-an-ip"
     assert tg.get_webhook_ip() == ""
+
+
+def test_admin_system_relay_status_and_sync_webhooks_endpoint(bot_env, settings):
+    admin, (r0, _), (u0, _) = bot_env
+    ac = _client_for(admin)
+    c0 = _client_for(u0)
+
+    settings.NEXORA_DOMAIN = "panel.example.com"
+    settings.TELEGRAM_WEBHOOK_IP = "65.109.177.83"
+
+    # Admin system status includes ready-to-copy Iran Relay agent command with pinned origin IP
+    st = ac.get("/api/v1/admin/system/status")
+    assert st.status_code == 200
+    relay = st.json()["data"]["relay"]
+    assert relay["telegram_webhook_pinned"] is True
+    assert relay["telegram_webhook_ip"] == "65.109.177.83"
+    assert "--origin 65.109.177.83 --domain panel.example.com" in relay["command_iran_agent"]
+    assert "scripts/iran-relay.sh" in relay["command_iran_agent"]
+
+    # Non-admin reseller cannot call admin webhook sync endpoint
+    assert c0.post("/api/v1/admin/system/sync-webhooks", {}, format="json").status_code == 403
+
+    # Configure one active bot and verify bulk webhook sync passes ip_address cleanly
+    with (
+        patch("core.services.tg.get_me", return_value=(True, {"id": 9911, "username": "relay_sync_bot"}, "")),
+        patch("core.services.tg.set_webhook", return_value=(True, True, "")),
+        patch("core.services.tg.set_my_commands", return_value=(True, True, "")),
+    ):
+        cfg = c0.put("/api/v1/bot", {"bot_token": "991100:FAKE-RELAY-SYNC-TOKEN"}, format="json")
+        assert cfg.status_code == 200
+
+    called_urls: list[str] = []
+    with patch(
+        "core.services.tg.set_webhook",
+        side_effect=lambda tok, url, **kw: (called_urls.append(url), (True, True, ""))[1],
+    ):
+        sync_res = ac.post("/api/v1/admin/system/sync-webhooks", {}, format="json")
+        assert sync_res.status_code == 200
+        body = sync_res.json()["data"]
+        assert body["synced"] == 1 and body["failed"] == 0
+        assert body["telegram_webhook_ip"] == "65.109.177.83"
+        assert len(called_urls) == 1 and called_urls[0].startswith(
+            "https://panel.example.com/api/v1/telegram/webhook/"
+        )

@@ -48,6 +48,7 @@ Nexora Reseller Platform — Server Management CLI
   nexora-reseller [--project-dir DIR] token                              Rotate upstream API token or base URL securely
   nexora-reseller [--project-dir DIR] domain <new-domain>                Change the panel domain in .env and re-issue HTTPS
   nexora-reseller [--project-dir DIR] sub-domain <domain|off>            Configure or disable a dedicated white-label subscription domain
+  nexora-reseller [--project-dir DIR] relay [enable [IP]|disable|status] Prepare Telegram webhook IP & print 1-line Iran Relay Agent command
   nexora-reseller [--project-dir DIR] ssl [status|renew|custom|ca|internal|auto|logs]
                                                                          Interactive SSL manager (renew, force re-issue, custom cert, ZeroSSL)
   nexora-reseller [--project-dir DIR] admin-password [username]          Reset an administrator password securely
@@ -320,8 +321,9 @@ case "$command_name" in
       printf '    %s11%s) %sSSL Manager%s%s— Renew, force re-issue, custom cert, ZeroSSL & diagnosis%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" " " "$C_DIM$C_RESET"
       printf '    %s12%s) %sDomain%s     %s— Change panel public domain safely%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s13%s) %sAdmin Pass%s %s— Reset administrator password securely%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
+      printf '    %s14%s) %sIran Relay%s %s— 1-line Iran HAProxy agent & Telegram webhook IP%s\n' "$C_LBLUE" "$C_RESET" "$C_WHITE" "$C_RESET" "$C_DIM" "$C_RESET"
       printf '    %s0%s)  %sExit%s\n\n' "$C_GRAY" "$C_RESET" "$C_GRAY" "$C_RESET"
-      read -r -p "  Select option [0-13]: " choice || break
+      read -r -p "  Select option [0-14]: " choice || break
       printf '\n'
       case "$choice" in
         1) "$0" --project-dir "$project_root" status || true ;;
@@ -369,8 +371,9 @@ case "$command_name" in
           read -r -p "  Administrator username [admin]: " admin_u || true
           "$0" --project-dir "$project_root" admin-password "${admin_u:-admin}" || true
           ;;
+        14) "$0" --project-dir "$project_root" relay || true ;;
         0|q|Q) break ;;
-        *) printf '  Invalid choice. Enter a number between 0 and 13.\n' ;;
+        *) printf '  Invalid choice. Enter a number between 0 and 14.\n' ;;
       esac
     done
     ;;
@@ -740,6 +743,111 @@ PY
     else
       fail "Updated .env subscription domain, but HTTPS readiness check failed; inspect: nexora-reseller doctor & logs"
     fi
+    ;;
+  relay)
+    [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] || fail "Invalid NEXORA_DOMAIN in .env."
+    detect_origin_ipv4() {
+      local candidate=""
+      for url in "https://api.ipify.org" "https://ifconfig.me/ip" "https://icanhazip.com"; do
+        candidate="$(curl -4 -fsS --max-time 4 "$url" 2>/dev/null | tr -d '[:space:]' || true)"
+        if [[ "$candidate" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+          printf '%s\n' "$candidate"
+          return 0
+        fi
+      done
+      ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}' || true
+    }
+    valid_pub_ipv4() {
+      python3 - "$1" <<'PY'
+import ipaddress, sys
+try:
+    ip = ipaddress.IPv4Address(sys.argv[1].strip())
+except Exception:
+    sys.exit(1)
+sys.exit(0 if (ip.is_global and not ip.is_private and not ip.is_loopback and not ip.is_reserved and not ip.is_multicast) else 1)
+PY
+    }
+    print_iran_agent_cmd() {
+      local orig="$1"
+      printf '\n  %sOne-line command to run on your Iran VPS:%s\n' "$C_BOLD$C_CYAN" "$C_RESET"
+      printf "  curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/%s/main/scripts/iran-relay.sh | sudo bash -s -- --origin %s --domain %s\n\n" \
+        "$repo" "$orig" "$domain"
+    }
+    relay_action="${1:-}"
+    if [[ -z "$relay_action" ]]; then
+      if [[ -t 0 && -t 1 ]]; then
+        cur_wh_ip="$(read_setting TELEGRAM_WEBHOOK_IP)"
+        printf '  %sNexora Iran Relay Manager%s\n' "$C_BOLD$C_CYAN" "$C_RESET"
+        printf '  Domain             : %s\n' "$domain"
+        printf '  TELEGRAM_WEBHOOK_IP: %s\n\n' "${cur_wh_ip:-unset (direct DNS)}"
+        printf '    1) Enable Iran Relay mode (pin Telegram webhook IP + get 1-line Iran command)\n'
+        printf '    2) Show status & 1-line Iran command\n'
+        printf '    3) Disable Iran Relay mode (revert Telegram webhooks to direct DNS)\n'
+        printf '    0) Back\n\n'
+        read -r -p "  Choice [0-3]: " r_pick || exit 0
+        case "$r_pick" in
+          1) relay_action="enable" ;;
+          2) relay_action="status" ;;
+          3) relay_action="disable" ;;
+          *) exit 0 ;;
+        esac
+      else
+        relay_action="status"
+      fi
+    else
+      shift
+    fi
+
+    case "$relay_action" in
+      enable)
+        origin_arg="${1:-}"
+        if [[ -z "$origin_arg" ]]; then
+          origin_arg="$(read_setting TELEGRAM_WEBHOOK_IP)"
+        fi
+        if [[ -z "$origin_arg" ]]; then
+          origin_arg="$(detect_origin_ipv4)"
+        fi
+        if ! valid_pub_ipv4 "${origin_arg:-}"; then
+          if [[ -t 0 && -t 1 ]]; then
+            read -r -p "  Enter this Foreign VPS public IPv4: " origin_arg || true
+          fi
+        fi
+        valid_pub_ipv4 "${origin_arg:-}" || fail "Valid public IPv4 required. Usage: nexora-reseller relay enable <FOREIGN_IPV4>" 2
+        set_env_pairs "TELEGRAM_WEBHOOK_IP=$origin_arg"
+        printf '  %s✓%s Saved TELEGRAM_WEBHOOK_IP=%s in .env\n' "$C_GREEN" "$C_RESET" "$origin_arg"
+        printf '  Recreating app container and syncing Telegram webhooks...\n'
+        compose up -d --force-recreate app
+        for _ in $(seq 1 15); do
+          if compose exec -T app python -c "import urllib.request, os; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/health/ready', headers={'Host': os.environ['NEXORA_DOMAIN'], 'X-Forwarded-Proto': 'https'}), timeout=2)" >/dev/null 2>&1; then
+            break
+          fi
+          sleep 1
+        done
+        compose exec -T app python manage.py sync_telegram_webhooks || printf '  %s!%s Webhook sync had warnings; you can re-run: sudo nexora-reseller relay enable %s\n' "$C_YELLOW" "$C_RESET" "$origin_arg"
+        print_iran_agent_cmd "$origin_arg"
+        printf '  After running the command above on your Iran VPS, point DNS A record of %s to the Iran VPS IP (DNS Only / Gray Cloud).\n' "$domain"
+        ;;
+      disable)
+        set_env_pairs "TELEGRAM_WEBHOOK_IP="
+        printf '  %s✓%s Cleared TELEGRAM_WEBHOOK_IP in .env\n' "$C_GREEN" "$C_RESET"
+        compose up -d --force-recreate app
+        sleep 2
+        compose exec -T app python manage.py sync_telegram_webhooks || true
+        printf '  %s✓%s Reverted Telegram webhooks to direct DNS mode.\n' "$C_GREEN" "$C_RESET"
+        ;;
+      status)
+        cur_wh_ip="$(read_setting TELEGRAM_WEBHOOK_IP)"
+        detected_ip="${cur_wh_ip:-$(detect_origin_ipv4)}"
+        printf '  Domain             : %s\n' "$domain"
+        printf '  TELEGRAM_WEBHOOK_IP: %s\n' "${cur_wh_ip:-unset (direct DNS)}"
+        if [[ -n "$detected_ip" ]]; then
+          print_iran_agent_cmd "$detected_ip"
+        fi
+        ;;
+      *)
+        fail "Usage: nexora-reseller relay [enable [FOREIGN_IPV4]|disable|status]" 2
+        ;;
+    esac
     ;;
   backup)
     (($# == 0)) || fail "Command 'backup' takes no arguments." 2

@@ -9,6 +9,7 @@ import {
   Database,
   ExternalLink,
   Globe,
+  Network,
   Pencil,
   Plus,
   RefreshCw,
@@ -87,12 +88,22 @@ type SystemStatusPayload = {
     white_label_enabled: boolean;
     command_set_sub_domain: string;
   };
+  relay?: {
+    domain: string;
+    telegram_webhook_ip: string;
+    telegram_webhook_pinned: boolean;
+    agent_script_url: string;
+    command_iran_agent: string;
+    command_foreign_enable: string;
+    command_foreign_disable: string;
+  };
   commands: {
     update: string;
     backup: string;
     restore: string;
     doctor: string;
     token: string;
+    relay?: string;
   };
 };
 
@@ -383,6 +394,8 @@ export default function SystemPage() {
     ...DEFAULT_SUBSCRIPTION_FILTER,
   }));
   const [brandBusy, setBrandBusy] = useState(false);
+  const [relayOriginDraft, setRelayOriginDraft] = useState("");
+  const [syncingWebhooks, setSyncingWebhooks] = useState(false);
   const loadControllerRef = useRef<AbortController | null>(null);
 
   // New coupon form
@@ -426,6 +439,9 @@ export default function SystemPage() {
       ]);
       if (controller.signal.aborted) return;
       setStatus(sysRes.data);
+      if (sysRes.data.relay?.telegram_webhook_ip) {
+        setRelayOriginDraft((prev) => prev || sysRes.data.relay?.telegram_webhook_ip || "");
+      }
       setPlans(plansRes?.data?.plans ?? []);
       setCoupons(coupRes?.data ?? []);
       setCouponsAvailable(Boolean(coupRes?.meta?.available));
@@ -610,6 +626,36 @@ export default function SystemPage() {
       setDeleteError(errorText(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function syncAllWebhooks() {
+    if (syncingWebhooks) return;
+    setSyncingWebhooks(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await api<{
+        data: { synced: number; failed: number; telegram_webhook_ip: string };
+      }>("/admin/system/sync-webhooks", "POST", {});
+      const { synced, failed, telegram_webhook_ip } = res.data;
+      if (synced === 0 && failed === 0) {
+        setNotice("هیچ ربات تلگرام فعالی برای همگام‌سازی یافت نشد.");
+      } else if (failed === 0) {
+        setNotice(
+          `وب‌هوک ${digits(synced)} ربات تلگرام با موفقیت همگام‌سازی شد${
+            telegram_webhook_ip ? ` (IP مستقیم: ${telegram_webhook_ip})` : ""
+          }.`,
+        );
+      } else {
+        setError(
+          `همگام‌سازی برای ${digits(synced)} ربات موفق و برای ${digits(failed)} ربات ناموفق بود.`,
+        );
+      }
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSyncingWebhooks(false);
     }
   }
 
@@ -843,6 +889,112 @@ export default function SystemPage() {
                 }
                 hint="با تنظیم یک زیردامنهٔ خنثی (رکورد A به IP سرور) و اجرای دستور بالا، نام دامنهٔ پنل مدیریت حتی داخل نشانی لینک اشتراک نیز دیده نخواهد شد."
               />
+            </section>
+
+            <section className="panel grid min-w-0 grid-cols-1 gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="m-0 flex items-center gap-2 text-base font-bold text-foreground">
+                    <Network size={17} aria-hidden="true" />
+                    تانل یک‌خطی سرور ایران (Iran Relay Agent — HAProxy)
+                  </h2>
+                  <p className="mt-1 mb-0 text-xs text-muted">
+                    باز شدن سریع پنل و آپدیت لینک ساب روی همراه اول، ایرانسل و رایتل بدون تغییر لینک‌های
+                    قبلی و بدون قطع شدن ربات تلگرام
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                    status.relay?.telegram_webhook_pinned
+                      ? "bg-success-soft text-success"
+                      : "bg-accent-soft text-accent-ink"
+                  }`}
+                >
+                  {status.relay?.telegram_webhook_pinned
+                    ? `وب‌هوک تلگرام متصل به ${status.relay.telegram_webhook_ip}`
+                    : "حالت مستقیم (بدون تانل ایران)"}
+                </span>
+              </div>
+
+              {(() => {
+                const relayDom =
+                  status.relay?.domain ||
+                  status.subscription?.domain ||
+                  (typeof window !== "undefined" ? window.location.hostname : "panel.yourdomain.com");
+                const cleanOrigin = relayOriginDraft.trim().replace(/\s+/g, "");
+                const effectiveOrigin =
+                  cleanOrigin || status.relay?.telegram_webhook_ip || "<FOREIGN_VPS_IP>";
+                const scriptUrl =
+                  status.relay?.agent_script_url ||
+                  "https://raw.githubusercontent.com/NexoraImen/nexora-reseller-platform/main/scripts/iran-relay.sh";
+                const iranCmd = `curl --proto '=https' --tlsv1.2 -fsSL ${scriptUrl} | sudo bash -s -- --origin ${effectiveOrigin} --domain ${relayDom}`;
+                return (
+                  <div className="grid min-w-0 grid-cols-1 gap-3.5 rounded-control border border-border bg-surface-tertiary p-3.5 [&_.field]:mb-0">
+                    <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Field
+                        label="آی‌پی عمومی سرور خارج (Origin IPv4)"
+                        hint="اگر قبلاً دستور قدم ۱ را اجرا کرده باشید خودکار پر می‌شود."
+                      >
+                        <input
+                          dir="ltr"
+                          value={relayOriginDraft}
+                          onChange={(e) => setRelayOriginDraft(normalizeDigits(e.target.value))}
+                          placeholder="مثلاً 65.109.177.83"
+                          className="font-mono"
+                        />
+                      </Field>
+                      <div className="min-w-0 rounded-control border border-border bg-surface p-3">
+                        <span className="block text-xs text-muted">دامنهٔ مقصد تانل (بدون تغییر ساب)</span>
+                        <strong
+                          className="mt-1 block truncate font-mono text-sm font-bold text-foreground"
+                          dir="ltr"
+                        >
+                          {relayDom}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <CopyValueField
+                      label="قدم ۱ — اجرا روی سرور خارج (قفل وب‌هوک تلگرام روی IP خارج + ساخت دستور ایران)"
+                      value={status.relay?.command_foreign_enable || "sudo nexora-reseller relay enable"}
+                      hint="این دستور IP سرور خارج را در TELEGRAM_WEBHOOK_IP ثبت و وب‌هوک تمام ربات‌ها را همگام‌سازی می‌کند تا بعد از انتقال DNS به ایران، ربات‌های تلگرام قطع نشوند."
+                    />
+
+                    <CopyValueField
+                      label="قدم ۲ — دستور Agent یک‌خطی برای اجرا روی سرور ایران (نصب خودکار HAProxy 80/443)"
+                      value={iranCmd}
+                      hint="تست اتصال، رفع تداخل پورت ۸۰/۴۴۳، نصب HAProxy، باز کردن فایروال UFW و بررسی سلامت HTTPS را تماماً خودکار انجام می‌دهد."
+                    />
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface px-3 py-2.5 text-xs text-muted">
+                      <span>
+                        <strong className="text-foreground">قدم ۳:</strong> رکورد{" "}
+                        <bdi dir="ltr" className="font-mono text-foreground">
+                          A
+                        </bdi>{" "}
+                        دامنهٔ{" "}
+                        <bdi dir="ltr" className="font-mono text-foreground">
+                          {relayDom}
+                        </bdi>{" "}
+                        را در DNS روی IP سرور ایران با <strong className="text-foreground">ابر خاکستری (DNS Only)</strong> بگذارید (رکورد AAAA حذف شود).
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary shrink-0 px-3 text-xs"
+                        disabled={syncingWebhooks}
+                        onClick={() => void syncAllWebhooks()}
+                      >
+                        <RefreshCw
+                          size={13}
+                          className={syncingWebhooks ? "animate-spin" : ""}
+                          aria-hidden="true"
+                        />
+                        {syncingWebhooks ? "در حال همگام‌سازی…" : "همگام‌سازی وب‌هوک ربات‌ها"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </section>
 
             <section className="panel">

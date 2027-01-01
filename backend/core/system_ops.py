@@ -23,6 +23,7 @@ from rest_framework.views import APIView
 
 from . import connectix as cx
 from . import services
+from . import telegram as tg
 from .models import (
     AuditLog,
     Customer,
@@ -144,6 +145,10 @@ class AdminSystemStatus(APIView):
         balance = cx.get_balance() if configured else None
         sub_domain = str(getattr(settings, "NEXORA_SUB_DOMAIN", "") or "").strip()
         panel_domain = str(getattr(settings, "NEXORA_DOMAIN", "") or "").strip()
+        webhook_ip = tg.get_webhook_ip()
+        relay_domain = panel_domain or sub_domain or request.get_host().split(":", 1)[0]
+        origin_arg = webhook_ip or "<FOREIGN_VPS_IP>"
+        relay_script_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/scripts/iran-relay.sh"
 
         return Response(
             {
@@ -163,6 +168,18 @@ class AdminSystemStatus(APIView):
                         "white_label_enabled": bool(sub_domain or panel_domain),
                         "command_set_sub_domain": "sudo nexora-reseller sub-domain sub.yourdomain.com",
                     },
+                    "relay": {
+                        "domain": relay_domain,
+                        "telegram_webhook_ip": webhook_ip,
+                        "telegram_webhook_pinned": bool(webhook_ip),
+                        "agent_script_url": relay_script_url,
+                        "command_iran_agent": (
+                            f"curl --proto '=https' --tlsv1.2 -fsSL {relay_script_url} "
+                            f"| sudo bash -s -- --origin {origin_arg} --domain {relay_domain or 'panel.yourdomain.com'}"
+                        ),
+                        "command_foreign_enable": "sudo nexora-reseller relay enable",
+                        "command_foreign_disable": "sudo nexora-reseller relay disable",
+                    },
                     "commands": {
                         "update": "sudo nexora-reseller update",
                         "backup": "sudo nexora-reseller backup",
@@ -170,7 +187,34 @@ class AdminSystemStatus(APIView):
                         "doctor": "sudo nexora-reseller doctor",
                         "token": "sudo nexora-reseller token",
                         "sub_domain": "sudo nexora-reseller sub-domain sub.yourdomain.com",
+                        "relay": "sudo nexora-reseller relay enable",
                     },
+                }
+            }
+        )
+
+
+class AdminSyncTelegramWebhooks(APIView):
+    """Re-register Telegram webhooks for all active bots using current NEXORA_DOMAIN and TELEGRAM_WEBHOOK_IP."""
+
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        services.require_admin(request.user)
+        results = services.sync_all_telegram_webhooks()
+        ok_count = sum(1 for r in results if r.get("ok"))
+        fail_count = len(results) - ok_count
+        _audit_admin_op(
+            request.user,
+            "system.webhooks_synced",
+            fields=("synced", "failed"),
+        )
+        return Response(
+            {
+                "data": {
+                    "synced": ok_count,
+                    "failed": fail_count,
+                    "telegram_webhook_ip": tg.get_webhook_ip(),
+                    "results": results,
                 }
             }
         )

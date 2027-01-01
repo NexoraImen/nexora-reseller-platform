@@ -77,3 +77,18 @@ def test_dockerfile_and_updater_preserve_nonroot_readable_permissions():
     assert "RUN chmod -R a+rX /srv" in dockerfile
     cli = (ROOT / "scripts" / "nexora").read_text(encoding="utf-8")
     assert "(umask 022 && tar --no-same-owner --no-same-permissions -xzf" in cli
+
+
+def test_iran_relay_agent_script_and_cli_integration():
+    agent = (ROOT / "scripts" / "iran-relay.sh").read_text(encoding="utf-8")
+    assert "# Managed by Nexora Iran Relay Agent" in agent
+    assert "bind *:80" in agent and "bind *:443" in agent
+    assert "haproxy -c -f" in agent
+    assert "--status" in agent and "--uninstall" in agent and "--stop-conflicts" in agent
+    cli = (ROOT / "scripts" / "nexora").read_text(encoding="utf-8")
+    assert "relay)" in cli
+    assert "TELEGRAM_WEBHOOK_IP=" in cli
+    assert "sync_telegram_webhooks" in cli
+    assert "scripts/iran-relay.sh" in cli
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "scripts/iran-relay.sh" in ci
