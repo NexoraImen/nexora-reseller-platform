@@ -95,6 +95,7 @@ class Customer(models.Model):
     upstream_subscription_url = models.TextField(blank=True, default="")
     max_sub_devices = models.PositiveSmallIntegerField(null=True, blank=True)
     sub_guard_locked = models.BooleanField(default=False)
+    sub_guard_config = models.JSONField(default=dict, blank=True)
     status = models.CharField(max_length=16, choices=Status, default=Status.ACTIVE)
     version = models.PositiveIntegerField(default=1)
     archived_at = models.DateTimeField(null=True, blank=True)

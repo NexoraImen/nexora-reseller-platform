@@ -194,7 +194,50 @@ def default_subscription_filter() -> dict[str, Any]:
         "guard_happ_only": False,
         "happ_hide_settings": True,
         "happ_announce": "",
+        "public_sub_base_url": "",
     }
+
+
+def _clean_public_sub_base_url(raw: Any) -> str:
+    """Validate an optional HTTPS CDN/Worker base URL for operator-friendly `/sub/<token>` delivery."""
+    text = str(raw or "").strip()
+    if not text or len(text) > 180 or any(ch.isspace() or ord(ch) < 32 for ch in text):
+        return ""
+    if "://" not in text:
+        text = f"https://{text}"
+    try:
+        parsed = urlparse(text)
+    except Exception:
+        return ""
+    if parsed.scheme.lower() != "https" or parsed.username or parsed.password:
+        return ""
+    if parsed.query or parsed.fragment:
+        return ""
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or "." not in host or host in {"localhost"}:
+        return ""
+    if any(host.endswith(suf) for suf in _FORBIDDEN_HOST_SUFFIXES):
+        return ""
+    try:
+        ip = ipaddress.ip_address(host)
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            return ""
+    except ValueError:
+        if not re.fullmatch(r"(?=^.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+            return ""
+    port = parsed.port
+    netloc = f"{host}:{port}" if (port and port != 443) else host
+    path = (parsed.path or "").rstrip("/")
+    if path and not re.fullmatch(r"/[A-Za-z0-9._~/-]{1,64}", path):
+        return ""
+    return f"https://{netloc}{path}"
 
 
 def _clean_single_line(raw: Any, *, max_len: int = 80) -> str:
@@ -232,6 +275,7 @@ def is_policy_configured(config: dict[str, Any] | None) -> bool:
         or has_custom_naming(config)
         or config.get("guard_enabled")
         or config.get("happ_announce")
+        or config.get("public_sub_base_url")
     )
 
 
@@ -364,6 +408,7 @@ def normalize_subscription_filter(raw: Any, *, allow_lock: bool = False) -> dict
             "guard_happ_only": bool(raw.get("guard_happ_only", False)),
             "happ_hide_settings": bool(raw.get("happ_hide_settings", True)),
             "happ_announce": _clean_single_line(raw.get("happ_announce"), max_len=180),
+            "public_sub_base_url": _clean_public_sub_base_url(raw.get("public_sub_base_url")),
         }
     )
     return base
@@ -581,41 +626,52 @@ def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
     )
 
 
-def is_public_probe_host(host: str) -> bool:
-    """Ensure TCP health checks can ONLY ever touch public internet hosts (strict SSRF protection)."""
+def _resolve_public_probe_ip(host: str) -> str | None:
+    """Resolve host once, validate every returned IP is public, and return a pinned IP to connect to."""
     cleaned = str(host or "").strip().lower().rstrip(".")
     if not cleaned or cleaned == "localhost" or cleaned.endswith(_FORBIDDEN_HOST_SUFFIXES):
-        return False
+        return None
     try:
         ip_lit = ipaddress.ip_address(cleaned)
     except ValueError:
         ip_lit = None
     if ip_lit is not None:
-        return not _is_disallowed_ip(ip_lit)
+        return str(ip_lit) if not _is_disallowed_ip(ip_lit) else None
     if "." not in cleaned:
-        return False
+        return None
     try:
         infos = socket.getaddrinfo(cleaned, None, type=socket.SOCK_STREAM)
     except OSError:
-        return False
+        return None
     if not infos:
-        return False
+        return None
+    first_safe: str | None = None
     for info in infos:
         try:
             resolved = ipaddress.ip_address(info[4][0])
         except ValueError:
-            return False
+            return None
         if _is_disallowed_ip(resolved):
-            return False
-    return True
+            return None
+        if first_safe is None:
+            first_safe = str(resolved)
+    return first_safe
+
+
+def is_public_probe_host(host: str) -> bool:
+    """Ensure TCP health checks can ONLY ever touch public internet hosts (strict SSRF protection)."""
+    return _resolve_public_probe_ip(host) is not None
 
 
 def _tcp_probe_once(host: str, port: int, timeout: float) -> tuple[bool, int | None]:
-    if not host or not (1 <= port <= 65535) or not is_public_probe_host(host):
+    if not host or not (1 <= port <= 65535):
+        return False, None
+    pinned_ip = _resolve_public_probe_ip(host)
+    if not pinned_ip:
         return False, None
     start = time.monotonic()
     try:
-        with socket.create_connection((host, port), timeout=timeout):
+        with socket.create_connection((pinned_ip, port), timeout=timeout):
             elapsed_ms = max(1, int((time.monotonic() - start) * 1000))
             return True, elapsed_ms
     except OSError:

@@ -9,6 +9,41 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migrations.RunSQL(
+            sql="""
+            UPDATE core_customer SET max_sub_devices = NULL WHERE max_sub_devices = 0;
+            UPDATE core_customer SET max_sub_devices = 20 WHERE max_sub_devices > 20;
+            UPDATE core_telegrambot
+               SET bot_id = NULL, status = 'disabled'
+             WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, ROW_NUMBER() OVER (PARTITION BY bot_id ORDER BY updated_at DESC, created_at DESC) AS rn
+                    FROM core_telegrambot
+                    WHERE bot_id IS NOT NULL
+                ) t WHERE t.rn > 1
+            );
+            UPDATE core_reseller
+               SET is_direct_admin = FALSE
+             WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC) AS rn
+                    FROM core_reseller
+                    WHERE is_direct_admin = TRUE
+                ) t WHERE t.rn > 1
+            );
+            DELETE FROM core_customersubdevice d
+             WHERE NOT EXISTS (
+                SELECT 1 FROM core_customer c
+                WHERE c.id = d.customer_id AND c.reseller_id = d.reseller_id
+            );
+            DELETE FROM core_customersubaccesslog l
+             WHERE NOT EXISTS (
+                SELECT 1 FROM core_customer c
+                WHERE c.id = l.customer_id AND c.reseller_id = l.reseller_id
+            );
+            """,
+            reverse_sql=migrations.RunSQL.noop,
+        ),
         migrations.AddField(
             model_name="telegrambot",
             name="pairing_failed_attempts",

@@ -45,6 +45,39 @@ _MAX_ACCESS_LOGS_PER_CUSTOMER = 40
 _BLOCKED_LOG_DEDUP_WINDOW = timedelta(seconds=60)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _BRACKETED_IPV6_RE = re.compile(r"^\[([^\]]+)\](?::\d+)?$")
+_DEFAULT_CF_IP_RANGES: tuple[str, ...] = (
+    "173.245.48.0/20",
+    "103.21.244.0/22",
+    "103.22.200.0/22",
+    "103.31.4.0/22",
+    "141.101.64.0/18",
+    "108.162.192.0/18",
+    "190.93.240.0/20",
+    "188.114.96.0/20",
+    "197.234.240.0/22",
+    "198.41.128.0/17",
+    "162.158.0.0/15",
+    "104.16.0.0/13",
+    "104.24.0.0/14",
+    "172.64.0.0/13",
+    "131.0.72.0/22",
+    "2400:cb00::/32",
+    "2606:4700::/32",
+    "2803:f800::/32",
+    "2405:b500::/32",
+    "2405:8100::/32",
+    "2a06:98c0::/29",
+    "2c0f:f248::/32",
+)
+_BLOCKED_ACTIONS = frozenset(
+    {
+        CustomerSubAccessLog.Action.BLOCKED_LOCKED,
+        CustomerSubAccessLog.Action.BLOCKED_HWID_LIMIT,
+        CustomerSubAccessLog.Action.BLOCKED_IP_LIMIT,
+        CustomerSubAccessLog.Action.BLOCKED_HAPP_ONLY,
+        CustomerSubAccessLog.Action.BLOCKED_MANUAL,
+    }
+)
 
 
 def _clean_text(value: Any, max_len: int) -> str:
@@ -94,13 +127,35 @@ def _is_trusted_proxy(ip_str: str) -> bool:
     return any(ip_obj in net for net in _trusted_proxy_networks())
 
 
+def _cloudflare_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    raw = getattr(settings, "NEXORA_CF_IP_RANGES", _DEFAULT_CF_IP_RANGES)
+    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in raw:
+        try:
+            nets.append(ipaddress.ip_network(str(item).strip(), strict=False))
+        except ValueError:
+            continue
+    return tuple(nets)
+
+
+def _is_cloudflare_ip(ip_str: str) -> bool:
+    if not ip_str:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return any(ip_obj in net for net in _cloudflare_networks())
+
+
 def extract_client_ip(request) -> str:
     """Extract the real client IP safely behind trusted reverse proxies.
 
     Spoofing protection:
     - Forwarding headers are ONLY trusted when REMOTE_ADDR is in NEXORA_TRUSTED_PROXIES.
     - X-Forwarded-For is walked RIGHT-TO-LEFT so client-prepended spoofed IPs are ignored.
-    - CF-Connecting-IP is ONLY trusted when NEXORA_TRUST_CF_HEADER=True and REMOTE_ADDR is trusted.
+    - CF-Connecting-IP is ONLY trusted when NEXORA_TRUST_CF_HEADER=True AND the edge peer
+      connecting to our proxy belongs to configured Cloudflare IP ranges.
     """
     headers = getattr(request, "headers", {}) or {}
     meta = getattr(request, "META", {}) or {}
@@ -109,26 +164,31 @@ def extract_client_ip(request) -> str:
     if not _is_trusted_proxy(remote_ip):
         return remote_ip
 
-    if getattr(settings, "NEXORA_TRUST_CF_HEADER", False):
+    xff = str(headers.get("X-Forwarded-For") or meta.get("HTTP_X_FORWARDED_FOR") or "")
+    x_real = _parse_ip(headers.get("X-Real-IP") or meta.get("HTTP_X_REAL_IP") or "")
+
+    peer_ip = ""
+    if xff:
+        valid = [p for p in (_parse_ip(part) for part in xff.split(",")) if p]
+        for candidate in reversed(valid):
+            if not _is_trusted_proxy(candidate):
+                peer_ip = candidate
+                break
+        if not peer_ip and valid:
+            peer_ip = valid[-1]
+    elif x_real and not _is_trusted_proxy(x_real):
+        peer_ip = x_real
+    else:
+        peer_ip = remote_ip
+
+    if getattr(settings, "NEXORA_TRUST_CF_HEADER", False) and (
+        _is_cloudflare_ip(peer_ip) or _is_cloudflare_ip(remote_ip)
+    ):
         cf_ip = _parse_ip(headers.get("CF-Connecting-IP") or meta.get("HTTP_CF_CONNECTING_IP") or "")
         if cf_ip:
             return cf_ip
 
-    xff = str(headers.get("X-Forwarded-For") or meta.get("HTTP_X_FORWARDED_FOR") or "")
-    if xff:
-        parts = [_parse_ip(part) for part in xff.split(",")]
-        valid = [p for p in parts if p]
-        for candidate in reversed(valid):
-            if not _is_trusted_proxy(candidate):
-                return candidate
-        if valid:
-            return valid[0]
-
-    x_real = _parse_ip(headers.get("X-Real-IP") or meta.get("HTTP_X_REAL_IP") or "")
-    if x_real and not _is_trusted_proxy(x_real):
-        return x_real
-
-    return remote_ip
+    return peer_ip or remote_ip
 
 
 def normalize_ip_identifier(ip_str: str, match_mode: str = "exact") -> str:
@@ -182,14 +242,15 @@ class GuardDecision:
 
 
 def _log_access(customer: Customer, telemetry: dict[str, str], action: str) -> None:
-    if action == CustomerSubAccessLog.Action.BLOCKED_LOCKED:
-        # Throttle repeated blocked-locked log writes to prevent DB write amplification
+    if action in _BLOCKED_ACTIONS:
+        # Throttle repeated blocked log writes to prevent DB write amplification
         recent_dup = (
             CustomerSubAccessLog.objects.using("control")
             .filter(
                 reseller_id=customer.reseller_id,
                 customer_id=customer.id,
                 client_ip=telemetry["ip"],
+                hwid=telemetry["hwid"],
                 action=action,
                 created_at__gte=timezone.now() - _BLOCKED_LOG_DEDUP_WINDOW,
             )
@@ -218,17 +279,75 @@ def _log_access(customer: Customer, telemetry: dict[str, str], action: str) -> N
         CustomerSubAccessLog.objects.using("control").filter(id__in=stale_ids).delete()
 
 
+def normalize_customer_guard_config(raw: Any, *, allow_admin_override: bool = False) -> dict[str, Any]:
+    """Validate and normalize per-customer SubGuard overrides.
+
+    Empty / non-dict input returns ``{}`` (meaning inherit panel/reseller defaults).
+    """
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    if "guard_enabled" not in raw:
+        return {}
+    match_mode = str(raw.get("guard_ip_match_mode") or "exact").strip().lower()
+    if match_mode not in {"exact", "subnet24"}:
+        match_mode = "exact"
+    out: dict[str, Any] = {
+        "guard_enabled": bool(raw.get("guard_enabled")),
+        "guard_hwid_enabled": bool(raw.get("guard_hwid_enabled", True)),
+        "guard_ip_lock_enabled": bool(raw.get("guard_ip_lock_enabled", True)),
+        "guard_ip_match_mode": match_mode,
+        "guard_auto_suspend_on_violation": bool(raw.get("guard_auto_suspend_on_violation", False)),
+        "guard_happ_only": bool(raw.get("guard_happ_only", False)),
+    }
+    if allow_admin_override and raw.get("admin_override"):
+        out["admin_override"] = True
+    return out
+
+
+def resolve_effective_guard_policy(customer: Any, base_policy: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Resolve effective SubGuard policy for one specific customer.
+
+    Priority:
+    1. Admin-authored per-customer override (`admin_override=True`) always applies.
+    2. If Admin globally locked resellers (`lock_resellers=True`) and this customer belongs to a
+       non-direct-admin reseller, reseller-authored overrides cannot weaken Admin's global policy.
+    3. Otherwise, if `customer.sub_guard_config` has explicit per-customer settings, use them.
+    4. Otherwise, inherit the panel/reseller default policy.
+    """
+    is_direct_admin = bool(getattr(getattr(customer, "reseller", None), "is_direct_admin", False))
+    raw_custom = getattr(customer, "sub_guard_config", None)
+    custom = normalize_customer_guard_config(raw_custom, allow_admin_override=True)
+    if custom and custom.get("admin_override"):
+        merged = dict(base_policy)
+        merged.update(custom)
+        return merged, "customer"
+    locked_by_admin = bool(base_policy.get("lock_resellers")) and not is_direct_admin
+    if locked_by_admin:
+        return dict(base_policy), "global_locked"
+    if custom:
+        merged = dict(base_policy)
+        merged.update(custom)
+        return merged, "customer"
+    return dict(base_policy), "panel_default"
+
+
 def resolve_customer_max_devices(customer: Any, policy: dict[str, Any]) -> int:
+    is_direct_admin = bool(getattr(getattr(customer, "reseller", None), "is_direct_admin", False))
+    raw_custom = getattr(customer, "sub_guard_config", None)
+    admin_override = isinstance(raw_custom, dict) and bool(raw_custom.get("admin_override"))
+    locked_by_admin = bool(policy.get("lock_resellers")) and not is_direct_admin and not admin_override
+    try:
+        default_limit = max(1, min(20, int(policy.get("guard_default_max_devices") or 1)))
+    except (TypeError, ValueError):
+        default_limit = 1
     override = getattr(customer, "max_sub_devices", None)
     if override is not None:
         try:
-            return max(1, min(20, int(override)))
+            parsed = max(1, min(20, int(override)))
+            return min(parsed, default_limit) if locked_by_admin else parsed
         except (TypeError, ValueError):
             pass
-    try:
-        return max(1, min(20, int(policy.get("guard_default_max_devices") or 1)))
-    except (TypeError, ValueError):
-        return 1
+    return default_limit
 
 
 def evaluate_subscription_access(
@@ -236,35 +355,52 @@ def evaluate_subscription_access(
     request,
     policy: dict[str, Any],
 ) -> GuardDecision:
-    """Enforce Happ HWID and/or IP lock on a raw `/sub/<token>` request and log access."""
+    """Enforce per-customer Happ HWID and/or IP lock on a raw `/sub/<token>` request and log access."""
     telemetry = extract_client_telemetry(request)
-    if not policy.get("guard_enabled"):
+    initial_policy, _ = resolve_effective_guard_policy(customer, policy)
+    if not initial_policy.get("guard_enabled"):
         return GuardDecision(
             allowed=True,
             action="bypass",
             reason_fa="",
-            max_devices=resolve_customer_max_devices(customer, policy),
+            max_devices=resolve_customer_max_devices(customer, initial_policy),
             telemetry=telemetry,
         )
 
-    max_devices = resolve_customer_max_devices(customer, policy)
-    hwid_enabled = bool(policy.get("guard_hwid_enabled", True))
-    ip_lock_enabled = bool(policy.get("guard_ip_lock_enabled", True))
-    happ_only = bool(policy.get("guard_happ_only", False))
-    ip_match_mode = str(policy.get("guard_ip_match_mode") or "exact")
-    auto_suspend = bool(policy.get("guard_auto_suspend_on_violation", False))
-
     with transaction.atomic(using="control"):
         # Lock customer row to avoid race conditions when 2 devices hit simultaneously
-        locked_customer = Customer.objects.using("control").select_for_update().filter(pk=customer.id).first()
+        locked_customer = (
+            Customer.objects.using("control")
+            .select_related("reseller")
+            .select_for_update()
+            .filter(pk=customer.id)
+            .first()
+        )
         if locked_customer is None:
             return GuardDecision(
                 allowed=False,
                 action="blocked_locked",
                 reason_fa="اشتراک یافت نشد.",
+                max_devices=1,
+                telemetry=telemetry,
+            )
+
+        effective_policy, _ = resolve_effective_guard_policy(locked_customer, policy)
+        max_devices = resolve_customer_max_devices(locked_customer, effective_policy)
+        if not effective_policy.get("guard_enabled"):
+            return GuardDecision(
+                allowed=True,
+                action="bypass",
+                reason_fa="",
                 max_devices=max_devices,
                 telemetry=telemetry,
             )
+
+        hwid_enabled = bool(effective_policy.get("guard_hwid_enabled", True))
+        ip_lock_enabled = bool(effective_policy.get("guard_ip_lock_enabled", True))
+        happ_only = bool(effective_policy.get("guard_happ_only", False))
+        ip_match_mode = str(effective_policy.get("guard_ip_match_mode") or "exact")
+        auto_suspend = bool(effective_policy.get("guard_auto_suspend_on_violation", False))
 
         if locked_customer.sub_guard_locked:
             _log_access(locked_customer, telemetry, CustomerSubAccessLog.Action.BLOCKED_LOCKED)
@@ -325,7 +461,6 @@ def evaluate_subscription_access(
                 .filter(
                     reseller_id=locked_customer.reseller_id,
                     customer_id=locked_customer.id,
-                    is_blocked=False,
                 )
                 .count()
             )
@@ -425,7 +560,6 @@ def evaluate_subscription_access(
                 .filter(
                     reseller_id=locked_customer.reseller_id,
                     customer_id=locked_customer.id,
-                    is_blocked=False,
                 )
                 .count()
             )
@@ -474,10 +608,12 @@ def evaluate_subscription_access(
 
 def serialize_customer_guard_state(
     customer: Customer,
-    effective_policy: dict[str, Any],
+    base_policy: dict[str, Any],
     *,
     using: str = "control",
 ) -> dict[str, Any]:
+    effective_policy, source = resolve_effective_guard_policy(customer, base_policy)
+    custom_cfg = normalize_customer_guard_config(getattr(customer, "sub_guard_config", None))
     devices = list(
         CustomerSubDevice.objects.using(using)
         .filter(reseller_id=customer.reseller_id, customer_id=customer.id)
@@ -497,10 +633,13 @@ def serialize_customer_guard_state(
             effective_policy.get("guard_auto_suspend_on_violation", False)
         ),
         "guard_happ_only": bool(effective_policy.get("guard_happ_only", False)),
+        "guard_policy_source": source,
+        "has_custom_config": bool(custom_cfg),
+        "locked_by_admin": source == "global_locked",
         "sub_guard_locked": bool(customer.sub_guard_locked),
         "max_sub_devices": customer.max_sub_devices,
         "effective_max_devices": resolve_customer_max_devices(customer, effective_policy),
-        "registered_count": sum(1 for d in devices if not d.is_blocked),
+        "registered_count": len(devices),
         "devices": [
             {
                 "id": str(d.id),

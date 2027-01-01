@@ -187,8 +187,26 @@ class _UnsafeRedirectError(Exception):
     """Raised when an upstream redirect points to an unsafe/internal target."""
 
 
-def get_white_label_base_url() -> str:
-    """Return `https://<NEXORA_SUB_DOMAIN>` or `https://<NEXORA_DOMAIN>`, or empty string if unconfigured."""
+def get_white_label_base_url(reseller: Reseller | None = None) -> str:
+    """Return custom HTTPS sub CDN/Worker URL, `https://<NEXORA_SUB_DOMAIN>`, or `https://<NEXORA_DOMAIN>`."""
+    if reseller is not None:
+        try:
+            reseller_raw = getattr(reseller, "subscription_filter", None)
+            global_filter = (
+                sub_filter.normalize_subscription_filter(reseller_raw, allow_lock=True)
+                if getattr(reseller, "is_direct_admin", False)
+                else _lookup_global_subscription_filter()
+            )
+            effective, _ = sub_filter.resolve_effective_filter(reseller_raw, global_filter)
+            custom_base = (
+                str(effective.get("public_sub_base_url") or global_filter.get("public_sub_base_url") or "")
+                .strip()
+                .rstrip("/")
+            )
+            if custom_base:
+                return custom_base
+        except Exception:
+            pass
     sub_domain = str(getattr(settings, "NEXORA_SUB_DOMAIN", "") or "").strip().lower()
     if sub_domain:
         return f"https://{sub_domain}"
@@ -298,7 +316,7 @@ def resolve_public_subscription_link(customer: Customer | None, upstream_url: st
         return ""
     if customer is not None and getattr(customer, "pk", None) is not None:
         token = ensure_customer_subscription_token(customer, upstream_url=clean_upstream)
-        base = get_white_label_base_url()
+        base = get_white_label_base_url(getattr(customer, "reseller", None))
         if base:
             return f"{base}/sub/{token}"
     return clean_upstream
@@ -357,8 +375,8 @@ def is_safe_upstream_url(url: str) -> bool:
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except OSError:
-        # Unresolvable hostnames cannot connect to internal networks; let HTTP client fail cleanly
-        return True
+        # Fail closed on DNS lookup failures to prevent DNS-error / rebinding SSRF bypasses
+        return False
 
     for info in infos:
         addr = info[4][0]
@@ -814,7 +832,7 @@ def build_proxy_response_headers(
     }
     for passthrough in ("subscription-userinfo", "profile-update-interval"):
         val = lowered.get(passthrough, "").strip()
-        if val:
+        if val and re.fullmatch(r"[A-Za-z0-9_=; .,:/-]{1,256}", val):
             headers[passthrough] = val
 
     clean_support = _sanitize_support_username(support_username)
@@ -848,6 +866,7 @@ def _fetch_upstream_subscription(
         timeout=12.0,
         follow_redirects=True,
         max_redirects=5,
+        trust_env=False,
         transport=transport,
         event_hooks={"request": [_validate_request_url]},
     ) as client:
@@ -937,9 +956,14 @@ def parse_subscription_userinfo(header_value: str) -> dict[str, Any]:
     is_unlimited = total_raw == 0
     total_gb = None if (total_raw is None or total_raw == 0) else round(total_raw / gb_div, 2)
     expire_ts = parsed.get("expire")
-    expire_iso = (
-        datetime.fromtimestamp(expire_ts, tz=UTC).isoformat() if expire_ts and expire_ts > 0 else None
-    )
+    expire_iso = None
+    if expire_ts and expire_ts > 0:
+        # Normalize millisecond epoch timestamps and guard against out-of-range values
+        normalized_ts = expire_ts // 1000 if expire_ts > 10**11 else expire_ts
+        try:
+            expire_iso = datetime.fromtimestamp(normalized_ts, tz=UTC).isoformat()
+        except (ValueError, OverflowError, OSError):
+            expire_iso = None
     return {
         "used_gb": used_gb,
         "total_gb": total_gb,
@@ -959,8 +983,8 @@ def _parse_iso_datetime(value: Any) -> datetime | None:
     return dt
 
 
-def _build_public_sub_url(request, token: str) -> str:
-    base = get_white_label_base_url()
+def _build_public_sub_url(request, token: str, reseller: Reseller | None = None) -> str:
+    base = get_white_label_base_url(reseller)
     if base:
         return f"{base}/sub/{token}"
     url = request.build_absolute_uri(f"/sub/{token}")
@@ -981,7 +1005,7 @@ def build_subscription_page_payload(
     """Assemble sanitized, white-label telemetry payload for the browser subscription page."""
     brand = effective_brand_for_reseller(customer.reseller)
     template = resolve_subscription_template(getattr(customer.reseller, "subscription_template", ""))
-    sub_url = _build_public_sub_url(request, token)
+    sub_url = _build_public_sub_url(request, token, getattr(customer, "reseller", None))
     raw_url = f"{sub_url}?raw=1"
     support_username = _sanitize_support_username(_lookup_support_username(customer.reseller_id))
 
@@ -1261,8 +1285,9 @@ def white_label_subscription(request, token: str) -> HttpResponse:
         else _lookup_global_subscription_filter()
     )
     effective_filter, _ = sub_filter.resolve_effective_filter(reseller_raw_filter, global_filter)
+    effective_guard_policy, _ = sub_guard.resolve_effective_guard_policy(customer, effective_filter)
 
-    # Enforce HWID (Happ) and/or IP lock before touching upstream VPN configs
+    # Enforce per-customer HWID (Happ) and/or IP lock before touching upstream VPN configs
     guard_decision = sub_guard.evaluate_subscription_access(customer, request, effective_filter)
     if not guard_decision.allowed:
         denied = HttpResponse(
@@ -1326,7 +1351,7 @@ def white_label_subscription(request, token: str) -> HttpResponse:
         upstream_resp.headers,
         brand=brand,
         support_username=support_username,
-        filter_config=effective_filter,
+        filter_config=effective_guard_policy,
     )
     # Never forward arbitrary upstream Content-Type (e.g. text/html / image/svg+xml) on panel origin
     stripped_out = rewritten_body.lstrip()
