@@ -49,15 +49,20 @@ case "$tls_mode" in
     ;;
 esac
 
+trust_cf="${NEXORA_TRUST_CF_HEADER:-0}"
+
 {
   if [ -n "$global_block" ]; then
-    printf '%s' "$global_block"
+    printf '%s\n\n' "$global_block"
   fi
   while IFS= read -r line || [ -n "$line" ]; do
     if [ "$line" = "	# __NEXORA_TLS_BLOCK__" ] || [ "$line" = "# __NEXORA_TLS_BLOCK__" ]; then
       if [ -n "$tls_block" ]; then
         printf '%s\n' "$tls_block"
       fi
+    elif [ "$trust_cf" = "1" ] && printf '%s' "$line" | grep -q 'header_up -CF-Connecting-IP'; then
+      # Preserve Cloudflare CF-Connecting-IP only when explicitly enabled (validated against CF CIDRs in backend)
+      continue
     else
       printf '%s\n' "$line"
     fi

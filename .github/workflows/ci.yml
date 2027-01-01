@@ -56,6 +56,7 @@ jobs:
       - name: Check release bootstrap and installer shell syntax
         run: |
           bash -n install.sh scripts/install-server.sh scripts/configure-api-token.sh scripts/nexora
+          sh -n deploy/caddy-entrypoint.sh deploy/postgres/01-create-roles.sh
           bash -c 'set -o pipefail; cat install.sh | bash -s -- --help'
           if bash -c 'set -o pipefail; cat install.sh | bash -s -- --unsupported' 2>/dev/null; then
             echo 'Unsupported bootstrap option unexpectedly succeeded.' >&2
@@ -65,7 +66,7 @@ jobs:
         run: python scripts/ci_database.py
       - name: Test installer helpers and management CLI help
         run: |
-          python -m pytest -q scripts/tests/test_write_installer_env.py scripts/tests/test_installer_domain.py scripts/tests/test_installer_experience.py
+          python -m pytest -p no:django -q scripts/tests
           bash scripts/nexora --help
       - name: Apply schema as migration owner
         env:
@@ -75,7 +76,12 @@ jobs:
         run: |
           ruff check backend scripts
           ruff format --check backend scripts
+          python -m pip_audit --local
           python backend/manage.py check
+          DJANGO_SETTINGS_MODULE=config.production_settings \
+            DJANGO_SECRET_KEY="ci-production-deploy-check-only-012345678901234567890123456789" \
+            NEXORA_DOMAIN="panel.example.com" \
+            python backend/manage.py check --deploy
           python backend/manage.py makemigrations --check --dry-run
           mkdir -p docs/evidence
           python backend/manage.py spectacular --file docs/evidence/internal-api.yaml --validate --fail-on-warn

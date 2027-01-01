@@ -771,11 +771,26 @@ PY
     printf '  %s✓%s Pre-restore safety backup saved: %s\n' "$C_GREEN" "$C_RESET" "$LAST_BACKUP_PATH"
     compose stop app
     compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$database' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
-    if ! compose exec -T db pg_restore -U postgres -d "$database" --single-transaction --exit-on-error --clean --if-exists --no-owner --role=nexora_owner <"$backup_file"; then
+    # Clean public schema first so restoring an older backup never fails on newer tables' FK constraints.
+    # If restore fails after schema reset, automatically restore the pre-restore safety backup before
+    # deciding whether it is safe to restart `app` (never start `app` against an empty database!).
+    if ! compose exec -T db psql -U postgres -d "$database" -v ON_ERROR_STOP=1 -c "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public AUTHORIZATION nexora_owner; GRANT ALL ON SCHEMA public TO nexora_owner;" >/dev/null; then
       compose up -d app >/dev/null 2>&1 || true
-      fail "Database restore failed cleanly (transaction rolled back). Safety backup: $LAST_BACKUP_PATH"
+      fail "Database schema reset failed before restore. Safety backup: $LAST_BACKUP_PATH"
     fi
-    compose run --rm migrate
+    if ! compose exec -T db pg_restore -U postgres -d "$database" --single-transaction --exit-on-error --no-owner --role=nexora_owner <"$backup_file"; then
+      printf '  %s!%s Restore failed; automatically recovering pre-restore safety backup...\n' "$C_YELLOW" "$C_RESET" >&2
+      if compose exec -T db psql -U postgres -d "$database" -v ON_ERROR_STOP=1 -c "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public AUTHORIZATION nexora_owner; GRANT ALL ON SCHEMA public TO nexora_owner;" >/dev/null \
+        && compose exec -T db pg_restore -U postgres -d "$database" --single-transaction --exit-on-error --no-owner --role=nexora_owner <"$LAST_BACKUP_PATH"; then
+        compose up -d app >/dev/null 2>&1 || true
+        fail "Database restore failed; previous database was automatically recovered from safety backup: $LAST_BACKUP_PATH"
+      fi
+      fail "CRITICAL: Database restore AND automatic recovery failed! App has been kept STOPPED to protect data. Recover manually from: $LAST_BACKUP_PATH"
+    fi
+    if ! compose run --rm migrate; then
+      compose up -d app >/dev/null 2>&1 || true
+      fail "Database restored, but post-restore migration failed. Safety backup: $LAST_BACKUP_PATH"
+    fi
     compose up -d app
     if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && wait_ready_check; then
       printf '  %s✓%s Database restored and HTTPS readiness verified.\n' "$C_GREEN" "$C_RESET"
@@ -812,7 +827,8 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
     for asset_url in "${release_urls[@]}"; do
       [[ "$asset_url" == "https://github.com/$repo/releases/download/$tag/"* ]] || fail "Unexpected download URL in release $tag."
     done
-    tmp_dir="$(mktemp -d)"
+    install -d -m 0755 /opt
+    tmp_dir="$(mktemp -d -p /opt nexora-update.XXXXXX)"
     CLEANUP_PATHS+=("$tmp_dir")
     release_dir="$tmp_dir/source"
     prev_snapshot="$tmp_dir/prev"
@@ -831,24 +847,37 @@ for name in (sys.argv[1], sys.argv[1] + ".sha256"):
     create_backup "nexora-pre-update"
     printf '  %s✓%s Pre-update safety backup saved: %s\n' "$C_GREEN" "$C_RESET" "$LAST_BACKUP_PATH"
 
-    # Snapshot current release files (excluding .env and certs) for safe rollback on build failure
-    tar -cf - -C "$project_root" --exclude='.env' --exclude='certs' . | tar -xf - -C "$prev_snapshot" || true
+    # Snapshot current release files (excluding .env and certs) for clean rollback on failure
+    tar -cf - -C "$project_root" --exclude='.env' --exclude='certs' . | tar -xf - -C "$prev_snapshot" || fail "Could not snapshot current release before update; aborted safely."
+    restore_prev_release_files() {
+      find "$project_root" -mindepth 1 -maxdepth 1 ! -name '.env' ! -name 'certs' -exec rm -rf -- {} +
+      cp -a "$prev_snapshot/." "$project_root/"
+      install -d -m 0700 "$project_root/certs"
+      chmod +x "$project_root/deploy/postgres/01-create-roles.sh" || true
+      if [[ -w /usr/local/bin && -f "$project_root/scripts/nexora" ]]; then
+        install -m 0755 "$project_root/scripts/nexora" /usr/local/bin/nexora-reseller || true
+      fi
+    }
     rm -f -- "$release_dir/.env"
+    find "$project_root" -mindepth 1 -maxdepth 1 ! -name '.env' ! -name 'certs' -exec rm -rf -- {} +
     cp -a "$release_dir/." "$project_root/"
     install -d -m 0700 "$project_root/certs"
     chmod +x "$project_root/deploy/postgres/01-create-roles.sh" || true
     printf '  Rebuilding containers and applying migrations for %s...\n' "$tag"
     if ! compose build migrate app web; then
       printf '  %s!%s Container build failed; rolling back code files to v%s...\n' "$C_YELLOW" "$C_RESET" "$current_version" >&2
-      cp -a "$prev_snapshot/." "$project_root/" || true
+      restore_prev_release_files || true
       fail "Update aborted during container build (rolled back to v$current_version; DB safety backup: $LAST_BACKUP_PATH)"
+    fi
+    if ! compose run --rm migrate; then
+      printf '  %s!%s Migration failed; rolling back code and images to v%s...\n' "$C_YELLOW" "$C_RESET" "$current_version" >&2
+      restore_prev_release_files || true
+      compose build migrate app web >/dev/null 2>&1 || true
+      compose up -d --force-recreate app web >/dev/null 2>&1 || true
+      fail "Update rolled back after migration failure. Restore DB safety backup if needed: nexora-reseller restore $LAST_BACKUP_PATH"
     fi
     if [[ -w /usr/local/bin && -f "$project_root/scripts/nexora" ]]; then
       install -m 0755 "$project_root/scripts/nexora" /usr/local/bin/nexora-reseller || true
-    fi
-    if ! compose run --rm migrate; then
-      printf '  %s!%s Migration failed; DB safety backup is at: %s\n' "$C_YELLOW" "$C_RESET" "$LAST_BACKUP_PATH" >&2
-      fail "Update stopped during migration. Restore safety backup if needed: nexora-reseller restore $LAST_BACKUP_PATH"
     fi
     compose up -d --force-recreate app web
     if [[ "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$ ]] && wait_ready_check; then

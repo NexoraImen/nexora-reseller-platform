@@ -14,8 +14,13 @@ x-django-environment: &django-environment
   NEXORA_CSRF_ORIGINS: https://${NEXORA_DOMAIN:?Set the public DNS name in .env}
   CONNECTIX_API_BASE_URL: ${CONNECTIX_API_BASE_URL:-https://seller-api.connectix.vip/externel/v1}
   CONNECTIX_API_TOKEN: ${CONNECTIX_API_TOKEN:-}
+  CONNECTIX_TIMEOUT_SECONDS: ${CONNECTIX_TIMEOUT_SECONDS:-10}
+  TELEGRAM_API_BASE_URL: ${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
+  TELEGRAM_PROXY_URL: ${TELEGRAM_PROXY_URL:-}
+  TELEGRAM_TIMEOUT_SECONDS: ${TELEGRAM_TIMEOUT_SECONDS:-6}
   NEXORA_TRUSTED_PROXIES: ${NEXORA_TRUSTED_PROXIES:-127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
   NEXORA_TRUST_CF_HEADER: ${NEXORA_TRUST_CF_HEADER:-0}
+  NEXORA_CF_IP_RANGES: ${NEXORA_CF_IP_RANGES:-}
   NEXORA_BOT_ENCRYPTION_KEYS: ${NEXORA_BOT_ENCRYPTION_KEYS:-}
 
 x-default-logging: &default-logging
@@ -75,6 +80,7 @@ services:
       context: .
       target: app
     restart: unless-stopped
+    stop_grace_period: 25s
     logging: *default-logging
     security_opt:
       - no-new-privileges:true
@@ -125,6 +131,7 @@ services:
       NEXORA_TLS_MODE: ${NEXORA_TLS_MODE:-auto}
       NEXORA_ACME_CA: ${NEXORA_ACME_CA:-auto}
       NEXORA_ACME_EMAIL: ${NEXORA_ACME_EMAIL:-}
+      NEXORA_TRUST_CF_HEADER: ${NEXORA_TRUST_CF_HEADER:-0}
     ports:
       - "80:80"
       - "443:443"

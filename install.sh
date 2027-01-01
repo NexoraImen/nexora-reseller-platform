@@ -74,7 +74,7 @@ fi
 if [[ -e "$install_dir" && -f "$install_dir/.env" ]]; then
   warn "An existing installation (.env) was found at $install_dir"
   if [[ "$resume_mode" != true ]]; then
-    if [[ -t 0 ]] && (: </dev/tty) 2>/dev/null; then
+    if [[ -r /dev/tty ]] && (: </dev/tty) 2>/dev/null; then
       printf '\n' >/dev/tty
       printf '    1) Update code & resume installation (keeps existing .env & database)\n' >/dev/tty
       printf '    2) Open management menu (nexora-reseller)\n' >/dev/tty
@@ -104,7 +104,7 @@ if [[ -e "$legacy_install_dir" && "$resume_mode" != true ]]; then
   warn "Existing directory detected at $legacy_install_dir (left untouched)."
   info "Nexora Reseller Platform installs separately into $install_dir"
   if [[ -f "$legacy_install_dir/.env" && "$allow_coexist" != true ]]; then
-    if [[ -t 0 ]] && (: </dev/tty) 2>/dev/null; then
+    if [[ -r /dev/tty ]] && (: </dev/tty) 2>/dev/null; then
       read -r -p "  Continue installing separately in $install_dir? [y/N] " legacy_confirm </dev/tty
       [[ "$legacy_confirm" =~ ^[Yy]$ ]] || {
         err "Installation cancelled; $legacy_install_dir was not modified."
@@ -192,4 +192,6 @@ else
   mv -- "$release_dir" "$install_dir"
 fi
 
+cleanup
+trap - EXIT
 exec bash "$install_dir/scripts/install-server.sh" "$@"
