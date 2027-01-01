@@ -896,6 +896,7 @@ function BrandingModal({
           guard_happ_only: Boolean(subFilter.guard_happ_only),
           happ_hide_settings: subFilter.happ_hide_settings !== false,
           happ_announce: subFilter.happ_announce ?? "",
+          public_sub_base_url: (subFilter.public_sub_base_url ?? "").trim(),
         };
       }
       await api<{ data: SubscriptionBrandingInfo }>("/branding", "PUT", payload);

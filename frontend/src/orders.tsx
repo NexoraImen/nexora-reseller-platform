@@ -511,6 +511,13 @@ function PurchaseModal({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [enableAfterFirstLogin, setEnableAfterFirstLogin] = useState(false);
   const [childProtection, setChildProtection] = useState(false);
+  const [customGuardEnabled, setCustomGuardEnabled] = useState(false);
+  const [guardIpLock, setGuardIpLock] = useState(true);
+  const [guardHwidLock, setGuardHwidLock] = useState(true);
+  const [guardAutoSuspend, setGuardAutoSuspend] = useState(true);
+  const [guardHappOnly, setGuardHappOnly] = useState(false);
+  const [guardIpMode, setGuardIpMode] = useState<"exact" | "subnet24">("exact");
+  const [guardMaxDevices, setGuardMaxDevices] = useState(1);
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const [hadError, setHadError] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -600,6 +607,19 @@ function PurchaseModal({
     setBusy(true);
     setError("");
     try {
+      const guardPayload = customGuardEnabled
+        ? {
+            max_sub_devices: Math.max(1, Math.min(20, guardMaxDevices)),
+            sub_guard_config: {
+              guard_enabled: true,
+              guard_hwid_enabled: guardHwidLock,
+              guard_ip_lock_enabled: guardIpLock,
+              guard_ip_match_mode: guardIpMode,
+              guard_auto_suspend_on_violation: guardAutoSuspend,
+              guard_happ_only: guardHappOnly,
+            },
+          }
+        : {};
       const payload =
         operation === "create_client"
           ? {
@@ -612,6 +632,7 @@ function PurchaseModal({
               is_child_protection_enabled: childProtection,
               ...(phone.trim() ? { phone: phone.trim() } : {}),
               ...(effectiveExtraUsers > 0 ? { extra_users_count: effectiveExtraUsers } : {}),
+              ...guardPayload,
             }
           : {
               operation,
@@ -619,6 +640,7 @@ function PurchaseModal({
               idempotency_key: idempotencyKey,
               customer_id: customerId,
               ...(effectiveExtraUsers > 0 ? { extra_users_count: effectiveExtraUsers } : {}),
+              ...guardPayload,
             };
       const res = await api<ProvisionResponse>(
         admin ? "/admin/orders" : "/orders",
@@ -973,6 +995,104 @@ function PurchaseModal({
               )}
             </Field>
           )}
+
+          <div className="mt-3 grid min-w-0 gap-2.5 rounded-control border border-border bg-surface-tertiary p-3">
+            <ToggleSwitch
+              label="محدودیت IP و دستگاه اختصاصی برای این مشتری"
+              description="تنظیم قفل IP (V2Ray/V2Box)، قفل Happ HWID و قطع خودکار هنگام تخلف فقط برای همین اشتراک"
+              checked={customGuardEnabled}
+              onChange={(next) => {
+                rotateIfErrored();
+                setCustomGuardEnabled(next);
+              }}
+            />
+            {customGuardEnabled && (
+              <div className="grid min-w-0 gap-2.5 border-t border-border pt-2.5">
+                <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+                  <ToggleSwitch
+                    label="قفل IP (V2Ray / V2Box)"
+                    checked={guardIpLock}
+                    onChange={(next) => {
+                      rotateIfErrored();
+                      setGuardIpLock(next);
+                    }}
+                  />
+                  <ToggleSwitch
+                    label="قفل HWID (اپلیکیشن Happ)"
+                    checked={guardHwidLock}
+                    onChange={(next) => {
+                      rotateIfErrored();
+                      setGuardHwidLock(next);
+                    }}
+                  />
+                  <ToggleSwitch
+                    label="قطع خودکار هنگام تخلف"
+                    checked={guardAutoSuspend}
+                    onChange={(next) => {
+                      rotateIfErrored();
+                      setGuardAutoSuspend(next);
+                    }}
+                  />
+                  <ToggleSwitch
+                    label="فقط اپلیکیشن Happ"
+                    checked={guardHappOnly}
+                    onChange={(next) => {
+                      rotateIfErrored();
+                      setGuardHappOnly(next);
+                    }}
+                  />
+                </div>
+                <div className="grid min-w-0 grid-cols-1 items-start gap-2.5 sm:grid-cols-2">
+                  <Field group label="سقف دستگاه / IP مجاز">
+                    <div className="flex flex-wrap gap-1.5">
+                      {[1, 2, 3, 5].map((num) => (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => {
+                            rotateIfErrored();
+                            setGuardMaxDevices(num);
+                          }}
+                          className={`min-h-8 rounded-control border px-2.5 py-1 text-[11px] font-semibold ${
+                            guardMaxDevices === num
+                              ? "border-accent bg-accent-soft text-accent-ink"
+                              : "border-border bg-surface text-muted"
+                          }`}
+                        >
+                          {digits(num)} کاربره
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+                  <Field group label="دقت تطابق IP">
+                    <div className="grid grid-cols-2 gap-1 rounded-control border border-border bg-surface p-1">
+                      {[
+                        { id: "exact" as const, label: "IP دقیق" },
+                        { id: "subnet24" as const, label: "رنج /24" },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={!guardIpLock}
+                          onClick={() => {
+                            rotateIfErrored();
+                            setGuardIpMode(opt.id);
+                          }}
+                          className={`min-h-7 rounded px-2 py-0.5 text-[11px] font-semibold ${
+                            guardIpMode === opt.id
+                              ? "bg-accent text-white"
+                              : "bg-transparent text-muted"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+                </div>
+              </div>
+            )}
+          </div>
         </FormSection>
 
         {selectedPlan && (

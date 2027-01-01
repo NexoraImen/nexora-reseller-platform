@@ -7,8 +7,10 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Eye,
   Filter,
+  Globe2,
   Lock,
   Radar,
   RefreshCw,
@@ -52,6 +54,7 @@ export const DEFAULT_SUBSCRIPTION_FILTER: SubscriptionFilterConfig = {
   guard_happ_only: false,
   happ_hide_settings: true,
   happ_announce: "",
+  public_sub_base_url: "",
 };
 
 const COUNTRY_EN_FALLBACK: Record<string, string> = {
@@ -176,6 +179,8 @@ export function normalizeFilterState(
     guard_happ_only: Boolean(raw.guard_happ_only),
     happ_hide_settings: raw.happ_hide_settings !== false,
     happ_announce: typeof raw.happ_announce === "string" ? raw.happ_announce : "",
+    public_sub_base_url:
+      typeof raw.public_sub_base_url === "string" ? raw.public_sub_base_url : "",
   };
 }
 
@@ -343,6 +348,25 @@ export function SubscriptionFilterEditor({
     String(value.guard_default_max_devices ?? 1),
   );
   const [maxNodesDraft, setMaxNodesDraft] = useState(() => String(value.max_nodes ?? 0));
+  const [workerCopied, setWorkerCopied] = useState(false);
+
+  const originHost =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "https://panel.yourdomain.com";
+  const workerScript = useMemo(
+    () =>
+      `export default {\n  async fetch(request) {\n    const url = new URL(request.url);\n    if (!url.pathname.startsWith("/sub/") && !url.pathname.startsWith("/sub-assets/")) {\n      return new Response("Not Found", { status: 404 });\n    }\n    const target = new URL(url.pathname + url.search, "${originHost}");\n    const headers = new Headers(request.headers);\n    headers.set("Host", target.host);\n    return fetch(new Request(target.toString(), { method: request.method, headers, redirect: "follow" }));\n  },\n};`,
+    [originHost],
+  );
+
+  function copyWorkerScript() {
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    navigator.clipboard.writeText(workerScript).then(() => {
+      setWorkerCopied(true);
+      window.setTimeout(() => setWorkerCopied(false), 2200);
+    });
+  }
 
   useEffect(() => {
     const parsed = parseKeywordsInput(includeText);
@@ -1183,11 +1207,12 @@ export function SubscriptionFilterEditor({
             <div className="min-w-0 flex-1">
               <strong className="flex items-center gap-1.5 text-xs font-bold text-foreground">
                 <Lock size={14} className="text-accent-ink" aria-hidden="true" />
-                قفل تک‌کاربره (Happ HWID + ثبت و قفل IP برای V2Ray و V2Box)
+                پیش‌فرض پیشنهادی قفل دستگاه و IP (قابل تنظیم مستقل برای هر مشتری)
               </strong>
               <p className="m-0 mt-0.5 text-[11.5px] leading-5 text-muted">
-                در اپلیکیشن Happ با شناسهٔ سخت‌افزاری گوشی (HWID) و در v2rayNG / V2Box / Streisand با
-                ثبت IP مشتری قفل می‌شود و در صفحهٔ هر مشتری قابل مشاهده و ریست است.
+                محدودیت IP، قفل Happ HWID و قطع خودکار در تخلف را می‌توانید به‌صورت جداگانه هنگام ساخت اشتراک
+                یا داخل مدیریت سرویس هر مشتری تنظیم کنید؛ مقادیر زیر فقط پیش‌فرض مشتریانی است که تنظیم اختصاصی
+                ندارند.
               </p>
             </div>
             <ToggleSwitch
@@ -1232,9 +1257,17 @@ export function SubscriptionFilterEditor({
                   label="قطع کامل ساب هنگام ورود IP غیرمجاز"
                   description="کل اشتراک قفل می‌شود تا شما از پنل آزادش کنید"
                 />
+
+                <ToggleSwitch
+                  checked={Boolean(value.guard_happ_only)}
+                  onChange={(checked) => update({ guard_happ_only: checked })}
+                  disabled={lockedForUser}
+                  label="الزام فقط Happ"
+                  description="رد کلاینت‌های بدون HWID"
+                />
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
                 <Field label="سقف پیش‌فرض دستگاه / IP مجاز">
                   <input
                     type="text"
@@ -1280,13 +1313,6 @@ export function SubscriptionFilterEditor({
                     ))}
                   </div>
                 </Field>
-                <ToggleSwitch
-                  checked={Boolean(value.guard_happ_only)}
-                  onChange={(checked) => update({ guard_happ_only: checked })}
-                  disabled={lockedForUser}
-                  label="الزام فقط Happ"
-                  description="رد کلاینت‌های بدون HWID"
-                />
               </div>
 
               <Field
@@ -1350,7 +1376,7 @@ export function SubscriptionFilterEditor({
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-3">
                 <Field label="حداکثر تعداد سرور (۰ = نامحدود)">
                   <input
                     type="text"
@@ -1406,6 +1432,91 @@ export function SubscriptionFilterEditor({
               </div>
             </div>
           )}
+        </div>
+
+        {/* Operator-friendly / CDN Subscription Domain (MCI, Irancell, Rightel without VPN) */}
+        <div className="grid min-w-0 gap-2.5 rounded-control border border-border bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <strong className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                <Globe2 size={14} className="text-accent-ink" aria-hidden="true" />
+                دامنهٔ اختصاصی سابسکریپشن (بدون نیاز به فیلترشکن روی همراه اول و همهٔ اپراتورها)
+              </strong>
+              <p className="m-0 mt-0.5 text-[11.5px] leading-5 text-muted">
+                اگر روی همراه اول یا برخی اپراتورها آپدیت ساب نیاز به VPN دارد، آدرس یک دامنهٔ تمیز
+                کلودفلر یا Cloudflare Worker (مثلاً{" "}
+                <bdi dir="ltr" className="font-mono text-foreground">
+                  https://sub.yourdomain.com
+                </bdi>
+                ) را اینجا وارد کنید تا تمام لینک‌های{" "}
+                <bdi dir="ltr" className="font-mono text-foreground">
+                  /sub/...
+                </bdi>{" "}
+                روی همهٔ اپراتورها مستقیم و بدون فیلتر باز شوند.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid min-w-0 grid-cols-1 items-start gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto]">
+            <Field
+              label="آدرس پایهٔ HTTPS سابسکریپشن (اختیاری)"
+              hint="خالی بگذارید تا از دامنهٔ پیش‌فرض پنل استفاده شود. فقط آدرس معتبر با https://"
+            >
+              <input
+                type="url"
+                dir="ltr"
+                disabled={lockedForUser}
+                value={value.public_sub_base_url ?? ""}
+                placeholder="https://sub.yourdomain.com"
+                onChange={(e) => update({ public_sub_base_url: e.target.value.trim() })}
+              />
+            </Field>
+            <div className="flex items-end sm:pt-6">
+              <button
+                type="button"
+                className="secondary min-h-9 w-full text-xs sm:w-auto"
+                onClick={copyWorkerScript}
+              >
+                {workerCopied ? (
+                  <>
+                    <Check size={13} aria-hidden="true" />
+                    کد Worker کپی شد
+                  </>
+                ) : (
+                  <>
+                    <Copy size={13} aria-hidden="true" />
+                    کپی کد آماده Cloudflare Worker
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {(value.public_sub_base_url || "").trim() ? (
+            <div className="rounded-control border border-border bg-surface-tertiary/70 px-2.5 py-2 text-[11px] text-muted">
+              پیش‌نمایش لینک تحویلی به مشتری:{" "}
+              <bdi dir="ltr" className="font-mono font-semibold text-foreground break-all">
+                {(value.public_sub_base_url || "").trim().replace(/\/+$/, "")}/sub/SAMPLE_TOKEN
+              </bdi>
+            </div>
+          ) : null}
+
+          <details className="rounded-control border border-border bg-surface-tertiary/55 px-2.5 py-2 text-[11px] leading-5 text-muted">
+            <summary className="cursor-pointer font-semibold text-foreground">
+              راهنمای ۲ دقیقه‌ای راه‌اندازی روی کلودفلر (رایگان و قابل استفاده روی همراه اول، ایرانسل و رایتل)
+            </summary>
+            <ol className="m-0 mt-1.5 grid gap-1 pr-4">
+              <li>
+                در پنل Cloudflare وارد بخش <strong>Workers &amp; Pages</strong> شوید و یک Worker جدید بسازید.
+              </li>
+              <li>
+                دکمهٔ «کپی کد آماده Cloudflare Worker» بالا را بزنید، داخل Worker پیست و Deploy کنید و یک Custom Domain (مثل <bdi dir="ltr" className="font-mono">sub.yourdomain.com</bdi>) به آن وصل کنید.
+              </li>
+              <li>
+                آدرس HTTPS نهایی را در کادر بالا ذخیره کنید؛ برای ثبت دقیق IP واقعی مشتریان در محافظت ضد اشتراک‌گذاری، در فایل <bdi dir="ltr" className="font-mono">.env</bdi> سرور <bdi dir="ltr" className="font-mono">NEXORA_TRUST_CF_HEADER=1</bdi> بگذارید.
+              </li>
+            </ol>
+          </details>
         </div>
 
         <div className="flex items-start gap-2 rounded-control border border-emerald-500/20 bg-success-soft/60 px-3 py-2 text-[11.5px] leading-5 text-foreground">

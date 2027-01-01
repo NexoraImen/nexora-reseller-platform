@@ -195,11 +195,11 @@ function ConnectixBillingCard({ balance }: { balance: ConnectixBalanceInfo }) {
         </StatusBanner>
       )}
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-2 sm:grid-cols-3">
         {items.map((item) => (
           <div
             key={item.label}
-            className="rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5"
+            className="min-w-0 rounded-control border border-border bg-surface-tertiary px-3.5 py-2.5"
           >
             <span className="block text-[11.5px] text-muted">{item.label}</span>
             <strong className={`mt-1 block text-sm font-bold tabular-nums ${item.tone}`}>
@@ -847,17 +847,19 @@ export default function SystemPage() {
 
             <section className="panel">
               <h2 className="m-0 mb-3 text-base font-bold text-foreground">خلاصهٔ داده‌های عملیاتی</h2>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                 {[
                   { label: "نمایندگان", value: status.counts.resellers },
                   { label: "مشتریان فعال", value: status.counts.customers },
                   { label: "کل سفارش‌ها", value: status.counts.orders },
                   { label: "اسناد دفترکل", value: status.counts.journals },
                   { label: "شارژ در انتظار", value: status.counts.pending_recharges },
-                ].map((stat) => (
+                ].map((stat, idx) => (
                   <div
                     key={stat.label}
-                    className="rounded-control border border-border bg-surface-tertiary p-3 text-center"
+                    className={`min-w-0 rounded-control border border-border bg-surface-tertiary p-3 text-center ${
+                      idx === 4 ? "col-span-2 sm:col-span-1" : ""
+                    }`}
                   >
                     <span className="block text-xs text-muted">{stat.label}</span>
                     <strong className="mt-1 block text-xl font-bold text-foreground tabular-nums">

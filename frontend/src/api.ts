@@ -106,6 +106,7 @@ export type SubscriptionFilterConfig = {
   guard_happ_only?: boolean;
   happ_hide_settings?: boolean;
   happ_announce?: string;
+  public_sub_base_url?: string;
 };
 export type CustomerSubDeviceItem = {
   id: string;
@@ -137,6 +138,14 @@ export type CustomerSubAccessLogItem = {
     | "blocked_manual";
   created_at: string;
 };
+export type CustomerSubGuardConfig = {
+  guard_enabled: boolean;
+  guard_hwid_enabled: boolean;
+  guard_ip_lock_enabled: boolean;
+  guard_ip_match_mode: "exact" | "subnet24";
+  guard_auto_suspend_on_violation: boolean;
+  guard_happ_only: boolean;
+};
 export type CustomerSubGuardState = {
   guard_enabled: boolean;
   guard_hwid_enabled: boolean;
@@ -144,6 +153,9 @@ export type CustomerSubGuardState = {
   guard_ip_match_mode: "exact" | "subnet24";
   guard_auto_suspend_on_violation: boolean;
   guard_happ_only: boolean;
+  guard_policy_source?: "customer" | "panel_default" | "global_locked";
+  has_custom_config?: boolean;
+  locked_by_admin?: boolean;
   sub_guard_locked: boolean;
   max_sub_devices: number | null;
   effective_max_devices: number;
@@ -607,6 +619,8 @@ export const auditLabels: Record<string, string> = {
   "customer.sub_guard_unlock": "بازکردن قفل امنیتی ساب",
   "customer.sub_guard_lock": "قفل دستی لینک ساب",
   "customer.sub_guard_set_limit": "تغییر سقف دستگاه/IP مجاز مشتری",
+  "customer.sub_guard_update_config": "تنظیم اختصاصی محدودیت IP و تخلف مشتری",
+  "customer.sub_guard_inherit_default": "بازگشت محدودیت IP مشتری به پیش‌فرض پنل",
   "customer.sub_guard_remove_device": "حذف دستگاه/IP ثبت‌شده مشتری",
   "customer.sub_guard_toggle_device_block": "تغییر وضعیت مسدودی دستگاه/IP",
   "upstream.plan_updated": "ویرایش طرح در سرور مرکزی",

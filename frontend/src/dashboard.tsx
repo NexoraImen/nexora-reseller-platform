@@ -946,7 +946,7 @@ export function Overview({
         )}
 
       <div
-        className="stats my-5 grid grid-cols-2 gap-3 sm:gap-4 min-[1200px]:grid-cols-4"
+        className="stats my-5 grid grid-cols-1 items-stretch gap-3 min-[480px]:grid-cols-2 sm:gap-4 xl:grid-cols-4"
         aria-busy={loading}
       >
         {loading && (
@@ -987,7 +987,7 @@ export function Overview({
         ))}
       </div>
 
-      <div className="dashboard-grid mb-5 grid min-w-0 grid-cols-1 items-stretch gap-5 min-[1200px]:grid-cols-[minmax(0,1fr)_minmax(330px,0.48fr)]">
+      <div className="dashboard-grid mb-5 grid min-w-0 grid-cols-1 items-stretch gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
         <m.section
           initial={reducedMotion ? false : { opacity: 0 }}
           animate={{ opacity: 1 }}

@@ -72,7 +72,7 @@ const MENU_KEY_HINTS: Record<string, string> = {
   support: "پشتیبانی",
 };
 
-const ALLOWED_URL_PREFIXES = ["https://", "http://", "tg://"];
+const ALLOWED_URL_PREFIXES = ["https://", "tg://"];
 
 function defaultUiConfig(): BotUiConfig {
   return {
@@ -721,7 +721,7 @@ function BotStudio({
       !ALLOWED_URL_PREFIXES.some((prefix) => trimmedChannel.startsWith(prefix))
     ) {
       setEditorTab("studio");
-      setError("لینک کانال تلگرام باید با https://، http:// یا tg:// شروع شود.");
+      setError("لینک کانال تلگرام باید با https:// یا tg:// شروع شود.");
       return;
     }
 
@@ -752,7 +752,7 @@ function BotStudio({
         !ALLOWED_URL_PREFIXES.some((prefix) => val.startsWith(prefix))
       ) {
         setEditorTab("studio");
-        setError(`نشانی دکمهٔ «${label}» باید با https://، http:// یا tg:// شروع شود.`);
+        setError(`نشانی دکمهٔ «${label}» باید با https:// یا tg:// شروع شود.`);
         return;
       }
     }
@@ -1308,6 +1308,20 @@ function BotStudio({
                       />
                     </div>
                   )}
+
+                  <details className="mt-2 rounded-control border border-border bg-surface-tertiary/70 px-3 py-2 text-xs text-muted">
+                    <summary className="cursor-pointer font-semibold text-foreground">
+                      اگر پیام «ارتباط برقرار نشد» یا خطای اتصال به تلگرام می‌گیرید (راهنمای رفع مشکل)
+                    </summary>
+                    <div className="mt-2 grid gap-1.5 leading-6">
+                      <p className="m-0">
+                        هنگام ذخیرهٔ توکن، سرور پنل به <bdi dir="ltr" className="font-mono text-foreground">api.telegram.org</bdi> وصل می‌شود تا توکن را تأیید و وب‌هوک را ثبت کند.
+                      </p>
+                      <p className="m-0">
+                        اگر سرور پنل در ایران یا شبکه‌ای است که دسترسی مستقیم به تلگرام محدود است، یک رلهٔ کلودفلر یا پروکسی بسازید و در فایل <bdi dir="ltr" className="font-mono text-foreground">.env</bdi> سرور، متغیر <bdi dir="ltr" className="font-mono text-foreground">TELEGRAM_API_BASE_URL</bdi> یا <bdi dir="ltr" className="font-mono text-foreground">TELEGRAM_PROXY_URL</bdi> را تنظیم کرده و سرویس را ری‌استارت کنید.
+                      </p>
+                    </div>
+                  </details>
                 </FormSection>
 
                 {webhookPath && (
