@@ -60,3 +60,9 @@ def test_ci_includes_pip_audit_deploy_check_and_deploy_shell_syntax():
     assert "pip_audit --local" in text
     assert "config.production_settings" in text
     assert "check --deploy" in text
+
+
+def test_dockerfile_gunicorn_forwarded_allow_ips_compatible_with_gunicorn_23():
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "--forwarded-allow-ips=*" in text
+    assert "--forwarded-allow-ips=127.0.0.1,10.0.0.0/8" not in text

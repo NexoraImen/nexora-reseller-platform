@@ -18,7 +18,7 @@ COPY backend/ ./
 COPY --from=frontend-build /src/frontend/dist /app/frontend/dist
 USER 10001:10001
 EXPOSE 8000
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--worker-class", "gthread", "--workers", "3", "--threads", "4", "--timeout", "45", "--graceful-timeout", "20", "--max-requests", "1000", "--max-requests-jitter", "100", "--forwarded-allow-ips=127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", "--access-logfile", "-", "--error-logfile", "-"]
+CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--worker-class", "gthread", "--workers", "3", "--threads", "4", "--timeout", "45", "--graceful-timeout", "20", "--max-requests", "1000", "--max-requests-jitter", "100", "--forwarded-allow-ips=*", "--access-logfile", "-", "--error-logfile", "-"]
 
 FROM caddy:2-alpine AS web
 COPY deploy/Caddyfile /etc/caddy/Caddyfile.template
