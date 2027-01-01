@@ -1864,8 +1864,11 @@ function CustomerServiceModal({
   const [deletingPlan, setDeletingPlan] = useState<ConnectixPlanSnapshot | null>(null);
   const [confirmDeleteClient, setConfirmDeleteClient] = useState(false);
   const [confirmRotateSub, setConfirmRotateSub] = useState(false);
+  const [confirmReplaceSub, setConfirmReplaceSub] = useState(false);
+  const [replaceKey, setReplaceKey] = useState(newIdempotencyKey);
   const [deleteError, setDeleteError] = useState("");
   const [rotateError, setRotateError] = useState("");
+  const [replaceError, setReplaceError] = useState("");
   const copyTimerRef = useRef<number | null>(null);
 
   const cxBasePath = admin
@@ -2080,6 +2083,55 @@ function CustomerServiceModal({
     }
   }
 
+  async function replaceSubWithPlan() {
+    if (busy || !renewPlanId) return;
+    setBusy(true);
+    setReplaceError("");
+    setError("");
+    setNotice("");
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+    const rnd = new Uint8Array(6);
+    if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+      crypto.getRandomValues(rnd);
+    } else {
+      for (let i = 0; i < rnd.length; i += 1) rnd[i] = Math.floor(Math.random() * 256);
+    }
+    const autoPwd = Array.from(rnd, (b) => alphabet[b % alphabet.length]).join("");
+    try {
+      const res = await api<{
+        data: { order: { status: string; plan_title: string } };
+      }>(ordersEndpoint, "POST", {
+        operation: "create_client",
+        customer_id: customer.id,
+        customer_name: customer.name,
+        plan_id: renewPlanId,
+        vpn_password: autoPwd,
+        idempotency_key: replaceKey,
+        replace_existing: true,
+        ...(effectiveRenewExtraUsers > 0 ? { extra_users_count: effectiveRenewExtraUsers } : {}),
+      });
+      setReplaceKey(newIdempotencyKey());
+      setConfirmReplaceSub(false);
+      if (res.data.order.status === "unknown") {
+        setNotice("پاسخ قطعی دریافت نشد؛ سفارش جایگزینی با وضعیت «نیازمند بررسی دستی» ثبت شد.");
+      } else {
+        setNotice(
+          `ساب کاملاً جدید با طرح «${res.data.order.plan_title}» روی همین مشتری ساخته شد (مشتری حذف نشد و لینک قبلی باطل گردید).`,
+        );
+        setTab("connect");
+      }
+      setRevision((v) => v + 1);
+      onOrderCompleted();
+    } catch (err) {
+      setReplaceError(errorText(err));
+      if (isDefinitiveClientError(err)) {
+        setReplaceKey(newIdempotencyKey());
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function rotateSubLink() {
     if (busy) return;
     setBusy(true);
@@ -2171,7 +2223,7 @@ function CustomerServiceModal({
         title={`مدیریت سرویس مشتری · ${customer.name}`}
         wide
         close={() => {
-          if (!busy && !deletingPlan && !confirmDeleteClient && !confirmRotateSub) close();
+          if (!busy && !deletingPlan && !confirmDeleteClient && !confirmRotateSub && !confirmReplaceSub) close();
         }}
       >
         <div className="mb-4">
@@ -2310,10 +2362,39 @@ function CustomerServiceModal({
             </div>
           </div>
         ) : !detail?.linked ? (
-          <div className="rounded-control border border-dashed border-border-strong bg-surface-tertiary p-6 text-center text-sm text-muted">
-            {admin
-              ? "این مشتری هنوز به اکانت سرویس متصل نشده است. از بخش «اکانت‌های سرویس» می‌توانید اکانت را به این پرونده متصل کنید."
-              : "این مشتری هنوز به اکانت سرویس متصل نشده است. از صفحهٔ «سفارش‌ها» می‌توانید اشتراک جدید صادر کنید."}
+          <div className="grid gap-3 rounded-control border border-dashed border-border-strong bg-surface-tertiary p-5 text-center text-sm text-muted">
+            <p className="m-0">
+              این مشتری هنوز به اشتراک فعال متصل نیست. می‌توانید مستقیماً روی همین پروندهٔ مشتری اشتراک جدید صادر کنید (بدون نیاز به حذف مشتری):
+            </p>
+            {(admin || canUpdate) && plans.length > 0 && (
+              <div className="mx-auto flex w-full max-w-md flex-wrap items-center justify-center gap-2 pt-1">
+                <AnimatedSelect
+                  name="initial_link_plan_select"
+                  label="طرح اشتراک جدید"
+                  value={renewPlanId}
+                  onChange={(next) => {
+                    setRenewPlanId(next);
+                    setReplaceKey(newIdempotencyKey());
+                  }}
+                  options={plans.map((p) => ({
+                    value: p.id,
+                    label: `${p.title} (${digits(p.reseller_price_toman ?? p.sell_price)} تومان)`,
+                  }))}
+                  className="min-w-[200px] flex-1 text-right"
+                />
+                <MotionButton
+                  type="button"
+                  className="primary px-3.5 py-2 text-xs"
+                  disabled={busy || renewInsufficient}
+                  onClick={() => {
+                    setReplaceError("");
+                    setConfirmReplaceSub(true);
+                  }}
+                >
+                  صدور اشتراک جدید روی این مشتری
+                </MotionButton>
+              </div>
+            )}
           </div>
         ) : !cx ? (
           <div className="rounded-control border border-dashed border-border-strong bg-surface-tertiary p-6 text-center text-sm text-muted">
@@ -2372,6 +2453,30 @@ function CustomerServiceModal({
                   label="نشانی اشتراک"
                   value={cx.subscription_link}
                 />
+                {(admin || canUpdate) && plans.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-accent-border/70 bg-accent-soft/25 px-3.5 py-3 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <strong className="block text-foreground">
+                        لینک ساب مشتری مشکل خورده؟ ساب جایگزین بسازید (بدون حذف مشتری)
+                      </strong>
+                      <span className="mt-0.5 block text-[11.5px] text-muted">
+                        یک اکانت و لینک ساب کاملاً جدید روی همین پروندهٔ مشتری ساخته می‌شود و تاریخچهٔ مشتری حفظ می‌گردد.
+                      </span>
+                    </div>
+                    <MotionButton
+                      type="button"
+                      className="secondary min-h-9 shrink-0 px-3 text-xs"
+                      disabled={busy}
+                      onClick={() => {
+                        setReplaceError("");
+                        setConfirmReplaceSub(true);
+                      }}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      ساخت ساب جایگزین
+                    </MotionButton>
+                  </div>
+                )}
               </>
             ) : (
               <p className="m-0 rounded-control border border-dashed border-border-strong bg-surface-tertiary p-5 text-center text-xs text-muted">
@@ -2392,17 +2497,17 @@ function CustomerServiceModal({
                   {cx.is_expired ? "منقضی" : cx.is_active ? "فعال" : "غیرفعال"}
                 </span>
               </div>
-              <div className="flex items-center justify-between rounded-control border border-dashed border-border-strong bg-surface-tertiary px-3 py-2 text-xs">
-                <span className="inline-flex items-center gap-1 text-muted">
-                  <Lock size={12} aria-hidden="true" /> وضعیت آنلاین/آفلاین
-                </span>
-                <span className="text-muted">در سرور مرکزی ارائه نشده</span>
+              <div className="flex items-center justify-between rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs">
+                <span className="text-muted">سقف دستگاه اشتراک</span>
+                <strong className="text-foreground tabular-nums">
+                  {digits(cx.count_of_devices || 1)} دستگاه
+                </strong>
               </div>
-              <div className="flex items-center justify-between rounded-control border border-dashed border-border-strong bg-surface-tertiary px-3 py-2 text-xs">
-                <span className="inline-flex items-center gap-1 text-muted">
-                  <Lock size={12} aria-hidden="true" /> آخرین زمان اتصال
-                </span>
-                <span className="text-muted">در سرور مرکزی ارائه نشده</span>
+              <div className="flex items-center justify-between rounded-control border border-border bg-surface-tertiary px-3 py-2 text-xs">
+                <span className="text-muted">سفارش‌های ثبت‌شده</span>
+                <strong className="text-foreground tabular-nums">
+                  {digits(detail?.orders?.length ?? 0)} سفارش
+                </strong>
               </div>
             </div>
 
@@ -2734,6 +2839,68 @@ function CustomerServiceModal({
               }
             }}
           />
+        )}
+        {confirmReplaceSub && (
+          <Modal
+            title={`ساخت ساب جایگزین · ${customer.name}`}
+            close={() => {
+              if (!busy) {
+                setConfirmReplaceSub(false);
+                setReplaceError("");
+              }
+            }}
+          >
+            <div className="grid gap-3 text-xs">
+              <p className="m-0 leading-6 text-muted">
+                یک اکانت و لینک ساب کاملاً جدید روی همین پروندهٔ مشتری ساخته می‌شود؛ پروندهٔ مشتری حذف نمی‌شود، لینک قبلی باطل می‌گردد و دستگاه‌های ثبت‌شدهٔ قبلی پاک‌سازی می‌شوند.
+              </p>
+              {replaceError && <StatusBanner tone="error">{replaceError}</StatusBanner>}
+              <AnimatedSelect
+                name="replace_sub_plan_select"
+                label="انتخاب طرح برای ساب جدید"
+                value={renewPlanId}
+                onChange={(next) => {
+                  setRenewPlanId(next);
+                  setReplaceKey(newIdempotencyKey());
+                }}
+                options={plans.map((p) => ({
+                  value: p.id,
+                  label: `${p.title} (${digits(p.reseller_price_toman ?? p.sell_price)} تومان)`,
+                }))}
+              />
+              <div className="rounded-control border border-border bg-surface-tertiary px-3 py-2 text-[11.5px] text-muted tabular-nums">
+                {admin ? (
+                  <span>فروش مستقیم مدیر — کسر از اعتبار پنل اصلی ({digits(renewCost)} تومان)</span>
+                ) : (
+                  <span>
+                    کسر از کیف پول: <strong className="text-foreground">{digits(renewCost)} تومان</strong>
+                    {walletAvailable !== null ? ` · موجودی فعلی: ${digits(walletAvailable)} تومان` : ""}
+                  </span>
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirmReplaceSub(false);
+                    setReplaceError("");
+                  }}
+                >
+                  انصراف
+                </button>
+                <MotionButton
+                  type="button"
+                  className="primary"
+                  disabled={busy || !renewPlanId || renewInsufficient}
+                  onClick={replaceSubWithPlan}
+                >
+                  {busy ? "در حال صدور ساب جدید…" : "تأیید و ساخت ساب جایگزین"}
+                </MotionButton>
+              </div>
+            </div>
+          </Modal>
         )}
         {confirmRotateSub && (
           <ConfirmDialog

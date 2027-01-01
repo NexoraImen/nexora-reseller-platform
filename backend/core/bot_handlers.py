@@ -7,24 +7,28 @@ No secrets are stored in state or returned to chat messages.
 
 from __future__ import annotations
 
+import html
 import logging
 import math
 import re
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
+from unittest.mock import NonCallableMock
 
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import APIException
 
 from . import connectix as cx
-from . import sub_proxy
+from . import sub_filter, sub_guard, sub_proxy
 from . import telegram as tg
 from .db import tenant_context
 from .models import (
     Customer,
+    CustomerSubDevice,
     PlanRule,
     PurchaseOrder,
     Reseller,
@@ -138,18 +142,349 @@ def _custom_keyboard_rows(cfg: dict) -> list[list[dict]]:
     return rows
 
 
+_FAST_PWD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+
+
+def _h(value) -> str:
+    """HTML-escape any dynamic value before embedding in Telegram HTML messages."""
+    return html.escape(str(value or ""), quote=False)
+
+
+def _generate_fast_password(length: int = 6) -> str:
+    return "".join(secrets.choice(_FAST_PWD_ALPHABET) for _ in range(length))
+
+
+def _gregorian_to_jalali(gy: int, gm: int, gd: int) -> tuple[int, int, int]:
+    """Pure-Python accurate Gregorian to Jalali (Solar Hijri) conversion."""
+    g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    gy2 = gy + 1 if gm > 2 else gy
+    days = (
+        355666
+        + (365 * gy)
+        + ((gy2 + 3) // 4)
+        - ((gy2 + 99) // 100)
+        + ((gy2 + 399) // 400)
+        + gd
+        + g_d_m[gm - 1]
+    )
+    jy = -1595 + (33 * (days // 12053))
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm = 1 + (days // 31)
+        jd = 1 + (days % 31)
+    else:
+        jm = 7 + ((days - 186) // 30)
+        jd = 1 + ((days - 186) % 30)
+    return jy, jm, jd
+
+
+def _format_jalali_expiry(raw_iso) -> str:
+    if not raw_iso:
+        return "نامشخص"
+    raw_str = str(raw_iso).strip()
+    dt = parse_datetime(raw_str)
+    if dt is None:
+        try:
+            dt = datetime.strptime(raw_str[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return _h(raw_str[:10])
+    if timezone.is_naive(dt):
+        dt = dt.replace(tzinfo=timezone.utc)
+    jy, jm, jd = _gregorian_to_jalali(dt.year, dt.month, dt.day)
+    j_str = f"{jy:04d}/{jm:02d}/{jd:02d}"
+    delta_days = (dt.date() - timezone.now().date()).days
+    if delta_days < 0:
+        return f"{j_str} (منقضی‌شده)"
+    if delta_days == 0:
+        return f"{j_str} (امروز)"
+    return f"{j_str} ({delta_days} روز مانده)"
+
+
+def _traffic_bar(used: float, total) -> str:
+    if total in (None, "Unlimited", 0):
+        return f"♾️ نامحدود · مصرف: <b>{used:.1f} GB</b>"
+    try:
+        total_f = float(total)
+    except (TypeError, ValueError):
+        return f"{used:.1f} GB"
+    if total_f <= 0:
+        return f"{used:.1f} GB"
+    rem = max(0.0, total_f - used)
+    pct_used = max(0, min(100, round((used / total_f) * 100)))
+    filled = max(0, min(10, round((rem / total_f) * 10)))
+    bar = "▓" * filled + "░" * (10 - filled)
+    return f"<code>{bar}</code> <b>{100 - pct_used}%</b> مانده\n   مصرف: <b>{used:.1f}</b> از <b>{total_f:g} GB</b> · باقیمانده: <b>{rem:.1f} GB</b>"
+
+
 def _reseller_main_keyboard(bot: TelegramBot | None = None) -> dict:
     from . import services
 
     cfg = services.normalize_bot_ui_config(bot.ui_config if bot is not None else None)
-    std_btns = [
-        {"text": item["label"], "callback_data": STANDARD_MENU_CALLBACKS[item["key"]]}
+    is_admin_bot = bool(bot is not None and getattr(bot.reseller, "is_direct_admin", False))
+
+    if is_admin_bot:
+        rows: list[list[dict]] = [
+            [{"text": "⚡ ساخت اشتراک سریع (فروش مستقیم)", "callback_data": "nx:buy:1"}],
+            [
+                {"text": "👥 مشتریان مستقیم من", "callback_data": "nx:customers:1"},
+                {"text": "🌐 کل مشتریان سامانه", "callback_data": "nx:allcust:1"},
+            ],
+            [
+                {"text": "🏢 نمایندگان", "callback_data": "nx:resellers:1"},
+                {"text": "💰 موجودی مرکزی", "callback_data": "nx:wallet"},
+            ],
+            [
+                {"text": "🏷️ طرح‌ها و قیمت‌ها", "callback_data": "nx:plans:1"},
+                {"text": "📦 تاریخچهٔ سفارش‌ها", "callback_data": "nx:orders:1"},
+            ],
+            [
+                {"text": "🔍 جست‌وجوی مشتری", "callback_data": "nx:search"},
+                {"text": "👤 وضعیت حساب", "callback_data": "nx:account"},
+            ],
+        ]
+        rows.extend(_custom_keyboard_rows(cfg))
+        return {"inline_keyboard": rows}
+
+    # Reseller menu: promote primary `buy` CTA full-width at top when enabled, pair remaining buttons cleanly
+    enabled_items = [
+        item
         for item in cfg["menu_buttons"]
         if item.get("enabled", True) and item.get("key") in STANDARD_MENU_CALLBACKS
     ]
-    rows = _pair_buttons(std_btns)
+    rows = []
+    buy_item = next((i for i in enabled_items if i["key"] == "buy"), None)
+    other_btns = [
+        {"text": item["label"], "callback_data": STANDARD_MENU_CALLBACKS[item["key"]]}
+        for item in enabled_items
+        if item["key"] != "buy"
+    ]
+    if buy_item:
+        rows.append([{"text": buy_item["label"], "callback_data": STANDARD_MENU_CALLBACKS["buy"]}])
+    rows.extend(_pair_buttons(other_btns))
     rows.extend(_custom_keyboard_rows(cfg))
     return {"inline_keyboard": rows}
+
+
+def _build_operator_dashboard_card(services, bot: TelegramBot) -> str:
+    reseller = bot.reseller
+    is_direct_admin = bool(getattr(reseller, "is_direct_admin", False))
+    brand = _h(sub_proxy.effective_brand_for_reseller(reseller))
+
+    if is_direct_admin:
+        direct_count = (
+            Customer.objects.using("control")
+            .filter(reseller_id=reseller.id)
+            .exclude(status=Customer.Status.ARCHIVED)
+            .count()
+        )
+        all_count = Customer.objects.using("control").exclude(status=Customer.Status.ARCHIVED).count()
+        resellers_count = Reseller.objects.using("control").filter(is_direct_admin=False).count()
+        bal_line = "نامشخص"
+        if cx.is_configured():
+            bal = cx.get_balance()
+            if isinstance(bal, dict):
+                raw_bal = bal.get("wallet_balance") if "wallet_balance" in bal else bal.get("balance")
+                if isinstance(raw_bal, (int, float)):
+                    bal_line = f"<b>{int(raw_bal):,} تومان</b>"
+        return (
+            f"👑 <b>پنل مدیریت جامع نکسورا</b> · <i>{brand}</i>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<blockquote>"
+            f"💰 موجودی سرور مرکزی: {bal_line}\n"
+            f"👥 مشتریان مستقیم شما: <b>{direct_count}</b> نفر\n"
+            f"🌐 کل مشتریان سامانه: <b>{all_count}</b> نفر\n"
+            f"🏢 نمایندگان ثبت‌شده: <b>{resellers_count}</b> نمایندگی"
+            "</blockquote>\n"
+            "از دکمه‌های زیر برای مدیریت مستقیم مشتریان، نمایندگان و صدور اشتراک استفاده کنید:"
+        )
+
+    with tenant_context(reseller.id):
+        active_custs = (
+            Customer.objects.filter(reseller_id=reseller.id).exclude(status=Customer.Status.ARCHIVED).count()
+        )
+    w = services.get_reseller_wallet_summary(reseller.id, using="control")
+    warn_line = ""
+    if w["available"] < int(reseller.low_balance_threshold_toman or 0):
+        warn_line = "\n⚠️ <b>موجودی کیف پول کمتر از حد هشدار است.</b>"
+    return (
+        f"✨ <b>پنل عملیاتی نماینده «{_h(reseller.name)}»</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "<blockquote>"
+        f"💰 موجودی قابل استفاده: <b>{w['available']:,} تومان</b>\n"
+        f"🔒 مبلغ رزروشده: <b>{w['held']:,} تومان</b>\n"
+        f"👥 مشتریان فعال: <b>{active_custs}</b> از <b>{reseller.max_customers}</b>"
+        f"{warn_line}"
+        "</blockquote>\n"
+        "بخش موردنظر خود را انتخاب کنید:"
+    )
+
+
+def _load_managed_customer(reseller: Reseller, cid: str, *, is_direct_admin: bool) -> Customer | None:
+    if is_direct_admin:
+        return (
+            Customer.objects.using("control")
+            .select_related("reseller")
+            .filter(pk=cid)
+            .exclude(status=Customer.Status.ARCHIVED)
+            .first()
+        )
+    with tenant_context(reseller.id):
+        return (
+            Customer.objects.select_related("reseller")
+            .filter(pk=cid, reseller_id=reseller.id)
+            .exclude(status=Customer.Status.ARCHIVED)
+            .first()
+        )
+
+
+def _effective_guard_policy_for_bot(customer: Customer) -> dict:
+    reseller_raw = getattr(customer.reseller, "subscription_filter", None)
+    global_filter = (
+        sub_filter.normalize_subscription_filter(reseller_raw, allow_lock=True)
+        if getattr(customer.reseller, "is_direct_admin", False)
+        else sub_proxy._lookup_global_subscription_filter()
+    )
+    effective, _ = sub_filter.resolve_effective_filter(reseller_raw, global_filter)
+    return effective
+
+
+def _format_customer_summary(
+    cust: Customer,
+    details: dict | None,
+    *,
+    is_direct_admin: bool = False,
+) -> tuple[str, dict]:
+    owner_tag = ""
+    if is_direct_admin and getattr(cust, "reseller", None) and not cust.reseller.is_direct_admin:
+        owner_tag = f"\n🏢 نمایندگی: <b>{_h(cust.reseller.name)}</b>"
+    lines = [
+        f"🏠 <b>منو</b> › <b>👥 مشتریان</b> › <b>{_h(cust.name)}</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"👤 نام مشتری: <b>{_h(cust.name)}</b>{owner_tag}",
+    ]
+    if cust.connectix_username:
+        lines.append(f"🆔 یوزرنیم سرویس: <code>{_h(cust.connectix_username)}</code>")
+    if cust.phone:
+        lines.append(f"📞 تماس: <code>{_h(cust.phone)}</code>")
+    if cust.telegram_id:
+        lines.append(f"✈️ آیدی تلگرام: <code>{_h(cust.telegram_id)}</code>")
+
+    public_link = ""
+    buttons: list[list[dict]] = []
+    if details:
+        active = bool(details.get("is_active")) and not bool(details.get("is_expired"))
+        status_txt = "🟢 فعال" if active else ("🔴 منقضی" if details.get("is_expired") else "⏸️ غیرفعال")
+        lines.append(f"📡 وضعیت سرویس: <b>{status_txt}</b>")
+        plan = details.get("active_plan")
+        if plan:
+            used = round(float(plan.get("used_traffic") or 0), 2)
+            total = plan.get("traffic_amount")
+            lines.append(f"🏷️ طرح فعلی: <b>{_h(plan.get('title'))}</b>")
+            lines.append(f"📊 حجم: {_traffic_bar(used, total)}")
+        else:
+            lines.append("🏷️ طرح فعلی: <i>بدون طرح فعال</i>")
+        if details.get("expire_date"):
+            lines.append(f"📅 انقضا: <b>{_format_jalali_expiry(details['expire_date'])}</b>")
+
+        raw_link = str(details.get("subscription_link") or "").strip()
+        if raw_link:
+            public_link = sub_proxy.resolve_public_subscription_link(cust, raw_link)
+    elif cust.connectix_client_id:
+        lines.append("⚠️ دریافت اطلاعات زندهٔ سرویس موقتاً ممکن نشد.")
+        if cust.upstream_subscription_url:
+            public_link = sub_proxy.resolve_public_subscription_link(cust, cust.upstream_subscription_url)
+    else:
+        lines.append("📡 وضعیت سرویس: <i>هنوز به اشتراک متصل نشده است.</i>")
+
+    # Compact SubGuard status badge on customer card
+    base_pol = _effective_guard_policy_for_bot(cust)
+    eff_pol, _ = sub_guard.resolve_effective_guard_policy(cust, base_pol)
+    dev_count = CustomerSubDevice.objects.using("control").filter(customer_id=cust.id).count()
+    max_dev = sub_guard.resolve_customer_max_devices(cust, eff_pol)
+    if cust.sub_guard_locked:
+        guard_txt = f"🔒 قفل‌شده به‌دلیل تخلف ({dev_count} از {max_dev} دستگاه)"
+    elif eff_pol.get("guard_enabled"):
+        guard_txt = f"🛡️ فعال ({dev_count} از {max_dev} دستگاه)"
+    else:
+        guard_txt = f"⚪ آزاد ({dev_count} دستگاه ثبت‌شده)"
+    lines.append(f"🛡️ محافظت IP/دستگاه: <b>{guard_txt}</b>")
+
+    if public_link:
+        buttons.append(
+            [
+                {"text": "🔗 لینک ساب (کپی)", "callback_data": f"nx:link:{cust.id}"},
+                {"text": "📱 کد QR اتصال", "callback_data": f"nx:qr:{cust.id}"},
+            ]
+        )
+        share_row: list[dict] = []
+        if public_link.startswith("https://"):
+            share_row.append({"text": "🌐 صفحهٔ اشتراک", "url": public_link})
+        share_row.append({"text": "📤 کارت آمادهٔ مشتری", "callback_data": f"nx:share:{cust.id}"})
+        buttons.append(share_row)
+
+    if cust.connectix_client_id:
+        is_active_flag = bool(details.get("is_active")) if isinstance(details, dict) else True
+        buttons.append(
+            [
+                {"text": "⚡ تمدید / افزودن طرح", "callback_data": f"nx:renew:{cust.id}"},
+                {
+                    "text": "⏸️ غیرفعال‌سازی" if is_active_flag else "▶️ فعال‌سازی",
+                    "callback_data": f"nx:toggle:{cust.id}:{'0' if is_active_flag else '1'}",
+                },
+            ]
+        )
+        buttons.append(
+            [
+                {"text": "🔄 تعویض لینک ساب", "callback_data": f"nx:rot:{cust.id}"},
+                {"text": "♻️ ساخت ساب جایگزین", "callback_data": f"nx:rep:{cust.id}"},
+            ]
+        )
+        buttons.append([{"text": "🛡️ مدیریت IP و دستگاه‌ها", "callback_data": f"nx:guard:{cust.id}"}])
+    else:
+        buttons.append([{"text": "⚡ صدور اشتراک برای این مشتری", "callback_data": f"nx:rep:{cust.id}"}])
+
+    buttons.append(
+        [
+            {"text": "👥 بازگشت به مشتریان", "callback_data": "nx:customers:1"},
+            {"text": "🏠 منوی اصلی", "callback_data": "nx:menu"},
+        ]
+    )
+    return "\n".join(lines), {"inline_keyboard": buttons}
+
+
+def _build_forward_ready_card(cust: Customer, details: dict | None, public_link: str) -> tuple[str, dict]:
+    """Zero-cost, zero-price white-label card ready to forward straight to the end customer."""
+    brand = _h(sub_proxy.effective_brand_for_reseller(cust.reseller))
+    plan = (details or {}).get("active_plan") if isinstance(details, dict) else None
+    lines = [
+        f"🚀 <b>اشتراک اختصاصی {brand}</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"👤 مشترک: <b>{_h(cust.name)}</b>",
+    ]
+    if plan:
+        used = round(float(plan.get("used_traffic") or 0), 2)
+        total = plan.get("traffic_amount")
+        lines.append(f"📊 حجم: {_traffic_bar(used, total)}")
+    if isinstance(details, dict) and details.get("expire_date"):
+        lines.append(f"📅 اعتبار تا: <b>{_format_jalali_expiry(details['expire_date'])}</b>")
+    lines.extend(
+        [
+            "",
+            "🔗 <b>لینک اشتراک (برای کپی روی آن بزنید):</b>",
+            f"<code>{_h(public_link)}</code>",
+            "",
+            "💡 <i>این لینک را داخل اپلیکیشن‌های v2rayNG، Happ، Streisand یا V2Box وارد کنید.</i>",
+        ]
+    )
+    rows: list[list[dict]] = []
+    if public_link.startswith("https://"):
+        rows.append([{"text": "🌐 باز کردن صفحهٔ وضعیت و نصب سریع", "url": public_link}])
+    return "\n".join(lines), {"inline_keyboard": rows}
 
 
 def _cancel_keyboard() -> dict:
@@ -172,62 +507,6 @@ def _format_traffic(amount) -> str:
     return f"{amount} گیگابایت"
 
 
-def _format_customer_summary(cust: Customer, details: dict | None) -> tuple[str, dict]:
-    lines = [f"👤 مشتری: {cust.name}"]
-    if cust.connectix_username:
-        lines.append(f"نام کاربری سرویس: {cust.connectix_username}")
-    if cust.telegram_id:
-        lines.append(f"شناسهٔ تلگرام: {cust.telegram_id}")
-
-    buttons: list[list[dict]] = []
-    if details:
-        active = bool(details.get("is_active")) and not bool(details.get("is_expired"))
-        status_txt = "فعال ✅" if active else ("منقضی ⛔" if details.get("is_expired") else "غیرفعال ⏸️")
-        lines.append(f"وضعیت سرویس: {status_txt}")
-        plan = details.get("active_plan")
-        if plan:
-            used = round(float(plan.get("used_traffic") or 0), 2)
-            total = plan.get("traffic_amount")
-            remaining = (
-                "نامحدود"
-                if total in (None, "Unlimited")
-                else f"{max(0.0, round(float(total) - used, 2))} گیگابایت"
-            )
-            lines.append(f"طرح فعلی: {plan.get('title')}")
-            lines.append(f"مصرف: {used} گیگابایت از {_format_traffic(total)}")
-            lines.append(f"حجم باقیمانده: {remaining}")
-        else:
-            lines.append("طرح فعلی: بدون طرح فعال")
-        if details.get("expire_date"):
-            lines.append(f"انقضا: {str(details['expire_date'])[:10]}")
-        lines.append("وضعیت اتصال لحظه‌ای: در سرویس مرکزی ارائه نشده")
-
-        if details.get("subscription_link"):
-            buttons.append(
-                [
-                    {"text": "🔗 دریافت لینک اشتراک", "callback_data": f"nx:link:{cust.id}"},
-                    {"text": "📱 کد QR اتصال", "callback_data": f"nx:qr:{cust.id}"},
-                ]
-            )
-        buttons.append(
-            [
-                {"text": "🔄 تمدید / افزودن طرح", "callback_data": f"nx:renew:{cust.id}"},
-                {
-                    "text": "⏸️ غیرفعال‌سازی" if details.get("is_active") else "▶️ فعال‌سازی",
-                    "callback_data": f"nx:toggle:{cust.id}:{'0' if details.get('is_active') else '1'}",
-                },
-            ]
-        )
-    elif cust.connectix_client_id:
-        lines.append("دریافت اطلاعات زندهٔ سرویس موقتاً ممکن نشد.")
-        buttons.append([{"text": "🔄 تمدید / افزودن طرح", "callback_data": f"nx:renew:{cust.id}"}])
-    else:
-        lines.append("وضعیت سرویس: هنوز به اشتراک متصل نشده است.")
-    buttons.append([{"text": "👥 بازگشت به مشتریان", "callback_data": "nx:customers:1"}])
-    buttons.append([{"text": "🏠 منوی اصلی", "callback_data": "nx:menu"}])
-    return "\n".join(lines), {"inline_keyboard": buttons}
-
-
 def _send_qr_for_link(
     raw_token: str,
     bot: TelegramBot,
@@ -241,25 +520,36 @@ def _send_qr_for_link(
     if not sub_link:
         _send_and_track(raw_token, bot, chat_id, "لینک اشتراک برای این مشتری یافت نشد.", markup=markup)
         return True, ""
-    safe_label = str(label or "اشتراک")[:80]
+    safe_label = _h(str(label or "اشتراک")[:80])
+    safe_link = _h(sub_link)
     png_bytes = tg.build_qr_png(sub_link)
     full_caption = (
-        f"کد QR اشتراک {safe_label}\n\nلینک اتصال:\n{sub_link}"
+        f"📱 <b>کد QR اشتراک {safe_label}</b>\n\n🔗 لینک اتصال (تک‌لمسی کپی):\n<code>{safe_link}</code>"
         if include_link
-        else f"کد QR اشتراک {safe_label}"
+        else f"📱 <b>کد QR اشتراک {safe_label}</b>"
     )
     # Telegram photo captions cap at 1024 chars: never chop sub_link mid-URL!
     split_link = include_link and len(full_caption) > 1000
-    photo_caption = f"کد QR اشتراک {safe_label}" if split_link else full_caption
+    photo_caption = f"📱 <b>کد QR اشتراک {safe_label}</b>" if split_link else full_caption
     photo_markup = None if split_link else markup
 
-    ok, _, err = tg.send_photo(
-        raw_token,
-        chat_id,
-        png_bytes,
-        caption=photo_caption,
-        reply_markup=photo_markup,
-    )
+    try:
+        ok, _, err = tg.send_photo(
+            raw_token,
+            chat_id,
+            png_bytes,
+            caption=photo_caption,
+            reply_markup=photo_markup,
+            parse_mode="HTML",
+        )
+    except TypeError:
+        ok, _, err = tg.send_photo(
+            raw_token,
+            chat_id,
+            png_bytes,
+            caption=photo_caption,
+            reply_markup=photo_markup,
+        )
     if ok:
         if bot.last_error:
             TelegramBot.objects.using("control").filter(pk=bot.id).update(last_error="")
@@ -269,7 +559,7 @@ def _send_qr_for_link(
                 raw_token,
                 bot,
                 chat_id,
-                f"🔗 لینک اتصال «{safe_label}»:\n{sub_link}",
+                f"🔗 <b>لینک اتصال «{safe_label}»:</b>\n<code>{safe_link}</code>",
                 markup=markup,
             )
         return True, ""
@@ -341,15 +631,29 @@ def _is_user_level_telegram_error(err: str) -> bool:
     )
 
 
-def _send_and_track(raw_token: str, bot: TelegramBot, chat_id: int, text: str, markup: dict | None = None):
+def _send_and_track(
+    raw_token: str,
+    bot: TelegramBot,
+    chat_id: int,
+    text: str,
+    markup: dict | None = None,
+    *,
+    parse_mode: str = "HTML",
+):
     try:
         if markup is not None:
-            ok, _, err = tg.send_message(raw_token, chat_id, text, reply_markup=markup)
+            ok, _, err = tg.send_message(raw_token, chat_id, text, reply_markup=markup, parse_mode=parse_mode)
         else:
-            ok, _, err = tg.send_message(raw_token, chat_id, text)
+            ok, _, err = tg.send_message(raw_token, chat_id, text, parse_mode=parse_mode)
     except TypeError:
-        # Backward compatibility with lightweight 3-arg test stubs
-        ok, _, err = tg.send_message(raw_token, chat_id, text)
+        # Backward compatibility with lightweight test stubs that don't accept parse_mode
+        try:
+            if markup is not None:
+                ok, _, err = tg.send_message(raw_token, chat_id, text, reply_markup=markup)
+            else:
+                ok, _, err = tg.send_message(raw_token, chat_id, text)
+        except TypeError:
+            ok, _, err = tg.send_message(raw_token, chat_id, text)
     if ok:
         if bot.last_error:
             TelegramBot.objects.using("control").filter(pk=bot.id).update(last_error="")
@@ -358,6 +662,41 @@ def _send_and_track(raw_token: str, bot: TelegramBot, chat_id: int, text: str, m
         clean_err = err[:255]
         TelegramBot.objects.using("control").filter(pk=bot.id).update(last_error=clean_err)
         bot.last_error = clean_err
+
+
+def _render_screen(
+    raw_token: str,
+    bot: TelegramBot,
+    chat_id: int,
+    text: str,
+    markup: dict | None = None,
+    *,
+    message_id: int | None = None,
+):
+    """Smooth single-screen UI: edit the current inline message in place when possible, else send new."""
+    can_edit = bool(
+        message_id
+        and len(text) <= 4000
+        and (
+            not isinstance(tg.send_message, NonCallableMock)
+            or isinstance(tg.edit_message_text, NonCallableMock)
+        )
+    )
+    if can_edit and message_id is not None:
+        ok, _, err = tg.edit_message_text(
+            raw_token,
+            chat_id,
+            message_id,
+            text,
+            reply_markup=markup,
+            parse_mode="HTML",
+        )
+        if ok or "message is not modified" in str(err or "").lower():
+            if ok and bot.last_error:
+                TelegramBot.objects.using("control").filter(pk=bot.id).update(last_error="")
+                bot.last_error = ""
+            return
+    _send_and_track(raw_token, bot, chat_id, text, markup=markup)
 
 
 def _operator_plans_catalog(services, reseller: Reseller) -> list[dict]:
@@ -400,27 +739,26 @@ def _operator_plans_catalog(services, reseller: Reseller) -> list[dict]:
 
 
 def _format_customer_status_reply(cust: Customer, details: dict) -> str:
+    brand = _h(sub_proxy.effective_brand_for_reseller(cust.reseller))
     active = bool(details.get("is_active")) and not bool(details.get("is_expired"))
-    status_fa = "فعال ✅" if active else ("منقضی ⛔" if details.get("is_expired") else "غیرفعال ⏸️")
+    status_fa = "🟢 فعال" if active else ("🔴 منقضی" if details.get("is_expired") else "⏸️ غیرفعال")
+    uname = _h(details.get("username") or cust.connectix_username or cust.name)
     lines = [
-        f"اشتراک شما: {details.get('username') or cust.connectix_username or cust.name}",
-        f"وضعیت: {status_fa}",
+        f"✨ <b>وضعیت اشتراک {brand}</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"🔐 اشتراک شما: <code>{uname}</code>",
+        f"📡 وضعیت: <b>{status_fa}</b>",
     ]
     plan = details.get("active_plan")
     if plan:
         used = round(float(plan.get("used_traffic") or 0), 2)
         total = plan.get("traffic_amount")
-        remaining = (
-            "نامحدود"
-            if total in (None, "Unlimited")
-            else f"{max(0.0, round(float(total) - used, 2))} گیگابایت"
-        )
-        lines.append(f"طرح فعلی: {plan.get('title')} (مصرف: {used:.1f} گیگابایت)")
-        lines.append(f"حجم کل: {_format_traffic(total)} | باقیمانده: {remaining}")
+        lines.append(f"🏷️ طرح فعلی: <b>{_h(plan.get('title'))}</b>")
+        lines.append(f"📊 حجم: {_traffic_bar(used, total)}")
     else:
-        lines.append("طرح فعالی ثبت نشده است.")
+        lines.append("🏷️ طرح فعلی: <i>طرح فعالی ثبت نشده است.</i>")
     if details.get("expire_date"):
-        lines.append(f"تاریخ انقضا: {str(details['expire_date'])[:10]}")
+        lines.append(f"📅 تاریخ انقضا: <b>{_format_jalali_expiry(details['expire_date'])}</b>")
     return "\n".join(lines)
 
 
@@ -443,6 +781,7 @@ def _deliver_order_credentials(
     upstream_data: dict | None,
     is_direct_admin: bool,
     is_renewal: bool,
+    is_replacement: bool = False,
 ) -> None:
     show_qr = bool(cfg.get("show_qr_on_delivery", True))
     show_link = bool(cfg.get("show_link_on_delivery", True))
@@ -459,25 +798,41 @@ def _deliver_order_credentials(
 
     if is_direct_admin or order.amount_toman == 0:
         cost_line = (
-            f"هزینهٔ مستقیم سرور مرکزی: {order.wholesale_price_toman:,} تومان | "
-            f"سود: {order.profit_toman:,} تومان"
+            f"💳 هزینهٔ مستقیم سرور مرکزی: <b>{order.wholesale_price_toman:,} تومان</b>\n"
+            f"📈 <b>سود: {order.profit_toman:,} تومان</b>"
         )
     else:
-        cost_line = f"کسر از کیف پول: {order.amount_toman:,} تومان | سود: {order.profit_toman:,} تومان"
+        cost_line = (
+            f"💳 کسر از کیف پول: <b>{order.amount_toman:,} تومان</b>\n"
+            f"📈 <b>سود: {order.profit_toman:,} تومان</b>"
+        )
 
-    if is_renewal:
-        summary = f"✅ تمدید/افزودن طرح «{order.plan_title}» انجام شد.\n{cost_line}"
+    safe_plan = _h(order.plan_title)
+    safe_cust = _h(cust_name)
+    if is_replacement:
+        headline = f"♻️ <b>ساب جایگزین برای «{safe_cust}» صادر شد</b>"
+    elif is_renewal:
+        headline = f"⚡ <b>تمدید اشتراک «{safe_cust}» انجام شد</b>"
     else:
-        summary = f"✅ اشتراک «{order.plan_title}» برای «{cust_name}» ساخته شد.\n{cost_line}"
+        headline = f"✅ <b>اشتراک جدید برای «{safe_cust}» ساخته شد</b>"
+
+    summary = (
+        f"{headline}\n━━━━━━━━━━━━━━━━━━━━\n<blockquote>🏷️ طرح: <b>{safe_plan}</b>\n{cost_line}</blockquote>"
+    )
 
     # Avoid leaking raw upstream text_to_copy when a white-label public link exists
     creds = (upstream_data or {}).get("text_to_copy") or ""
     if creds and show_link and not sub_link:
-        summary += f"\n\n{creds}"
+        summary += f"\n\n<code>{_h(creds)}</code>"
 
     nav_rows: list[list[dict]] = []
     if order.customer_id:
-        nav_rows.append([{"text": "👤 نمایش مشتری", "callback_data": f"nx:cust:{order.customer_id}"}])
+        row_a: list[dict] = [{"text": "👤 مدیریت مشتری", "callback_data": f"nx:cust:{order.customer_id}"}]
+        if sub_link:
+            row_a.append({"text": "📤 کارت آمادهٔ مشتری", "callback_data": f"nx:share:{order.customer_id}"})
+        nav_rows.append(row_a)
+    if sub_link and sub_link.startswith("https://"):
+        nav_rows.append([{"text": "🌐 باز کردن صفحهٔ اشتراک", "url": sub_link}])
     nav_rows.append([{"text": "🏠 منوی اصلی", "callback_data": "nx:menu"}])
     nav_markup = {"inline_keyboard": nav_rows}
 
@@ -498,7 +853,7 @@ def _deliver_order_credentials(
                 raw_token,
                 bot,
                 chat_id,
-                f"🔗 لینک اشتراک «{cust_name}»:\n{sub_link}",
+                f"🔗 <b>لینک اشتراک «{safe_cust}» (تک‌لمسی کپی):</b>\n<code>{_h(sub_link)}</code>",
                 markup=nav_markup,
             )
     else:
@@ -716,6 +1071,7 @@ def handle_webhook_update(bot_id, secret_header, payload):
             from_id=from_id,
             command=command,
             callback_data=callback_data,
+            cb_message_id=cb_message_id,
         )
         return 200, {"ok": True}
     except Exception:
@@ -741,27 +1097,52 @@ def _handle_customer_interaction(
     from_id: int,
     command: str,
     callback_data: str,
+    cb_message_id: int | None = None,
 ):
     cfg = services.normalize_bot_ui_config(bot.ui_config)
-    cust_rows = [
-        [{"text": "🏷️ مشاهدهٔ طرح‌ها", "callback_data": "pub:plans:1"}],
-        [{"text": "📊 وضعیت اشتراک من", "callback_data": "pub:status"}],
-        [{"text": "🆘 پشتیبانی", "callback_data": "pub:support"}],
+    brand = _h(sub_proxy.effective_brand_for_reseller(bot.reseller))
+    cust_rows: list[list[dict]] = [
+        [
+            {"text": "📊 اشتراک من", "callback_data": "pub:status"},
+            {"text": "🏷️ تعرفه‌ها", "callback_data": "pub:plans:1"},
+        ],
+        [
+            {"text": "📘 راهنمای اتصال", "callback_data": "pub:guide"},
+            {"text": "💬 پشتیبانی", "callback_data": "pub:support"},
+        ],
     ]
     cust_rows.extend(_custom_keyboard_rows(cfg))
     markup = {"inline_keyboard": cust_rows}
 
     def _active_customer_subs(target_id: str | None = None) -> list[Customer]:
         with tenant_context(bot.reseller_id):
-            qs = Customer.objects.filter(
-                reseller_id=bot.reseller_id,
-                telegram_id=str(from_id),
-                connectix_client_id__isnull=False,
-                status=Customer.Status.ACTIVE,
-            ).order_by("-created_at")
+            qs = (
+                Customer.objects.select_related("reseller")
+                .filter(
+                    reseller_id=bot.reseller_id,
+                    telegram_id=str(from_id),
+                    connectix_client_id__isnull=False,
+                    status=Customer.Status.ACTIVE,
+                )
+                .order_by("-created_at")
+            )
             if target_id:
                 qs = qs.filter(pk=target_id)
             return list(qs[:10])
+
+    if callback_data == "pub:guide":
+        guide_txt = (
+            f"📘 <b>راهنمای اتصال سریع {brand}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<blockquote>"
+            "🤖 <b>اندروید:</b> اپلیکیشن <b>v2rayNG</b> یا <b>Happ</b> را نصب کنید، لینک اشتراک را کپی کرده و از منوی <code>+</code> گزینهٔ Import from Clipboard را بزنید.\n\n"
+            "🍎 <b>آیفون (iOS):</b> از اپلیکیشن‌های <b>Happ</b>، <b>Streisand</b> یا <b>V2Box</b> استفاده کنید و لینک ساب را اضافه نمایید.\n\n"
+            "💻 <b>ویندوز و مک:</b> اپلیکیشن <b>Hiddify</b> یا <b>v2rayN</b> را نصب و لینک اشتراک را وارد کنید."
+            "</blockquote>\n"
+            "💡 برای دریافت لینک و کد QR خود، روی «📊 اشتراک من» بزنید."
+        )
+        _render_screen(raw_token, bot, chat_id, guide_txt, markup=markup, message_id=cb_message_id)
+        return
 
     if callback_data == "nx:myqr" or callback_data.startswith("pub:myqr:"):
         target_cid = (
@@ -816,10 +1197,17 @@ def _handle_customer_interaction(
         reply = _format_customer_status_reply(cust, details)
         rows: list[list[dict]] = []
         if details.get("subscription_link"):
-            rows.append([{"text": "📱 دریافت کد QR و لینک اتصال", "callback_data": f"pub:myqr:{cust.id}"}])
+            public_link = sub_proxy.resolve_public_subscription_link(cust, details["subscription_link"])
+            reply += f"\n\n🔗 <b>لینک اتصال (تک‌لمسی کپی):</b>\n<code>{_h(public_link)}</code>"
+            act_row: list[dict] = [{"text": "📱 دریافت کد QR", "callback_data": f"pub:myqr:{cust.id}"}]
+            if public_link.startswith("https://"):
+                act_row.append({"text": "🌐 صفحهٔ اشتراک", "url": public_link})
+            rows.append(act_row)
         rows.append([{"text": "📊 بازگشت به اشتراک‌ها", "callback_data": "pub:status"}])
         rows.extend(cust_rows)
-        _send_and_track(raw_token, bot, chat_id, reply, markup={"inline_keyboard": rows})
+        _render_screen(
+            raw_token, bot, chat_id, reply, markup={"inline_keyboard": rows}, message_id=cb_message_id
+        )
         return
 
     if callback_data.startswith("nx:custom:"):
@@ -845,9 +1233,18 @@ def _handle_customer_interaction(
         command = "/support"
 
     if command in {"/start", "/help"}:
-        reply = bot.welcome_message or "به ربات فروش خوش آمدید!"
-        reply += "\n\nدستورها:\n/plans — مشاهدهٔ طرح‌ها\n/status — وضعیت اشتراک\n/support — پشتیبانی"
-        _send_and_track(raw_token, bot, chat_id, reply, markup=markup)
+        welcome = (
+            _h(bot.welcome_message)
+            if bot.welcome_message
+            else f"به ربات فروش اختصاصی <b>{brand}</b> خوش آمدید!"
+        )
+        reply = (
+            f"✨ <b>{brand}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"<blockquote>{welcome}</blockquote>\n"
+            "از منوی زیر بخش موردنظر خود را انتخاب کنید:"
+        )
+        _render_screen(raw_token, bot, chat_id, reply, markup=markup, message_id=cb_message_id)
         return
 
     if command == "/plans":
@@ -857,18 +1254,28 @@ def _handle_customer_interaction(
             plans = services.get_reseller_plans_catalog(bot.reseller_id, using="control")
         if not plans:
             reply = "در حال حاضر طرح فعالی برای فروش تعریف نشده است."
-            _send_and_track(raw_token, bot, chat_id, reply, markup=markup)
+            _render_screen(raw_token, bot, chat_id, reply, markup=markup, message_id=cb_message_id)
             return
         per_page = 10
         total_pages = max(1, math.ceil(len(plans) / per_page))
         plans_page = min(plans_page, total_pages)
         page_items = plans[(plans_page - 1) * per_page : plans_page * per_page]
-        lines = [f"طرح‌های فعال اشتراک (صفحهٔ {plans_page} از {total_pages}):"]
+        lines = [
+            f"🏷️ <b>تعرفه‌های فعال {brand}</b> (صفحهٔ {plans_page} از {total_pages})",
+            "━━━━━━━━━━━━━━━━━━━━",
+        ]
         for p in page_items:
             traffic = _format_traffic(p["traffic_amount"])
-            lines.append(f"• {p['title']} — {p['retail_price_toman']:,} تومان ({traffic})")
-        lines.append("\nبرای خرید، به پشتیبانی پیام دهید (/support).")
+            lines.append(
+                f"🔹 <b>{_h(p['title'])}</b>\n   📦 {traffic} · 💳 <b>{p['retail_price_toman']:,} تومان</b>"
+            )
+        lines.append("\n💬 برای خرید اشتراک با پشتیبانی در ارتباط باشید.")
         rows = list(cust_rows)
+        if bot.support_username:
+            rows = [
+                [{"text": "💬 سفارش مستقیم از پشتیبانی", "url": f"https://t.me/{bot.support_username}"}],
+                *rows,
+            ]
         nav: list[dict] = []
         if plans_page > 1:
             nav.append({"text": "◀️ صفحه قبل", "callback_data": f"pub:plans:{plans_page - 1}"})
@@ -876,7 +1283,14 @@ def _handle_customer_interaction(
             nav.append({"text": "صفحه بعد ▶️", "callback_data": f"pub:plans:{plans_page + 1}"})
         if nav:
             rows = [nav, *rows]
-        _send_and_track(raw_token, bot, chat_id, "\n".join(lines), markup={"inline_keyboard": rows})
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            "\n".join(lines),
+            markup={"inline_keyboard": rows},
+            message_id=cb_message_id,
+        )
         return
 
     if command == "/status":
@@ -924,9 +1338,16 @@ def _handle_customer_interaction(
         reply = _format_customer_status_reply(cust, details)
         rows = []
         if details.get("subscription_link"):
-            rows.append([{"text": "📱 دریافت کد QR اشتراک", "callback_data": f"pub:myqr:{cust.id}"}])
+            public_link = sub_proxy.resolve_public_subscription_link(cust, details["subscription_link"])
+            reply += f"\n\n🔗 <b>لینک اتصال (تک‌لمسی کپی):</b>\n<code>{_h(public_link)}</code>"
+            act_row = [{"text": "📱 دریافت کد QR", "callback_data": f"pub:myqr:{cust.id}"}]
+            if public_link.startswith("https://"):
+                act_row.append({"text": "🌐 صفحهٔ اشتراک", "url": public_link})
+            rows.append(act_row)
         rows.extend(cust_rows)
-        _send_and_track(raw_token, bot, chat_id, reply, markup={"inline_keyboard": rows})
+        _render_screen(
+            raw_token, bot, chat_id, reply, markup={"inline_keyboard": rows}, message_id=cb_message_id
+        )
         return
 
     if command == "/support":
@@ -991,16 +1412,28 @@ def _handle_operator_interaction(
         required_perms = ["plans.read"]
     elif action in {"orders", "order"} or command.startswith("/order"):
         required_perms = ["orders.read"]
-    elif action in {"customers", "search"}:
+    elif action in {"customers", "cf", "search"}:
         required_perms = ["customers.read"]
-    elif action in {"cust", "link", "qr"}:
+    elif action in {"cust", "link", "qr", "share", "guard"}:
         required_perms = ["subscriptions.read"]
-    elif action == "toggle":
+    elif action in {"toggle", "rot", "glock", "grst"}:
         required_perms = ["subscriptions.manage"]
     elif action in {"renew", "rnp", "rp", "rc", "renew_plan"}:
         required_perms = ["subscriptions.renew"]
-    elif action in {"buy", "buy_plan"}:
+    elif action in {"rep", "rpp", "rpc"}:
+        required_perms = ["subscriptions.create", "subscriptions.manage"]
+    elif action in {"buy", "buy_plan", "buypwd"}:
         required_perms = ["subscriptions.create", "customers.create"]
+    elif action in {"allcust", "resellers"} and not is_direct_admin:
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            "این بخش فقط برای مدیر کل سامانه در دسترس است.",
+            markup=_reseller_main_keyboard(bot),
+            message_id=cb_message_id,
+        )
+        return
 
     if not is_direct_admin and required_perms:
         try:
@@ -1047,15 +1480,13 @@ def _handle_operator_interaction(
             )
             _send_and_track(raw_token, bot, chat_id, help_text, markup=_reseller_main_keyboard(bot))
             return
-        title = (
-            "پنل عملیاتی مدیر (فروش مستقیم)" if is_direct_admin else f"پنل عملیاتی نماینده «{reseller.name}»"
-        )
-        _send_and_track(
+        _render_screen(
             raw_token,
             bot,
             chat_id,
-            f"{title} در نکسورا\nیکی از بخش‌های زیر را انتخاب کنید:",
+            _build_operator_dashboard_card(services, bot),
             markup=_reseller_main_keyboard(bot),
+            message_id=cb_message_id if callback_data else None,
         )
         return
 
@@ -1069,19 +1500,29 @@ def _handle_operator_interaction(
             )
         if is_direct_admin:
             txt = (
-                f"👤 وضعیت حساب «{reseller.name}»\n"
-                f"نقش: مدیر کل سامانه (فروش مستقیم) ✅\n"
-                f"تعداد مشتریان مستقیم فعال: {active_custs}"
+                f"🏠 <b>منو</b> › <b>👤 وضعیت حساب</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "<blockquote>"
+                f"👑 نام پنل: <b>{_h(reseller.name)}</b>\n"
+                "🛡️ نقش: <b>مدیر کل سامانه (فروش مستقیم) ✅</b>\n"
+                f"👥 مشتریان مستقیم فعال: <b>{active_custs}</b> نفر"
+                "</blockquote>"
             )
         else:
             perms = "، ".join(PERMISSION_FA.get(p, p) for p in (reseller.permissions or [])) or "بدون مجوز"
             txt = (
-                f"👤 وضعیت حساب نمایندگی «{reseller.name}»\n"
-                f"وضعیت: {'فعال ✅' if reseller.status == 'active' else reseller.status}\n"
-                f"تعداد مشتریان: {active_custs} از سقف {reseller.max_customers}\n"
-                f"مجوزهای فعال: {perms}"
+                f"🏠 <b>منو</b> › <b>👤 وضعیت حساب نمایندگی</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "<blockquote>"
+                f"🏢 نمایندگی: <b>{_h(reseller.name)}</b>\n"
+                f"📡 وضعیت: <b>{'فعال ✅' if reseller.status == 'active' else _h(reseller.status)}</b>\n"
+                f"👥 مشتریان: <b>{active_custs}</b> از سقف <b>{reseller.max_customers}</b>\n"
+                f"🔑 مجوزهای فعال: {_h(perms)}"
+                "</blockquote>"
             )
-        _send_and_track(raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard(bot))
+        _render_screen(
+            raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard(bot), message_id=cb_message_id
+        )
         return
 
     if command == "/wallet" or callback_data == "nx:wallet":
@@ -1091,29 +1532,41 @@ def _handle_operator_interaction(
             if isinstance(bal, dict):
                 raw_bal = bal.get("wallet_balance") if "wallet_balance" in bal else bal.get("balance")
                 blocked = bool(bal.get("is_blocked_by_unpaid_invoice"))
-                bal_txt = f"{int(raw_bal):,} تومان" if isinstance(raw_bal, (int, float)) else "نامشخص"
+                bal_txt = f"<b>{int(raw_bal):,} تومان</b>" if isinstance(raw_bal, (int, float)) else "نامشخص"
                 txt = (
-                    "💰 وضعیت موجودی سرور مرکزی (فروش مستقیم مدیر)\n"
-                    f"موجودی پنل مرکزی: {bal_txt}\n"
-                    f"وضعیت فاکتور: {'مسدود به‌دلیل فاکتور معوق ⚠️' if blocked else 'فعال ✅'}"
+                    "🏠 <b>منو</b> › <b>💰 موجودی سرور مرکزی</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "<blockquote>"
+                    f"💳 موجودی پنل مرکزی: {bal_txt}\n"
+                    f"📄 وضعیت فاکتور: <b>{'مسدود به‌دلیل فاکتور معوق ⚠️' if blocked else 'فعال ✅'}</b>"
+                    "</blockquote>"
                 )
             else:
                 txt = "💰 دریافت موجودی سرور مرکزی در حال حاضر ممکن نشد."
-            _send_and_track(raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard(bot))
+            _render_screen(
+                raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard(bot), message_id=cb_message_id
+            )
             return
 
         w = services.get_reseller_wallet_summary(reseller.id, using="control")
-        txt = (
-            f"💰 وضعیت کیف پول «{reseller.name}»\n"
-            f"موجودی قابل استفاده: {w['available']:,} تومان\n"
-            f"موجودی رزروشده: {w['held']:,} تومان"
-        )
+        warn = ""
         if w["available"] < int(reseller.low_balance_threshold_toman or 0):
-            txt += (
-                f"\n\n⚠️ هشدار کمبود موجودی: موجودی کمتر از حد آستانه "
-                f"({int(reseller.low_balance_threshold_toman):,} تومان) است."
+            warn = (
+                f"\n⚠️ <b>هشدار کمبود موجودی:</b> کمتر از آستانهٔ "
+                f"<b>{int(reseller.low_balance_threshold_toman):,} تومان</b> است."
             )
-        _send_and_track(raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard(bot))
+        txt = (
+            f"🏠 <b>منو</b> › <b>💰 کیف پول «{_h(reseller.name)}»</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<blockquote>"
+            f"💵 موجودی قابل استفاده: <b>{w['available']:,} تومان</b>\n"
+            f"🔒 موجودی رزروشده: <b>{w['held']:,} تومان</b>"
+            f"{warn}"
+            "</blockquote>"
+        )
+        _render_screen(
+            raw_token, bot, chat_id, txt, markup=_reseller_main_keyboard(bot), message_id=cb_message_id
+        )
         return
 
     if command == "/plans" or callback_data == "nx:plans" or callback_data.startswith("nx:plans:"):
@@ -1133,16 +1586,19 @@ def _handle_operator_interaction(
         total_pages = max(1, math.ceil(len(plans) / per_page))
         page = min(page, total_pages)
         slice_plans = plans[(page - 1) * per_page : page * per_page]
-        lines = [f"🏷️ طرح‌های مجاز ({len(plans)} طرح — صفحهٔ {page} از {total_pages}):"]
+        lines = [
+            f"🏠 <b>منو</b> › <b>🏷️ طرح‌های مجاز</b> ({len(plans)} طرح · صفحهٔ {page}/{total_pages})",
+            "━━━━━━━━━━━━━━━━━━━━",
+        ]
         rows = []
         for idx, p in enumerate(slice_plans, start=(page - 1) * per_page + 1):
             profit = int(p["retail_price_toman"]) - int(p["reseller_price_toman"])
-            cost_lbl = "هزینه پایه" if is_direct_admin else "همکاری"
+            cost_lbl = "پایه" if is_direct_admin else "همکاری"
             lines.append(
-                f"{idx}. {p['title']} ({_format_traffic(p['traffic_amount'])} · {p['full_period_text']})\n"
-                f"   {cost_lbl}: {p['reseller_price_toman']:,} | فروش: {p['retail_price_toman']:,} | سود: {profit:,} تومان"
+                f"{idx}. <b>{_h(p['title'])}</b> ({_format_traffic(p['traffic_amount'])} · {_h(p['full_period_text'])})\n"
+                f"   💳 {cost_lbl}: <b>{p['reseller_price_toman']:,}</b> · فروش: <b>{p['retail_price_toman']:,}</b> · سود: <b>{profit:,}</b> ت"
             )
-            rows.append([{"text": f"🛒 خرید: {p['title'][:28]}", "callback_data": f"nx:buy_plan:{p['id']}"}])
+            rows.append([{"text": f"⚡ خرید: {p['title'][:28]}", "callback_data": f"nx:buy_plan:{p['id']}"}])
         nav = []
         if page > 1:
             nav.append({"text": "◀️ قبلی", "callback_data": f"nx:plans:{page - 1}"})
@@ -1151,7 +1607,14 @@ def _handle_operator_interaction(
         if nav:
             rows.append(nav)
         rows.append([{"text": "🏠 منوی اصلی", "callback_data": "nx:menu"}])
-        _send_and_track(raw_token, bot, chat_id, "\n".join(lines), markup={"inline_keyboard": rows})
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            "\n".join(lines),
+            markup={"inline_keyboard": rows},
+            message_id=cb_message_id,
+        )
         return
 
     if command == "/support" or callback_data == "nx:support":
@@ -1193,17 +1656,20 @@ def _handle_operator_interaction(
                 raw_token, bot, chat_id, "هنوز سفارشی ثبت نشده است.", markup=_reseller_main_keyboard(bot)
             )
             return
-        lines = [f"📦 سفارش‌های شما ({total} سفارش — صفحهٔ {page} از {total_pages}):"]
+        lines = [
+            f"🏠 <b>منو</b> › <b>📦 سفارش‌ها</b> ({total} سفارش · صفحهٔ {page}/{total_pages})",
+            "━━━━━━━━━━━━━━━━━━━━",
+        ]
         for o in orders:
-            cust_name = o.customer.name if o.customer else "—"
+            cust_name = _h(o.customer.name if o.customer else "—")
             status_fa = ORDER_STATUS_FA.get(o.status, o.status)
             if is_direct_admin or o.amount_toman == 0:
-                cost_part = f"هزینه مستقیم: {o.wholesale_price_toman:,}"
+                cost_part = f"هزینه مستقیم: <b>{o.wholesale_price_toman:,}</b>"
             else:
-                cost_part = f"کسر کیف پول: {o.amount_toman:,}"
+                cost_part = f"کسر کیف پول: <b>{o.amount_toman:,}</b>"
             lines.append(
-                f"• {o.plan_title} ({cust_name})\n"
-                f"  وضعیت: {status_fa} | {cost_part} | سود: {o.profit_toman:,} تومان"
+                f"🔹 <b>{_h(o.plan_title)}</b> ({cust_name})\n"
+                f"   وضعیت: <b>{status_fa}</b> · {cost_part} · سود: <b>{o.profit_toman:,}</b> ت"
             )
         rows = []
         nav = []
@@ -1214,16 +1680,40 @@ def _handle_operator_interaction(
         if nav:
             rows.append(nav)
         rows.append([{"text": "🏠 منوی اصلی", "callback_data": "nx:menu"}])
-        _send_and_track(raw_token, bot, chat_id, "\n".join(lines), markup={"inline_keyboard": rows})
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            "\n".join(lines),
+            markup={"inline_keyboard": rows},
+            message_id=cb_message_id,
+        )
         return
 
-    if command == "/customers" or callback_data.startswith("nx:customers:"):
+    if (
+        command == "/customers"
+        or callback_data.startswith("nx:customers:")
+        or callback_data.startswith("nx:cf:")
+        or callback_data.startswith("nx:allcust:")
+    ):
         _clear_state(bot, chat_id)
-        page = _parse_page(callback_data.split(":")[-1]) if callback_data.startswith("nx:customers:") else 1
+        is_all_scope = is_direct_admin and callback_data.startswith("nx:allcust:")
+        filter_mode = "all"
+        if callback_data.startswith("nx:cf:"):
+            cf_parts = callback_data.split(":")
+            filter_mode = (
+                cf_parts[2] if len(cf_parts) > 2 and cf_parts[2] in {"all", "linked", "locked"} else "all"
+            )
+            page = _parse_page(cf_parts[3] if len(cf_parts) > 3 else "1")
+        elif callback_data.startswith("nx:allcust:") or callback_data.startswith("nx:customers:"):
+            page = _parse_page(callback_data.split(":")[-1])
+        else:
+            page = 1
         per_page = 6
-        with tenant_context(reseller.id):
+        if is_all_scope:
             qs = (
-                Customer.objects.filter(reseller_id=reseller.id)
+                Customer.objects.using("control")
+                .select_related("reseller")
                 .exclude(status=Customer.Status.ARCHIVED)
                 .order_by("-created_at")
             )
@@ -1231,20 +1721,79 @@ def _handle_operator_interaction(
             total_pages = max(1, math.ceil(total / per_page))
             page = min(page, total_pages)
             items = list(qs[(page - 1) * per_page : page * per_page])
+        else:
+            with tenant_context(reseller.id):
+                qs = (
+                    Customer.objects.select_related("reseller")
+                    .filter(reseller_id=reseller.id)
+                    .exclude(status=Customer.Status.ARCHIVED)
+                    .order_by("-created_at")
+                )
+                if filter_mode == "linked":
+                    qs = qs.filter(connectix_client_id__isnull=False)
+                elif filter_mode == "locked":
+                    qs = qs.filter(sub_guard_locked=True)
+                total = qs.count()
+                total_pages = max(1, math.ceil(total / per_page))
+                page = min(page, total_pages)
+                items = list(qs[(page - 1) * per_page : page * per_page])
+
+        rows: list[list[dict]] = []
+        if not is_all_scope:
+            rows.append(
+                [
+                    {
+                        "text": "• همه •" if filter_mode == "all" else "همه",
+                        "callback_data": "nx:cf:all:1",
+                    },
+                    {
+                        "text": "• 🔗 متصل •" if filter_mode == "linked" else "🔗 متصل",
+                        "callback_data": "nx:cf:linked:1",
+                    },
+                    {
+                        "text": "• 🔒 قفل •" if filter_mode == "locked" else "🔒 قفل",
+                        "callback_data": "nx:cf:locked:1",
+                    },
+                ]
+            )
         if not items:
-            _send_and_track(
-                raw_token, bot, chat_id, "هنوز مشتری فعالی ثبت نشده است.", markup=_reseller_main_keyboard(bot)
+            empty_msg = (
+                "هیچ مشتری‌ای با این فیلتر یافت نشد."
+                if filter_mode != "all"
+                else "هنوز مشتری فعالی ثبت نشده است."
+            )
+            rows.append(
+                [
+                    {"text": "⚡ ساخت اشتراک سریع", "callback_data": "nx:buy:1"},
+                    {"text": "🏠 منو", "callback_data": "nx:menu"},
+                ]
+            )
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                f"🏠 <b>منو</b> › <b>👥 مشتریان</b>\n━━━━━━━━━━━━━━━━━━━━\n{empty_msg}",
+                markup={"inline_keyboard": rows},
+                message_id=cb_message_id,
             )
             return
-        rows = [
-            [{"text": f"{c.name}{' ✓' if c.connectix_client_id else ''}", "callback_data": f"nx:cust:{c.id}"}]
-            for c in items
-        ]
+
+        for c in items:
+            badge = "🔒 " if c.sub_guard_locked else ("🟢 " if c.connectix_client_id else "⚪ ")
+            owner_suffix = (
+                f" [{c.reseller.name[:12]}]"
+                if (is_all_scope and getattr(c, "reseller", None) and not c.reseller.is_direct_admin)
+                else ""
+            )
+            label = f"{badge}{c.name[:24]}{owner_suffix}"
+            rows.append([{"text": label, "callback_data": f"nx:cust:{c.id}"}])
+
         nav = []
+        prefix = "nx:allcust" if is_all_scope else f"nx:cf:{filter_mode}"
         if page > 1:
-            nav.append({"text": "◀️ قبلی", "callback_data": f"nx:customers:{page - 1}"})
+            nav.append({"text": "◀️ قبلی", "callback_data": f"{prefix}:{page - 1}"})
         if page < total_pages:
-            nav.append({"text": "بعدی ▶️", "callback_data": f"nx:customers:{page + 1}"})
+            nav.append({"text": "بعدی ▶️", "callback_data": f"{prefix}:{page + 1}"})
         if nav:
             rows.append(nav)
         rows.append(
@@ -1253,13 +1802,66 @@ def _handle_operator_interaction(
                 {"text": "🏠 منو", "callback_data": "nx:menu"},
             ]
         )
-        _send_and_track(
+        scope_title = "🌐 کل مشتریان سامانه" if is_all_scope else "👥 مشتریان فعال"
+        _render_screen(
             raw_token,
             bot,
             chat_id,
-            f"👥 مشتریان فعال ({total} نفر — صفحهٔ {page} از {total_pages}):\n"
-            "برای مشاهدهٔ وضعیت، لینک و کد QR روی نام مشتری بزنید:",
+            f"🏠 <b>منو</b> › <b>{scope_title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"📊 تعداد: <b>{total}</b> نفر · صفحهٔ <b>{page}</b> از <b>{total_pages}</b>\n"
+            "برای مدیریت کامل سرویس، لینک ساب، QR و محافظت IP روی نام مشتری بزنید:",
             markup={"inline_keyboard": rows},
+            message_id=cb_message_id,
+        )
+        return
+
+    if is_direct_admin and callback_data.startswith("nx:resellers:"):
+        _clear_state(bot, chat_id)
+        page = _parse_page(callback_data.split(":")[-1])
+        per_page = 6
+        qs = Reseller.objects.using("control").filter(is_direct_admin=False).order_by("-created_at")
+        total = qs.count()
+        total_pages = max(1, math.ceil(total / per_page))
+        page = min(page, total_pages)
+        r_items = list(qs[(page - 1) * per_page : page * per_page])
+        lines = [
+            "🏠 <b>منو</b> › <b>🏢 نمایندگان سامانه</b>",
+            "━━━━━━━━━━━━━━━━━━━━",
+            f"📊 مجموع نمایندگان: <b>{total}</b> (صفحهٔ <b>{page}</b> از <b>{total_pages}</b>)\n",
+        ]
+        if not r_items:
+            lines.append("هنوز نماینده‌ای ثبت نشده است.")
+        for r_item in r_items:
+            w_sum = services.get_reseller_wallet_summary(r_item.id, using="control")
+            c_cnt = (
+                Customer.objects.using("control")
+                .filter(reseller_id=r_item.id)
+                .exclude(status=Customer.Status.ARCHIVED)
+                .count()
+            )
+            st_ico = "🟢" if r_item.status == Reseller.Status.ACTIVE else "⏸️"
+            lines.append(
+                f"{st_ico} <b>{_h(r_item.name)}</b>\n"
+                f"   💰 موجودی: <b>{w_sum['available']:,}</b> ت · 👥 مشتریان: <b>{c_cnt}/{r_item.max_customers}</b>"
+            )
+        rows = []
+        nav = []
+        if page > 1:
+            nav.append({"text": "◀️ قبلی", "callback_data": f"nx:resellers:{page - 1}"})
+        if page < total_pages:
+            nav.append({"text": "بعدی ▶️", "callback_data": f"nx:resellers:{page + 1}"})
+        if nav:
+            rows.append(nav)
+        rows.append([{"text": "🌐 کل مشتریان سامانه", "callback_data": "nx:allcust:1"}])
+        rows.append([{"text": "🏠 منوی اصلی", "callback_data": "nx:menu"}])
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            "\n".join(lines),
+            markup={"inline_keyboard": rows},
+            message_id=cb_message_id,
         )
         return
 
@@ -1295,25 +1897,32 @@ def _handle_operator_interaction(
         _clear_state(bot, chat_id)
         cid = _parse_uuid(callback_data.split(":", 2)[2])
         if not cid:
-            _send_and_track(
-                raw_token, bot, chat_id, "شناسهٔ مشتری نامعتبر است.", markup=_reseller_main_keyboard(bot)
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "شناسهٔ مشتری نامعتبر است.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
             )
             return
-        with tenant_context(reseller.id):
-            cust = (
-                Customer.objects.filter(pk=cid, reseller_id=reseller.id)
-                .exclude(status=Customer.Status.ARCHIVED)
-                .first()
-            )
+        cust = _load_managed_customer(reseller, cid, is_direct_admin=is_direct_admin)
         if not cust:
-            _send_and_track(raw_token, bot, chat_id, "مشتری یافت نشد.", markup=_reseller_main_keyboard(bot))
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "مشتری یافت نشد.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
+            )
             return
         details = cx.show_client(str(cust.connectix_client_id)) if cust.connectix_client_id else None
-        msg, markup = _format_customer_summary(cust, details)
-        _send_and_track(raw_token, bot, chat_id, msg, markup=markup)
+        msg, markup = _format_customer_summary(cust, details, is_direct_admin=is_direct_admin)
+        _render_screen(raw_token, bot, chat_id, msg, markup=markup, message_id=cb_message_id)
         return
 
-    if callback_data.startswith("nx:link:") or callback_data.startswith("nx:qr:"):
+    if callback_data.startswith(("nx:link:", "nx:qr:", "nx:share:")):
         _clear_state(bot, chat_id)
         parts = callback_data.split(":", 2)
         act = parts[1] if len(parts) > 1 else ""
@@ -1323,12 +1932,7 @@ def _handle_operator_interaction(
                 raw_token, bot, chat_id, "شناسهٔ مشتری نامعتبر است.", markup=_reseller_main_keyboard(bot)
             )
             return
-        with tenant_context(reseller.id):
-            cust = (
-                Customer.objects.filter(pk=cid, reseller_id=reseller.id)
-                .exclude(status=Customer.Status.ARCHIVED)
-                .first()
-            )
+        cust = _load_managed_customer(reseller, cid, is_direct_admin=is_direct_admin)
         if not cust or not cust.connectix_client_id:
             _send_and_track(
                 raw_token,
@@ -1339,7 +1943,10 @@ def _handle_operator_interaction(
             )
             return
         details = cx.show_client(str(cust.connectix_client_id))
-        if not details or not details.get("subscription_link"):
+        raw_sub = str(
+            (details or {}).get("subscription_link") or cust.upstream_subscription_url or ""
+        ).strip()
+        if not raw_sub:
             _send_and_track(
                 raw_token,
                 bot,
@@ -1350,20 +1957,394 @@ def _handle_operator_interaction(
                 },
             )
             return
-        public_link = sub_proxy.resolve_public_subscription_link(cust, details["subscription_link"])
-        back_markup = {
-            "inline_keyboard": [[{"text": "بازگشت به مشتری", "callback_data": f"nx:cust:{cust.id}"}]]
-        }
+        public_link = sub_proxy.resolve_public_subscription_link(cust, raw_sub)
+        back_rows: list[list[dict]] = []
+        if public_link.startswith("https://"):
+            back_rows.append([{"text": "🌐 باز کردن صفحهٔ اشتراک", "url": public_link}])
+        back_rows.append(
+            [
+                {"text": "📱 کد QR", "callback_data": f"nx:qr:{cust.id}"},
+                {"text": "👤 بازگشت به مشتری", "callback_data": f"nx:cust:{cust.id}"},
+            ]
+        )
+        back_markup = {"inline_keyboard": back_rows}
         if act == "link":
             _send_and_track(
                 raw_token,
                 bot,
                 chat_id,
-                f"🔗 لینک اشتراک «{cust.name}»:\n{public_link}",
+                f"🔗 <b>لینک اشتراک «{_h(cust.name)}» (تک‌لمسی کپی):</b>\n<code>{_h(public_link)}</code>",
                 markup=back_markup,
             )
+        elif act == "share":
+            card_txt, card_markup = _build_forward_ready_card(cust, details, public_link)
+            _send_and_track(raw_token, bot, chat_id, card_txt, markup=card_markup)
         else:
             _send_qr_for_link(raw_token, bot, chat_id, cust.name, public_link, markup=back_markup)
+        return
+
+    # Free white-label subscription link rotation on the SAME customer
+    if callback_data.startswith("nx:rot:"):
+        _clear_state(bot, chat_id)
+        cid = _parse_uuid(callback_data.split(":", 2)[2])
+        cust = _load_managed_customer(reseller, cid, is_direct_admin=is_direct_admin) if cid else None
+        if not cust or not cust.connectix_client_id:
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "مشتری دارای اشتراک متصل یافت نشد.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
+            )
+            return
+        upstream_url = str(cust.upstream_subscription_url or "").strip()
+        if not upstream_url:
+            details = cx.show_client(str(cust.connectix_client_id))
+            upstream_url = str((details or {}).get("subscription_link") or "").strip()
+        new_tok = sub_proxy.ensure_customer_subscription_token(cust, upstream_url=upstream_url, rotate=True)
+        base = sub_proxy.get_white_label_base_url(cust.reseller)
+        new_link = f"{base}/sub/{new_tok}" if base else upstream_url
+        services.audit(
+            actor,
+            cust.reseller,
+            "customer.sub_link_rotated",
+            customer=cust,
+            fields=["subscription_token"],
+            using="control",
+        )
+        rows: list[list[dict]] = []
+        if new_link and new_link.startswith("https://"):
+            rows.append([{"text": "🌐 باز کردن لینک جدید", "url": new_link}])
+        rows.append(
+            [
+                {"text": "📱 کد QR جدید", "callback_data": f"nx:qr:{cust.id}"},
+                {"text": "📤 کارت آمادهٔ مشتری", "callback_data": f"nx:share:{cust.id}"},
+            ]
+        )
+        rows.append([{"text": "👤 بازگشت به مشتری", "callback_data": f"nx:cust:{cust.id}"}])
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            f"🔄 <b>لینک سابسکریپشن «{_h(cust.name)}» با موفقیت تعویض شد</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<blockquote>لینک قبلی دیگر کار نمی‌کند و اشتراک فعلی مشتری بدون حذف حفظ شده است.</blockquote>\n\n"
+            f"🔗 <b>لینک جدید (تک‌لمسی کپی):</b>\n<code>{_h(new_link)}</code>",
+            markup={"inline_keyboard": rows},
+            message_id=cb_message_id,
+        )
+        return
+
+    # In-Bot SubGuard / IP-Limit management for any customer
+    if callback_data.startswith(("nx:guard:", "nx:glock:", "nx:grst:")):
+        _clear_state(bot, chat_id)
+        parts = callback_data.split(":")
+        g_act = parts[1]
+        cid = _parse_uuid(parts[2] if len(parts) > 2 else "")
+        cust = _load_managed_customer(reseller, cid, is_direct_admin=is_direct_admin) if cid else None
+        if not cust:
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "مشتری یافت نشد.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
+            )
+            return
+        toast = ""
+        if g_act == "glock":
+            target_lock = (parts[3] if len(parts) > 3 else "") == "1"
+            with transaction.atomic(using="control"):
+                locked_c = Customer.objects.using("control").select_for_update().get(pk=cust.id)
+                locked_c.sub_guard_locked = target_lock
+                locked_c.save(using="control", update_fields=["sub_guard_locked"])
+                cust.sub_guard_locked = target_lock
+                services.audit(
+                    actor,
+                    locked_c.reseller,
+                    f"customer.sub_guard_{'lock' if target_lock else 'unlock'}",
+                    customer=locked_c,
+                    fields=["sub_guard_locked"],
+                    using="control",
+                )
+            toast = "🔒 ساب مشتری قفل شد." if target_lock else "🔓 قفل ساب مشتری باز شد."
+        elif g_act == "grst":
+            with transaction.atomic(using="control"):
+                locked_c = Customer.objects.using("control").select_for_update().get(pk=cust.id)
+                CustomerSubDevice.objects.using("control").filter(
+                    reseller_id=locked_c.reseller_id, customer_id=locked_c.id
+                ).delete()
+                if locked_c.sub_guard_locked:
+                    locked_c.sub_guard_locked = False
+                    locked_c.save(using="control", update_fields=["sub_guard_locked"])
+                    cust.sub_guard_locked = False
+                services.audit(
+                    actor,
+                    locked_c.reseller,
+                    "customer.sub_guard_reset_all",
+                    customer=locked_c,
+                    fields=["sub_devices", "sub_guard_locked"],
+                    using="control",
+                )
+            toast = "🧹 تمام دستگاه‌ها و IPهای ثبت‌شده پاک‌سازی و قفل باز شد."
+
+        base_pol = _effective_guard_policy_for_bot(cust)
+        g_state = sub_guard.serialize_customer_guard_state(cust, base_pol)
+        devs = g_state["devices"]
+        lines = [
+            f"🛡️ <b>محافظت IP و دستگاه‌ها · {_h(cust.name)}</b>",
+            "━━━━━━━━━━━━━━━━━━━━",
+        ]
+        if toast:
+            lines.append(f"✅ {toast}\n")
+        lines.extend(
+            [
+                f"📌 وضعیت محافظت: <b>{'فعال 🛡️' if g_state['guard_enabled'] else 'غیرفعال ⚪'}</b>",
+                f"🔒 وضعیت قفل: <b>{'قفل‌شده 🔴' if g_state['sub_guard_locked'] else 'آزاد 🟢'}</b>",
+                f"📱 سقف مجاز دستگاه: <b>{g_state['effective_max_devices']}</b> · ثبت‌شده: <b>{len(devs)}</b>",
+                "",
+            ]
+        )
+        if devs:
+            lines.append("<b>دستگاه‌ها / IPهای ثبت‌شده:</b>")
+            for idx, d in enumerate(devs[:8], start=1):
+                st = "🚫 مسدود" if d["is_blocked"] else "🟢 مجاز"
+                lines.append(
+                    f"{idx}. <code>{_h(d['identifier'])}</code> ({_h(d['app_name'])}) · {st} · {d['hit_count']} بار"
+                )
+        else:
+            lines.append("<i>هنوز هیچ دستگاه یا IP برای این مشتری ثبت نشده است.</i>")
+
+        g_rows = [
+            [
+                {
+                    "text": "🔓 باز کردن قفل ساب" if g_state["sub_guard_locked"] else "🔒 قفل فوری ساب",
+                    "callback_data": f"nx:glock:{cust.id}:{'0' if g_state['sub_guard_locked'] else '1'}",
+                },
+                {"text": "🧹 پاک‌سازی دستگاه‌ها", "callback_data": f"nx:grst:{cust.id}"},
+            ],
+            [
+                {"text": "👤 بازگشت به مشتری", "callback_data": f"nx:cust:{cust.id}"},
+                {"text": "🏠 منو", "callback_data": "nx:menu"},
+            ],
+        ]
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            "\n".join(lines),
+            markup={"inline_keyboard": g_rows},
+            message_id=cb_message_id,
+        )
+        return
+
+    # Replace broken subscription on the SAME customer (Step 1: pick plan, compact <= 64B `nx:rpp:<plan_id>`)
+    if callback_data.startswith("nx:rep:"):
+        cid = _parse_uuid(callback_data.split(":", 2)[2])
+        cust = _load_managed_customer(reseller, cid, is_direct_admin=is_direct_admin) if cid else None
+        if not cust:
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "مشتری فعال یافت نشد.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
+            )
+            return
+        plans = _operator_plans_catalog(services, reseller)
+        if not plans:
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "طرح فعالی برای صدور اشتراک جایگزین مجاز نیست.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
+            )
+            return
+        _set_state(bot, chat_id, "replace_pick", {"customer_id": str(cust.id), "customer_name": cust.name})
+        rows = [
+            [
+                {
+                    "text": f"♻️ {p['title'][:26]} ({p['reseller_price_toman']:,} ت)",
+                    "callback_data": f"nx:rpp:{p['id']}",
+                }
+            ]
+            for p in plans[:10]
+        ]
+        rows.append([{"text": "❌ انصراف و بازگشت", "callback_data": f"nx:cust:{cust.id}"}])
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            f"♻️ <b>ساخت ساب جایگزین برای «{_h(cust.name)}»</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<blockquote>یک اکانت و لینک ساب کاملاً جدید روی همین پروندهٔ مشتری ساخته می‌شود بدون اینکه مشتری حذف شود.</blockquote>\n"
+            "طرح موردنظر را انتخاب کنید:",
+            markup={"inline_keyboard": rows},
+            message_id=cb_message_id,
+        )
+        return
+
+    # Replace step 2: Confirmation with single-use nonce `nx:rpc:<16hex>`
+    if callback_data.startswith("nx:rpp:"):
+        plan_id = _parse_uuid(callback_data.split(":", 2)[2])
+        state = _load_active_state(bot, chat_id)
+        if not plan_id or not state or state.step != "replace_pick":
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "جلسهٔ انتخاب منقضی شده است؛ دوباره از کارت مشتری اقدام کنید.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
+            )
+            return
+        cid = _parse_uuid(state.payload.get("customer_id"))
+        cust_name = str(state.payload.get("customer_name") or "مشتری")
+        plans = _operator_plans_catalog(services, reseller)
+        plan = next((p for p in plans if p["id"] == plan_id), None)
+        if not cid or not plan:
+            _clear_state(bot, chat_id)
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "طرح انتخاب‌شده مجاز یا فعال نیست.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
+            )
+            return
+        nonce = secrets.token_hex(8)
+        wholesale = int(plan["reseller_price_toman"])
+        retail = int(plan["retail_price_toman"])
+        profit = retail - wholesale
+        _set_state(
+            bot,
+            chat_id,
+            "replace_confirm",
+            {
+                "customer_id": cid,
+                "customer_name": cust_name,
+                "plan_id": plan_id,
+                "quoted_wholesale": wholesale,
+                "nonce": nonce,
+            },
+        )
+        cost_lbl = "هزینهٔ مستقیم سرور مرکزی" if is_direct_admin else "کسر از کیف پول (همکاری)"
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            f"♻️ <b>تأیید ساخت ساب جایگزین برای «{_h(cust_name)}»</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<blockquote>"
+            f"🏷️ طرح جدید: <b>{_h(plan['title'])}</b>\n"
+            f"💳 {cost_lbl}: <b>{wholesale:,} تومان</b>\n"
+            f"💰 قیمت فروش: <b>{retail:,} تومان</b> · سود: <b>{profit:,} تومان</b>\n"
+            "🔐 رمز جدید به‌صورت خودکار تولید و لینک ساب قبلی باطل می‌شود."
+            "</blockquote>\n"
+            "آیا ساب جایگزین صادر شود؟",
+            markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ تأیید و صدور ساب جدید", "callback_data": f"nx:rpc:{nonce}"},
+                        {"text": "❌ انصراف", "callback_data": f"nx:cust:{cid}"},
+                    ]
+                ]
+            },
+            message_id=cb_message_id,
+        )
+        return
+
+    # Replace step 3: Atomically consume nonce & provision replacement subscription on SAME customer
+    if callback_data.startswith("nx:rpc:"):
+        nonce = callback_data.split(":", 2)[2].strip()
+        claimed = _claim_state_atomic(bot, chat_id, "replace_confirm", expected_nonce=nonce)
+        if not claimed:
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "این درخواست قبلاً پردازش شده یا منقضی شده است.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
+            )
+            return
+        if cb_message_id:
+            tg.edit_message_reply_markup(
+                raw_token, chat_id, cb_message_id, reply_markup={"inline_keyboard": []}
+            )
+        cid = _parse_uuid(claimed.get("customer_id"))
+        plan_id = _parse_uuid(claimed.get("plan_id"))
+        cust_name = str(claimed.get("customer_name") or "مشتری")
+        cust = _load_managed_customer(reseller, cid, is_direct_admin=is_direct_admin) if cid else None
+        if not cust or not plan_id:
+            _send_and_track(
+                raw_token,
+                bot,
+                chat_id,
+                "مشتری یا طرح انتخاب‌شده یافت نشد.",
+                markup=_reseller_main_keyboard(bot),
+            )
+            return
+        provision_fn = (
+            services.provision_admin_direct_subscription
+            if is_direct_admin
+            else services.provision_connectix_subscription
+        )
+        try:
+            order, upstream_data, _ = provision_fn(
+                actor,
+                operation=PurchaseOrder.Operation.CREATE_CLIENT,
+                plan_id=plan_id,
+                customer_id=cid,
+                customer_name=cust.name,
+                vpn_password=_generate_fast_password(6),
+                idempotency_key=f"tg-rep:{bot.id}:{nonce}",
+                replace_existing=True,
+            )
+        except APIException as exc:
+            _send_and_track(
+                raw_token,
+                bot,
+                chat_id,
+                f"❌ خطا در صدور ساب جایگزین: {_h(_format_api_error(exc))}",
+                markup=_reseller_main_keyboard(bot),
+            )
+            return
+        if order.status == PurchaseOrder.Status.SUCCEEDED:
+            _deliver_order_credentials(
+                raw_token=raw_token,
+                bot=bot,
+                chat_id=chat_id,
+                cfg=cfg,
+                order=order,
+                cust_name=cust_name,
+                upstream_data=upstream_data,
+                is_direct_admin=is_direct_admin,
+                is_renewal=False,
+                is_replacement=True,
+            )
+        elif order.status == PurchaseOrder.Status.UNKNOWN:
+            _send_and_track(
+                raw_token,
+                bot,
+                chat_id,
+                "⚠️ پاسخ قطعی از سرور مرکزی دریافت نشد؛ سفارش در حالت «نیازمند بررسی دستی» ثبت شد.",
+                markup=_reseller_main_keyboard(bot),
+            )
+        else:
+            _send_and_track(
+                raw_token,
+                bot,
+                chat_id,
+                f"❌ صدور ساب جایگزین ناموفق بود و مبلغ آزاد شد: {_h(order.error_message)}",
+                markup=_reseller_main_keyboard(bot),
+            )
         return
 
     if callback_data.startswith("nx:toggle:"):
@@ -1372,69 +2353,74 @@ def _handle_operator_interaction(
         cid = _parse_uuid(parts[2] if len(parts) > 2 else "")
         target_flag = parts[3] if len(parts) > 3 else ""
         if not cid or target_flag not in {"0", "1"}:
-            _send_and_track(
+            _render_screen(
                 raw_token,
                 bot,
                 chat_id,
                 "درخواست تغییر وضعیت نامعتبر است.",
                 markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
             )
             return
         target_state = target_flag == "1"
-        with tenant_context(reseller.id):
-            cust = (
-                Customer.objects.filter(pk=cid, reseller_id=reseller.id)
-                .exclude(status=Customer.Status.ARCHIVED)
-                .first()
-            )
+        cust = _load_managed_customer(reseller, cid, is_direct_admin=is_direct_admin)
         if not cust or not cust.connectix_client_id:
-            _send_and_track(
+            _render_screen(
                 raw_token,
                 bot,
                 chat_id,
                 "مشتری دارای اشتراک متصل یافت نشد.",
                 markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
             )
             return
         res = cx.set_client_active(client_id=str(cust.connectix_client_id), is_active=target_state)
         if res["outcome"] != "succeeded":
-            _send_and_track(
+            _render_screen(
                 raw_token,
                 bot,
                 chat_id,
-                res.get("message") or "تغییر وضعیت اشتراک انجام نشد.",
+                _h(res.get("message") or "تغییر وضعیت اشتراک انجام نشد."),
                 markup={
                     "inline_keyboard": [[{"text": "بازگشت به مشتری", "callback_data": f"nx:cust:{cust.id}"}]]
                 },
+                message_id=cb_message_id,
             )
             return
         services.audit(
             actor,
-            reseller,
+            cust.reseller,
             "customer.connectix_toggled",
             customer=cust,
             fields=["is_active"],
             using="control",
         )
         details = cx.show_client(str(cust.connectix_client_id))
-        msg, markup = _format_customer_summary(cust, details)
-        _send_and_track(raw_token, bot, chat_id, f"✅ وضعیت سرویس به‌روزرسانی شد.\n\n{msg}", markup=markup)
+        msg, markup = _format_customer_summary(cust, details, is_direct_admin=is_direct_admin)
+        _render_screen(
+            raw_token,
+            bot,
+            chat_id,
+            f"✅ وضعیت سرویس به‌روزرسانی شد.\n\n{msg}",
+            markup=markup,
+            message_id=cb_message_id,
+        )
         return
 
     # Renewal step 1: Pick a plan using compact callback_data `nx:rp:<plan_id>` (42 bytes <= 64B Telegram cap!)
     if callback_data.startswith("nx:renew:"):
         cid = _parse_uuid(callback_data.split(":", 2)[2])
         if not cid:
-            _send_and_track(
-                raw_token, bot, chat_id, "شناسهٔ مشتری نامعتبر است.", markup=_reseller_main_keyboard(bot)
+            _render_screen(
+                raw_token,
+                bot,
+                chat_id,
+                "شناسهٔ مشتری نامعتبر است.",
+                markup=_reseller_main_keyboard(bot),
+                message_id=cb_message_id,
             )
             return
-        with tenant_context(reseller.id):
-            cust = (
-                Customer.objects.filter(pk=cid, reseller_id=reseller.id)
-                .exclude(status=Customer.Status.ARCHIVED)
-                .first()
-            )
+        cust = _load_managed_customer(reseller, cid, is_direct_admin=is_direct_admin)
         if not cust or not cust.connectix_client_id:
             _send_and_track(
                 raw_token,
@@ -1614,12 +2600,7 @@ def _handle_operator_interaction(
                 raw_token, bot, chat_id, "اطلاعات تمدید نامعتبر است.", markup=_reseller_main_keyboard(bot)
             )
             return
-        with tenant_context(reseller.id):
-            cust = (
-                Customer.objects.filter(pk=cid, reseller_id=reseller.id)
-                .exclude(status=Customer.Status.ARCHIVED)
-                .first()
-            )
+        cust = _load_managed_customer(reseller, cid, is_direct_admin=is_direct_admin)
         if not cust or not cust.connectix_client_id:
             _send_and_track(
                 raw_token,
@@ -1740,12 +2721,15 @@ def _handle_operator_interaction(
         if nav:
             rows.append(nav)
         rows.append([{"text": "❌ انصراف", "callback_data": "nx:cancel"}])
-        _send_and_track(
+        _render_screen(
             raw_token,
             bot,
             chat_id,
-            f"طرح موردنظر برای ساخت مشتری جدید را انتخاب کنید (صفحهٔ {page} از {total_pages}):",
+            f"🏠 <b>منو</b> › <b>⚡ ساخت اشتراک سریع</b> (صفحهٔ {page} از {total_pages})\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "طرح موردنظر برای ساخت مشتری جدید را انتخاب کنید:",
             markup={"inline_keyboard": rows},
+            message_id=cb_message_id,
         )
         return
 
@@ -1785,6 +2769,10 @@ def _handle_operator_interaction(
             markup=_cancel_keyboard(),
         )
         return
+
+    # Fast 1-tap auto-password during /buy flow
+    if callback_data == "nx:buypwd:auto":
+        text = _generate_fast_password(6)
 
     # Handle multi-step conversation state (with TTL, command guard, atomic claim & Persian digit support)
     state = _load_active_state(bot, chat_id)
@@ -1840,8 +2828,14 @@ def _handle_operator_interaction(
                 raw_token,
                 bot,
                 chat_id,
-                "گذرواژهٔ سرویس (۵ تا ۸ نویسه انگلیسی یا عددی) را ارسال کنید:",
-                markup=_cancel_keyboard(),
+                f"👤 مشتری: <b>{_h(clean_name)}</b>\n\n"
+                "🔐 گذرواژهٔ سرویس (۵ تا ۸ نویسه انگلیسی/عدد) را ارسال کنید یا روی دکمهٔ تولید خودکار بزنید:",
+                markup={
+                    "inline_keyboard": [
+                        [{"text": "⚡ تولید رمز خودکار و ساخت فوری", "callback_data": "nx:buypwd:auto"}],
+                        [{"text": "❌ انصراف و بازگشت به منو", "callback_data": "nx:cancel"}],
+                    ]
+                },
             )
             return
         if state.step == "buy_pwd":
@@ -1955,42 +2949,77 @@ def _handle_operator_interaction(
 
 def _send_search_results(bot: TelegramBot, raw_token: str, chat_id: int, reseller: Reseller, q: str):
     clean = q.strip()[:80]
-    with tenant_context(reseller.id):
+    is_admin_bot = bool(getattr(reseller, "is_direct_admin", False))
+    if is_admin_bot:
         qs = (
-            Customer.objects.filter(reseller_id=reseller.id)
+            Customer.objects.using("control")
+            .select_related("reseller")
             .exclude(status=Customer.Status.ARCHIVED)
             .filter(
-                Q(name__icontains=clean) | Q(connectix_username__icontains=clean) | Q(phone__icontains=clean)
+                Q(name__icontains=clean)
+                | Q(connectix_username__icontains=clean)
+                | Q(phone__icontains=clean)
+                | Q(telegram_id__icontains=clean)
             )
             .order_by("-created_at")
         )
         total = qs.count()
         matches = list(qs[:10])
+    else:
+        with tenant_context(reseller.id):
+            qs = (
+                Customer.objects.select_related("reseller")
+                .filter(reseller_id=reseller.id)
+                .exclude(status=Customer.Status.ARCHIVED)
+                .filter(
+                    Q(name__icontains=clean)
+                    | Q(connectix_username__icontains=clean)
+                    | Q(phone__icontains=clean)
+                    | Q(telegram_id__icontains=clean)
+                )
+                .order_by("-created_at")
+            )
+            total = qs.count()
+            matches = list(qs[:10])
     if not matches:
         _send_and_track(
             raw_token,
             bot,
             chat_id,
-            f"مشتری‌ای با عبارت «{clean}» یافت نشد.",
-            markup=_reseller_main_keyboard(bot),
+            f"🔍 مشتری‌ای با عبارت «<b>{_h(clean)}</b>» یافت نشد.",
+            markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "🔍 جست‌وجوی جدید", "callback_data": "nx:search"},
+                        {"text": "🏠 منوی اصلی", "callback_data": "nx:menu"},
+                    ]
+                ]
+            },
         )
         return
-    rows = [
+    rows = []
+    for c in matches:
+        badge = "🔒 " if c.sub_guard_locked else ("🟢 " if c.connectix_client_id else "⚪ ")
+        owner_tag = (
+            f" [{c.reseller.name[:10]}]"
+            if (is_admin_bot and getattr(c, "reseller", None) and not c.reseller.is_direct_admin)
+            else ""
+        )
+        uname_tag = f" ({c.connectix_username})" if c.connectix_username else ""
+        rows.append(
+            [{"text": f"{badge}{c.name[:22]}{uname_tag}{owner_tag}", "callback_data": f"nx:cust:{c.id}"}]
+        )
+    rows.append(
         [
-            {
-                "text": f"{c.name}{' (' + c.connectix_username + ')' if c.connectix_username else ''}",
-                "callback_data": f"nx:cust:{c.id}",
-            }
+            {"text": "🔍 جست‌وجوی جدید", "callback_data": "nx:search"},
+            {"text": "🏠 منوی اصلی", "callback_data": "nx:menu"},
         ]
-        for c in matches
-    ]
-    rows.append([{"text": "🔍 جست‌وجوی جدید", "callback_data": "nx:search"}])
-    rows.append([{"text": "🏠 منوی اصلی", "callback_data": "nx:menu"}])
+    )
     note = f" (نمایش ۱۰ مورد اول از {total})" if total > 10 else ""
     _send_and_track(
         raw_token,
         bot,
         chat_id,
-        f"نتایج جست‌وجو برای «{clean}»{note}:",
+        f"🔍 <b>نتایج جست‌وجو برای «{_h(clean)}»</b>{note}:",
         markup={"inline_keyboard": rows},
     )

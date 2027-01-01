@@ -324,8 +324,16 @@ class ProvisionOrderInput(StrictSerializer):
     extra_users_count = serializers.IntegerField(min_value=0, max_value=10, required=False, default=0)
     max_sub_devices = serializers.IntegerField(min_value=1, max_value=20, required=False, allow_null=True)
     sub_guard_config = CustomerSubGuardConfigInput(required=False)
+    replace_existing = serializers.BooleanField(required=False, default=False)
 
     def validate(self, attrs):
+        if attrs.get("replace_existing"):
+            if attrs["operation"] != "create_client" or not attrs.get("customer_id"):
+                raise serializers.ValidationError(
+                    {
+                        "replace_existing": "جایگزینی اشتراک فقط برای ساخت ساب جدید روی یک مشتری موجود مجاز است."
+                    }
+                )
         if attrs["operation"] == "create_client":
             pwd = attrs.get("vpn_password", "")
             if len(pwd) < 5 or len(pwd) > 8:

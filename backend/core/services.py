@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import secrets
 import uuid
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -22,6 +23,7 @@ from .db import tenant_context
 from .models import (
     AuditLog,
     Customer,
+    CustomerSubDevice,
     LoginAttempt,
     PlanPriceHistory,
     PlanRule,
@@ -604,6 +606,7 @@ def provision_connectix_subscription(
     extra_users_count=0,
     max_sub_devices=None,
     sub_guard_config=None,
+    replace_existing=False,
 ):
     from . import sub_filter, sub_guard, sub_proxy
 
@@ -616,6 +619,8 @@ def provision_connectix_subscription(
         raise PermissionDenied()
     with tenant_context(user.reseller_id):
         require_permission(user, required_perm)
+        if replace_existing:
+            require_permission(user, "subscriptions.manage")
 
     custom_guard_cfg = sub_guard.normalize_customer_guard_config(sub_guard_config)
     requested_max_devices = max(1, min(20, int(max_sub_devices))) if max_sub_devices is not None else None
@@ -657,6 +662,7 @@ def provision_connectix_subscription(
                 "extra_users_count": extra_users,
                 "max_sub_devices": requested_max_devices,
                 "sub_guard_config": custom_guard_cfg,
+                "replace_existing": bool(replace_existing),
             },
             sort_keys=True,
             ensure_ascii=False,
@@ -811,7 +817,11 @@ def provision_connectix_subscription(
             )
             if customer.status == Customer.Status.ARCHIVED:
                 raise Conflict("مشتری بایگانی شده است.")
-            if operation == PurchaseOrder.Operation.CREATE_CLIENT and customer.connectix_client_id:
+            if (
+                operation == PurchaseOrder.Operation.CREATE_CLIENT
+                and customer.connectix_client_id
+                and not replace_existing
+            ):
                 raise Conflict("این مشتری قبلاً به یک اکانت سرویس متصل است.")
             if (
                 operation == PurchaseOrder.Operation.CREATE_CLIENT
@@ -1000,8 +1010,25 @@ def provision_connectix_subscription(
                 order.connectix_client_id = upstream_client_id
                 if order.customer_id:
                     cust = Customer.objects.using("control").select_for_update().get(pk=order.customer_id)
+                    was_linked = bool(cust.connectix_client_id)
                     cust.connectix_client_id = upstream_client_id
                     update_fields = ["connectix_client_id", "version", "updated_at"]
+                    if replace_existing and was_linked:
+                        cust.connectix_username = ""
+                        cust.upstream_subscription_url = ""
+                        cust.subscription_token = secrets.token_urlsafe(24)
+                        cust.sub_guard_locked = False
+                        update_fields.extend(
+                            [
+                                "connectix_username",
+                                "upstream_subscription_url",
+                                "subscription_token",
+                                "sub_guard_locked",
+                            ]
+                        )
+                        CustomerSubDevice.objects.using("control").filter(
+                            reseller_id=cust.reseller_id, customer_id=cust.id
+                        ).delete()
                     if target_max_devices is not None:
                         cust.max_sub_devices = target_max_devices
                         update_fields.append("max_sub_devices")
@@ -1106,6 +1133,7 @@ def provision_admin_direct_subscription(
     extra_users_count=0,
     max_sub_devices=None,
     sub_guard_config=None,
+    replace_existing=False,
 ):
     """Provision or renew a Connectix subscription directly as Admin (no reseller wallet deduction)."""
     from . import sub_guard
@@ -1134,6 +1162,7 @@ def provision_admin_direct_subscription(
                 "extra_users_count": extra_users,
                 "max_sub_devices": requested_max_devices,
                 "sub_guard_config": custom_guard_cfg,
+                "replace_existing": bool(replace_existing),
             },
             sort_keys=True,
             ensure_ascii=False,
@@ -1206,7 +1235,11 @@ def provision_admin_direct_subscription(
             customer = Customer.objects.using("control").select_for_update().get(pk=customer_id)
             if customer.status == Customer.Status.ARCHIVED:
                 raise Conflict("مشتری بایگانی شده است.")
-            if operation == PurchaseOrder.Operation.CREATE_CLIENT and customer.connectix_client_id:
+            if (
+                operation == PurchaseOrder.Operation.CREATE_CLIENT
+                and customer.connectix_client_id
+                and not replace_existing
+            ):
                 raise Conflict("این مشتری قبلاً به یک اکانت سرویس متصل است.")
             if operation == PurchaseOrder.Operation.CREATE_CLIENT and (
                 PurchaseOrder.objects.using("control")
@@ -1308,8 +1341,25 @@ def provision_admin_direct_subscription(
                 order.connectix_client_id = upstream_client_id
                 if order.customer_id:
                     cust = Customer.objects.using("control").select_for_update().get(pk=order.customer_id)
+                    was_linked = bool(cust.connectix_client_id)
                     cust.connectix_client_id = upstream_client_id
                     update_fields = ["connectix_client_id", "version", "updated_at"]
+                    if replace_existing and was_linked:
+                        cust.connectix_username = ""
+                        cust.upstream_subscription_url = ""
+                        cust.subscription_token = secrets.token_urlsafe(24)
+                        cust.sub_guard_locked = False
+                        update_fields.extend(
+                            [
+                                "connectix_username",
+                                "upstream_subscription_url",
+                                "subscription_token",
+                                "sub_guard_locked",
+                            ]
+                        )
+                        CustomerSubDevice.objects.using("control").filter(
+                            reseller_id=cust.reseller_id, customer_id=cust.id
+                        ).delete()
                     if target_max_devices is not None:
                         cust.max_sub_devices = target_max_devices
                         update_fields.append("max_sub_devices")

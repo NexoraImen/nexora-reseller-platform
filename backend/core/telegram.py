@@ -431,6 +431,7 @@ def send_message(
     *,
     reply_markup: dict[str, Any] | None = None,
     parse_mode: str | None = None,
+    disable_web_page_preview: bool = True,
     transport: httpx.BaseTransport | None = None,
 ) -> tuple[bool, dict | None, str]:
     chunks = _chunk_message_text(str(text or ""))
@@ -438,7 +439,11 @@ def send_message(
         return True, None, ""
     last_result: dict | None = None
     for idx, chunk in enumerate(chunks):
-        payload: dict[str, Any] = {"chat_id": chat_id, "text": chunk}
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "disable_web_page_preview": disable_web_page_preview,
+        }
         if parse_mode:
             payload["parse_mode"] = parse_mode
         if reply_markup is not None and idx == len(chunks) - 1:
@@ -456,6 +461,38 @@ def send_message(
             return False, None, err
         last_result = res
     return True, last_result, ""
+
+
+def edit_message_text(
+    bot_token: str,
+    chat_id: int,
+    message_id: int,
+    text: str,
+    *,
+    reply_markup: dict[str, Any] | None = None,
+    parse_mode: str | None = None,
+    disable_web_page_preview: bool = True,
+    transport: httpx.BaseTransport | None = None,
+) -> tuple[bool, dict | None, str]:
+    payload: dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": str(text or "")[:_MAX_MESSAGE_CHARS],
+        "disable_web_page_preview": disable_web_page_preview,
+    }
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+    return _post_bot(
+        bot_token,
+        "editMessageText",
+        payload,
+        transport=transport,
+        retry_transient=False,
+        retry_on_429=True,
+        timeout=5.0,
+    )
 
 
 def answer_callback_query(
@@ -487,12 +524,15 @@ def send_photo(
     caption: str = "",
     filename: str = "qrcode.png",
     reply_markup: dict[str, Any] | None = None,
+    parse_mode: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> tuple[bool, dict | None, str]:
     """Upload QR PNG bytes to Telegram sendPhoto via multipart/form-data."""
     data: dict[str, str] = {"chat_id": str(chat_id)}
     if caption:
         data["caption"] = caption[:_MAX_CAPTION_CHARS]
+    if parse_mode:
+        data["parse_mode"] = parse_mode
     if reply_markup is not None:
         data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
     attempts = 2

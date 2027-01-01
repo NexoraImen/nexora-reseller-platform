@@ -757,3 +757,277 @@ def test_security_proxy_spoofing_ssrf_authz_and_reset_admin_password(env):
     admin.refresh_from_db(using="control")
     assert admin.session_version == old_ver + 1
     assert LoginAttempt.objects.using("default").filter(key=throttle_key).exists() is False
+
+
+def test_replace_existing_subscription_and_flagship_admin_bot_flows(env, settings):
+    """Verify replace_existing=True creates a fresh sub on the SAME customer (without deleting
+    the customer), rotates token & clears old SubGuard devices, AND verify the flagship Telegram
+    Admin command center, rotate-link, replace-sub, SubGuard, forward card, and end-user guide."""
+    settings.NEXORA_DOMAIN = "panel.example.com"
+    admin, (r0, _), (u0, _) = env
+    ac = _client_for(admin)
+    c0 = _client_for(u0)
+    anon = APIClient()
+
+    # 1. Reseller creates customer with sub1, gets locked device, then replaces sub on SAME customer!
+    old_cx_id = str(uuid.uuid4())
+    new_cx_id = str(uuid.uuid4())
+    admin_rep_cx_id = str(uuid.uuid4())
+    with (
+        patch("core.services.cx.is_configured", return_value=True),
+        patch("core.services.cx.get_enabled_plans", return_value=CATALOG),
+        patch("core.services._upstream_plan_metadata_map", return_value={}),
+        patch("core.services.cx.get_balance", return_value={"wallet_balance": 9_000_000}),
+        patch(
+            "core.services.cx.create_client",
+            side_effect=[
+                {"outcome": "succeeded", "status_code": 200, "data": {"client_id": old_cx_id}},
+                {"outcome": "succeeded", "status_code": 200, "data": {"client_id": new_cx_id}},
+                {"outcome": "succeeded", "status_code": 200, "data": {"client_id": admin_rep_cx_id}},
+            ],
+        ),
+        patch(
+            "core.views.cx.show_client",
+            side_effect=lambda cid: {
+                "id": cid,
+                "username": f"u_{cid[:6]}",
+                "is_active": True,
+                "is_expired": False,
+                "subscription_link": f"https://sub.example.com/{cid}",
+            },
+        ),
+    ):
+        created = c0.post(
+            "/api/v1/orders",
+            {
+                "operation": "create_client",
+                "plan_id": PLAN_A,
+                "idempotency_key": "rep-init-1",
+                "customer_name": "مشتری جایگزینی",
+                "vpn_password": "pass12",
+            },
+            format="json",
+        )
+        assert created.status_code == 201
+        cust_id = created.json()["data"]["order"]["customer_id"]
+        cust = Customer.objects.using("control").get(pk=cust_id)
+        old_token = cust.subscription_token
+        assert str(cust.connectix_client_id) == old_cx_id
+
+        # Simulate a stale locked device on the old broken sub
+        Customer.objects.using("control").filter(pk=cust.id).update(sub_guard_locked=True)
+        CustomerSubDevice.objects.using("control").create(
+            reseller=r0,
+            customer=cust,
+            lock_type=CustomerSubDevice.LockType.IP,
+            identifier="198.51.100.44",
+            last_ip="198.51.100.44",
+        )
+
+        # Without replace_existing=True, create_client on already-linked customer still returns 409!
+        blocked = c0.post(
+            "/api/v1/orders",
+            {
+                "operation": "create_client",
+                "plan_id": PLAN_A,
+                "customer_id": cust_id,
+                "customer_name": "مشتری جایگزینی",
+                "vpn_password": "pass34",
+                "idempotency_key": "rep-blocked-1",
+            },
+            format="json",
+        )
+        assert blocked.status_code == 409
+
+        # With replace_existing=True, SAME customer gets brand-new Connectix client + rotated token!
+        replaced = c0.post(
+            "/api/v1/orders",
+            {
+                "operation": "create_client",
+                "plan_id": PLAN_A,
+                "customer_id": cust_id,
+                "customer_name": "مشتری جایگزینی",
+                "vpn_password": "pass56",
+                "idempotency_key": "rep-ok-1",
+                "replace_existing": True,
+            },
+            format="json",
+        )
+        assert replaced.status_code == 201
+        cust.refresh_from_db(using="control")
+        assert str(cust.id) == cust_id
+        assert str(cust.connectix_client_id) == new_cx_id
+        assert cust.subscription_token and cust.subscription_token != old_token
+        assert cust.sub_guard_locked is False
+        assert CustomerSubDevice.objects.using("control").filter(customer=cust).count() == 0
+
+        # 2. Configure Direct Admin Telegram Bot & verify Admin can manage reseller's customer,
+        #    rotate sub link, lock/reset SubGuard, send forward card, AND replace sub via Bot!
+        admin_token = "888777:ADMIN-BOT-SECRET-12345"
+        with (
+            patch(
+                "core.services.tg.get_me",
+                return_value=(True, {"id": 888777, "username": "nx_admin_bot", "first_name": "Admin"}, ""),
+            ),
+            patch("core.services.tg.set_webhook", return_value=(True, True, "")),
+            patch("core.services.tg.set_my_commands", return_value=(True, True, "")),
+        ):
+            cfg = ac.put(
+                "/api/v1/admin/direct-bot",
+                {"bot_token": admin_token, "owner_telegram_id": 1001},
+                format="json",
+            )
+            assert cfg.status_code == 200
+            bot_id = cfg.json()["data"]["bot"]["id"]
+            secret = cfg.json()["data"]["webhook_secret"]
+
+        sent: list[tuple[str, dict | None]] = []
+
+        def _capture_send(tok, cid_chat, txt, *, reply_markup=None, parse_mode=None):
+            if isinstance(reply_markup, dict):
+                for row in reply_markup.get("inline_keyboard") or []:
+                    for btn in row:
+                        cb = btn.get("callback_data")
+                        if cb is not None:
+                            assert len(str(cb).encode("utf-8")) <= 64
+            sent.append((txt, reply_markup))
+            return True, {"message_id": len(sent)}, ""
+
+        with (
+            patch("core.bot_handlers.tg.send_message", side_effect=_capture_send),
+            patch("core.bot_handlers.tg.send_photo", return_value=(True, {"message_id": 99}, "")),
+            patch("core.bot_handlers.tg.answer_callback_query", return_value=(True, {}, "")),
+            patch("core.bot_handlers.tg.edit_message_reply_markup", return_value=(True, {}, "")),
+            patch(
+                "core.bot_handlers.cx.show_client",
+                side_effect=lambda cid: {
+                    "id": cid,
+                    "username": f"u_{cid[:6]}",
+                    "is_active": True,
+                    "is_expired": False,
+                    "expire_date": "2027-02-15T00:00:00Z",
+                    "active_plan": {"title": "30GB-1M", "traffic_amount": 30, "used_traffic": 6.0},
+                    "subscription_link": f"https://sub.example.com/{cid}",
+                },
+            ),
+        ):
+            # Admin /start shows live dashboard with All Customers & Resellers buttons
+            r_start = anon.post(
+                f"/api/v1/telegram/webhook/{bot_id}",
+                {
+                    "update_id": 5001,
+                    "message": {"chat": {"id": 1001}, "from": {"id": 1001}, "text": "/start"},
+                },
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret,
+            )
+            assert r_start.status_code == 200
+            assert "پنل مدیریت جامع" in sent[-1][0]
+
+            # Admin views reseller's customer card (HTML + Jalali + traffic bar + rotate + replace + guard)
+            r_cust = anon.post(
+                f"/api/v1/telegram/webhook/{bot_id}",
+                {
+                    "update_id": 5002,
+                    "callback_query": {
+                        "id": "c1",
+                        "from": {"id": 1001},
+                        "message": {"chat": {"id": 1001}, "message_id": 1},
+                        "data": f"nx:cust:{cust.id}",
+                    },
+                },
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret,
+            )
+            assert r_cust.status_code == 200
+            assert "مشتری جایگزینی" in sent[-1][0]
+            assert "در سرویس مرکزی ارائه نشده" not in sent[-1][0]
+
+            # Admin rotates white-label link on SAME customer for free
+            tok_before_rot = Customer.objects.using("control").get(pk=cust.id).subscription_token
+            r_rot = anon.post(
+                f"/api/v1/telegram/webhook/{bot_id}",
+                {
+                    "update_id": 5003,
+                    "callback_query": {
+                        "id": "c2",
+                        "from": {"id": 1001},
+                        "message": {"chat": {"id": 1001}, "message_id": 2},
+                        "data": f"nx:rot:{cust.id}",
+                    },
+                },
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret,
+            )
+            assert r_rot.status_code == 200
+            assert Customer.objects.using("control").get(pk=cust.id).subscription_token != tok_before_rot
+
+            # Admin runs 2-step Replace Sub inside Telegram on SAME customer
+            anon.post(
+                f"/api/v1/telegram/webhook/{bot_id}",
+                {
+                    "update_id": 5004,
+                    "callback_query": {
+                        "id": "c3",
+                        "from": {"id": 1001},
+                        "message": {"chat": {"id": 1001}, "message_id": 3},
+                        "data": f"nx:rep:{cust.id}",
+                    },
+                },
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret,
+            )
+            pick_cb = sent[-1][1]["inline_keyboard"][0][0]["callback_data"]
+            assert pick_cb == f"nx:rpp:{PLAN_A}"
+
+            anon.post(
+                f"/api/v1/telegram/webhook/{bot_id}",
+                {
+                    "update_id": 5005,
+                    "callback_query": {
+                        "id": "c4",
+                        "from": {"id": 1001},
+                        "message": {"chat": {"id": 1001}, "message_id": 4},
+                        "data": pick_cb,
+                    },
+                },
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret,
+            )
+            conf_cb = sent[-1][1]["inline_keyboard"][0][0]["callback_data"]
+            assert conf_cb.startswith("nx:rpc:")
+
+            anon.post(
+                f"/api/v1/telegram/webhook/{bot_id}",
+                {
+                    "update_id": 5006,
+                    "callback_query": {
+                        "id": "c5",
+                        "from": {"id": 1001},
+                        "message": {"chat": {"id": 1001}, "message_id": 5},
+                        "data": conf_cb,
+                    },
+                },
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret,
+            )
+            cust.refresh_from_db(using="control")
+            assert str(cust.connectix_client_id) == admin_rep_cx_id
+
+            # End-user connection guide (pub:guide)
+            r_guide = anon.post(
+                f"/api/v1/telegram/webhook/{bot_id}",
+                {
+                    "update_id": 5007,
+                    "callback_query": {
+                        "id": "c6",
+                        "from": {"id": 9999},
+                        "message": {"chat": {"id": 9999}, "message_id": 6},
+                        "data": "pub:guide",
+                    },
+                },
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret,
+            )
+            assert r_guide.status_code == 200
+            assert "راهنمای اتصال سریع" in sent[-1][0]
